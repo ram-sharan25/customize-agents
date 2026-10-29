@@ -6,7 +6,6 @@
   "defaultThinkingLevel": "medium",
   "enableSkillCommands": true,
   "packages": [
-    "/Users/me/fleet/hooks/pi",
     {
       "source": "/Users/me/Workspace/Development/plannotator/apps/pi-extension",
       "skills": []
