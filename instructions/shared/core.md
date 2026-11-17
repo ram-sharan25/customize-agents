@@ -91,6 +91,16 @@ repository, first run `emacs-share folder code <that repository's root>`, once
 per repository. This lets the dashboard's `O c` open the code you are working
 on. Registering the same repository again is harmless. Outside Emacs, skip it.
 
+## Subagent vs. child or sibling session
+
+Match my words exactly:
+
+- **"subagent"** — run a background agent inside this session (the Agent tool
+  or the harness's equivalent).
+- **"child" or "sibling" session** (or "new session") — open a new tmux session
+  I can talk to directly, as the `explore-session` skill does. Never substitute
+  a background subagent; I can't see or talk to one.
+
 ## Installation location
 
 Install new applications, binaries, and shared tools under `/opt/`, not in user-specific locations. If an application requires installation in a user-specific location, ask the user before proceeding rather than assuming permission.
