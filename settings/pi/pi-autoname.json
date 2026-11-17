@@ -1,0 +1,11 @@
+{
+  "enabled": true,
+  "titleSpinner": false,
+  "model": "",
+  "fallbackModels": [],
+  "language": "auto",
+  "cooldownMinutes": 10,
+  "debug": false,
+  "respectManualName": false,
+  "includeCustomMessages": false
+}

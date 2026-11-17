@@ -9,7 +9,8 @@
     {
       "source": "/Users/me/Workspace/Development/plannotator/apps/pi-extension",
       "skills": []
-    }
+    },
+    "npm:pi-autoname"
   ],
   "deviceId": "00000000-0000-0000-0000-000000000000"
 }
