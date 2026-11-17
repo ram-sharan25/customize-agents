@@ -10,7 +10,7 @@ One bug, one child session, one findings file. You fix the bug the way the
 implementation stage builds anything: a failing test first, the minimal fix,
 the whole suite green, changes staged and never committed.
 
-Shared rules: `/Users/me/Workspace/Development/customize-agents/instructions/shared/workflow-conventions.md`.
+Shared rules: `/Users/me/Workspace/Development/customize-agents/main/instructions/shared/workflow-conventions.md`.
 Read it first; this skill uses its path confirmation, self-sufficient
 documents, children and report-back, and `next:` line sections. The git
 boundary in `core.md` holds: never commit, push, reset, or rebase.

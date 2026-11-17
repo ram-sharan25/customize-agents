@@ -10,7 +10,7 @@ Turn a task into one clear `requirements.org` (what is needed and why) and a
 `decisions.org` ledger of the user's decisions, through a conversation the
 user leads. This stage never plans, implements, or starts another stage.
 
-Shared rules: `/Users/me/Workspace/Development/customize-agents/instructions/shared/workflow-conventions.md`.
+Shared rules: `/Users/me/Workspace/Development/customize-agents/main/instructions/shared/workflow-conventions.md`.
 Read it first; it covers path confirmation, the self-sufficient documents,
 dashboard registration, children and report-back, findings files, user/agent
 marking, statuses and gates, the `next:` line, and never closing the session.

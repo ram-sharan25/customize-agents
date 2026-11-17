@@ -10,7 +10,7 @@ Judge what was built against what was asked, so the builder does not grade
 itself. You read files only (plus read-only commands such as `git diff` and
 the test suite); you change nothing but your own findings.
 
-Shared rules: `/Users/me/Workspace/Development/customize-agents/instructions/shared/workflow-conventions.md`.
+Shared rules: `/Users/me/Workspace/Development/customize-agents/main/instructions/shared/workflow-conventions.md`.
 Read it first; this skill uses its path confirmation, findings-file format,
 children and report-back, and `next:` line sections.
 

@@ -10,7 +10,7 @@ Write one `plan.org` that an implementer can follow without making a naming,
 file, or test choice, and that a reviewer can check line by line. Planning
 never implements and never starts another stage.
 
-Shared rules: `/Users/me/Workspace/Development/customize-agents/instructions/shared/workflow-conventions.md`.
+Shared rules: `/Users/me/Workspace/Development/customize-agents/main/instructions/shared/workflow-conventions.md`.
 Read it first; it covers path confirmation, the self-sufficient documents,
 dashboard registration, children and report-back, findings files, user/agent
 marking, statuses and gates, the `next:` line, and never closing the session.
