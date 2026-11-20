@@ -819,6 +819,28 @@ drops, so the list is rebuilt here from `aw-ignored-p' alone."
         (delete-window win))
       (kill-buffer rsr/agent-sessions-buffer-name))))
 
+(ert-deftest rsr/agent-sessions-list-reopens-at-the-last-width ()
+  "A width set by hand outlives closing the dashboard, within one Emacs."
+  (let ((rsr/agent-sessions-display-side 'left)
+        (rsr/agent-sessions-window-width 30)
+        (rsr/agent-sessions--window-width nil)
+        (rsr/agent-sessions-buffer-name "*agent-sessions-width-test*"))
+    (unwind-protect
+        (cl-letf (((symbol-function 'rsr/agent-sessions--refresh) #'ignore))
+          (rsr/agent-sessions-list)
+          (let ((win (get-buffer-window rsr/agent-sessions-buffer-name)))
+            (should (= (window-total-width win) 30))
+            (window-resize win 8 t t)
+            (rsr/agent-sessions--remember-window-width win)
+            (delete-window win))
+          (rsr/agent-sessions-list)
+          (should (= (window-total-width
+                      (get-buffer-window rsr/agent-sessions-buffer-name))
+                     38)))
+      (when-let ((win (get-buffer-window rsr/agent-sessions-buffer-name)))
+        (delete-window win))
+      (kill-buffer rsr/agent-sessions-buffer-name))))
+
 (ert-deftest rsr/agent-orchestration-status-alone-does-not-steer-running-codex ()
   (let* ((id "terminal")
          (message (rsr/agent-orchestration-test--message "status" "progress"))

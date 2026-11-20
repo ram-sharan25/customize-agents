@@ -217,6 +217,11 @@ sit beside the work.  nil opens it in an ordinary window via `pop-to-buffer'."
   :type 'integer
   :group 'rsr/agent-sessions)
 
+(defvar rsr/agent-sessions--window-width nil
+  "Width the dashboard's side window last had in this Emacs, or nil.
+Reopening the dashboard uses it, so a width set by hand survives closing it;
+a new Emacs starts again from `rsr/agent-sessions-window-width'.")
+
 (defcustom rsr/agent-sessions-worktree-label 'branch
   "What a worktree is shown as after its `@': its branch or its folder name.
 A branch label falls back to the folder name on a detached HEAD."
@@ -6413,7 +6418,14 @@ Sections fold with TAB; Shift+TAB toggles overview; `F' manages folders."
   ;; dashboard is meant to fit a narrow side window, one line per row.
   (setq-local truncate-lines t)
   (add-hook 'post-command-hook
-            #'rsr/agent-sessions--sync-default-directory nil t))
+            #'rsr/agent-sessions--sync-default-directory nil t)
+  (add-hook 'window-size-change-functions
+            #'rsr/agent-sessions--remember-window-width nil t))
+
+(defun rsr/agent-sessions--remember-window-width (window)
+  "Record WINDOW's width when it is the dashboard's left or right side window."
+  (when (memq (window-parameter window 'window-side) '(left right))
+    (setq rsr/agent-sessions--window-width (window-total-width window))))
 
 ;; `define-derived-mode' sets the parent keymap only when the map has none, and
 ;; the map itself is a `defvar' that survives reloading this file.  An Emacs
@@ -8790,7 +8802,8 @@ the tmux reattach at startup, and starting the Emacs server
          (display-buffer-in-side-window
           buf `((side . ,rsr/agent-sessions-display-side)
                 (slot . 0)
-                (window-width . ,rsr/agent-sessions-window-width)
+                (window-width . ,(or rsr/agent-sessions--window-width
+                                     rsr/agent-sessions-window-width))
                 (preserve-size . (t . nil)))))
       (pop-to-buffer buf))))
 
