@@ -109,6 +109,20 @@ Install new applications, binaries, and shared tools under `/opt/`, not in user-
 While reporting user to inform something, ask in plain language, so that context
 is preserved and user understands what you are saying.
 
+## Tagged notes
+
+I mark text in my notes with paired tags, and often paste those notes into
+a session:
+
+- `:Q: … :Q:` is a question for you. Answer each one inline: repeat the
+  `:Q:` span, then put your answer right under it as `:A: … :A:`, so I can
+  paste the pair back into my notes. The depth ladder sizes each answer.
+- `:I: … :I:` is an instruction. Carry it out, as if I had typed it as a
+  request.
+- `:H: … :H:` (my hypothesis), an `:A:` I wrote, and untagged text are
+  context. Read them; do not act on them or answer them unless an `:I:` or
+  `:Q:` asks you to.
+
 ## Verification
 Rather than assuming things verify the code or any artifacts possible and if
 that also does not resolve the issue or confusion, ask the user for the resolution.
