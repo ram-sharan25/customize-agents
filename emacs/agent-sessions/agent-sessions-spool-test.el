@@ -96,3 +96,30 @@
           (should-not (file-exists-p f))
           (should (file-exists-p (expand-file-name "failed/m2" dir))))
       (delete-directory dir t))))
+
+(ert-deftest rsr/agent-sessions-spool-leaves-files-being-written ()
+  "A name reserved but not yet filled is not read as a short, failed file."
+  (let* ((dir (make-temp-file "spool-test-" t))
+         (rsr/agent-sessions-spool-directory dir)
+         (h (rsr/agent-sessions-spool-test--put dir "hooks" "1-1.claude.x" ""))
+         (m (rsr/agent-sessions-spool-test--put dir "mail" "m.x" ""))
+         ;; Reserved long ago by a writer that died: dropped.
+         (old (rsr/agent-sessions-spool-test--put dir "mail" "m.old" "" 120))
+         (said nil))
+    (unwind-protect
+        (cl-letf (((symbol-function 'rsr/agent-hook-notify)
+                   (lambda (&rest _) (error "replayed an empty event")))
+                  ((symbol-function 'rsr/agent-orchestration-send)
+                   (lambda (&rest _) (error "delivered an empty mail")))
+                  ((symbol-function 'message)
+                   (lambda (fmt &rest args) (push (apply #'format fmt args) said))))
+          (should (equal '(0 . 0) (rsr/agent-sessions-spool-replay)))
+          (should (file-exists-p h))
+          (should (file-exists-p m))
+          (should-not (file-exists-p old))
+          (should-not (file-directory-p (expand-file-name "failed" dir)))
+          ;; What is in failed/ is said at the replay, not left unseen.
+          (rsr/agent-sessions-spool-test--put dir "failed" "m.bad" "x")
+          (rsr/agent-sessions-spool-replay)
+          (should (seq-find (lambda (s) (string-search "1 file(s) in" s)) said)))
+      (delete-directory dir t))))

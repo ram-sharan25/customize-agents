@@ -124,15 +124,19 @@ do_send() { # do_send TO TYPE SUBJECT BODY FILES REPORT
 }
 
 # Emacs is down: park the mail for the spool replay at its next start.
+# Written whole in tmp/, then renamed onto a name reserved in mail/: a replay
+# running meanwhile sees an empty file or the whole mail, never half of it.
 queue_mail() { # queue_mail TO TYPE SUBJECT BODY FILES REPORT
-  mkdir -p -- "$spool/mail" || die "cannot create $spool/mail"
-  f=$(mktemp "$spool/mail/m.XXXXXXXX") || die "cannot write to $spool/mail"
+  mkdir -p -- "$spool/mail" "$spool/tmp" || die "cannot create $spool/mail"
+  t=$(mktemp "$spool/tmp/m.XXXXXXXX") || die "cannot write to $spool/tmp"
   {
     for v in "$EMACS_AGENT_SESSION_ID" "$1" "$2" "$3" "$4" "$5" "$6"; do
       printf '%s' "$v" | base64 | tr -d '\n'
       printf '\n'
     done
-  } > "$f" || die "cannot write $f"
+  } > "$t" || { rm -f -- "$t"; die "cannot write $t"; }
+  f=$(mktemp "$spool/mail/m.XXXXXXXX") || { rm -f -- "$t"; die "cannot write to $spool/mail"; }
+  mv -f -- "$t" "$f" || { rm -f -- "$t" "$f"; die "cannot write $f"; }
   printf 'Queued %s to %s: Emacs is not reachable; it will be delivered when Emacs is back\n' "$2" "$1"
 }
 

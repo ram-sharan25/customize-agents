@@ -35,6 +35,7 @@ for agent in claude codex agy; do
   check grep -q '"hook_event_name":"Stop"' $files
   check grep -q '"session_id":"s"' $files
   check test "$(find "$tmp/spool/hooks" -type f | wc -l)" -eq 1
+  check test -z "$(find "$tmp/spool/tmp" -type f 2>/dev/null)"
 
   rm -rf "$tmp/spool"
   run "$agent" "$tmp/good" "${arg[@]}"

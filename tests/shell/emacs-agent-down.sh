@@ -26,6 +26,8 @@ files=$(find "$tmp/spool/mail" -type f 2>/dev/null)
 check test "$(printf '%s' "$files" | grep -c .)" -eq 1
 decoded=$(while IFS= read -r l; do printf '[%s]' "$(printf '%s' "$l" | base64 -d)"; done < "$files")
 check test "$decoded" = "[1-2][1-1][status][S][B][][]"
+# Written in tmp/ and renamed into mail/: nothing is left behind.
+check test -z "$(find "$tmp/spool/tmp" -type f 2>/dev/null)"
 
 t0=$(date +%s)
 ea ask --question Q --timeout 2 --interval 1 >/dev/null 2>"$tmp/err"; rc=$?

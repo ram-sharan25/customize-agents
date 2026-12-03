@@ -2,7 +2,9 @@
 
 ;; The hook scripts move their payload into <spool>/hooks/ when emacsclient
 ;; cannot reach Emacs; mail waits in <spool>/mail/.  At startup the files are
-;; replayed in the order they were written.
+;; replayed in the order they were written.  A writer reserves a name in
+;; hooks/ or mail/ and renames a whole file from <spool>/tmp/ onto it, so a
+;; replay sees an empty file or a complete one, never half of one.
 
 (require 'subr-x)
 (require 'seq)
@@ -56,17 +58,30 @@ A result starting with \"Sent\" deletes FILE; anything else moves it to failed/.
                  (file-name-nondirectory file) result)
         (rsr/agent-sessions-spool--fail file)))))
 
+(defun rsr/agent-sessions-spool--being-written-p (file)
+  "Non-nil when FILE is empty: a writer reserved its name and fills it next.
+Writers fill a name by renaming a whole file onto it, so a file is either
+empty or complete.  An empty one older than a minute was abandoned by a
+writer that died, and is deleted."
+  (let ((attrs (file-attributes file)))
+    (when (zerop (file-attribute-size attrs))
+      (when (> (float-time (time-since (file-attribute-modification-time attrs))) 60)
+        (ignore-errors (delete-file file)))
+      t)))
+
 (defun rsr/agent-sessions-spool--each (sub handler)
   "Call HANDLER on each file in SUB; a failure moves the file to failed/.
-Return how many files were handled without an error."
+A file still being written is left for the next replay.  Return how many
+files were handled without an error."
   (let ((n 0))
     (dolist (file (rsr/agent-sessions-spool--files sub))
-      (condition-case err
-          (progn (funcall handler file) (setq n (1+ n)))
-        (error
-         (message "agent-sessions-spool: %s failed: %s"
-                  (file-name-nondirectory file) (error-message-string err))
-         (ignore-errors (rsr/agent-sessions-spool--fail file)))))
+      (unless (rsr/agent-sessions-spool--being-written-p file)
+        (condition-case err
+            (progn (funcall handler file) (setq n (1+ n)))
+          (error
+           (message "agent-sessions-spool: %s failed: %s"
+                    (file-name-nondirectory file) (error-message-string err))
+           (ignore-errors (rsr/agent-sessions-spool--fail file))))))
     n))
 
 (defun rsr/agent-sessions-spool--replay-hook (file)
@@ -88,6 +103,11 @@ Return (HOOKS . MAIL), the counts handled."
                 "mail" #'rsr/agent-sessions-spool--deliver-mail)))
     (when (called-interactively-p 'interactive)
       (message "Spool: replayed %d hook events and %d mail" hooks mail))
+    ;; Nothing retries these; say so rather than keep them unseen.
+    (when-let* ((failed (rsr/agent-sessions-spool--files "failed")))
+      (message "agent-sessions-spool: %d file(s) in %s were not delivered"
+               (length failed)
+               (expand-file-name "failed" rsr/agent-sessions-spool-directory)))
     (cons hooks mail)))
 
 (provide 'agent-sessions-spool)

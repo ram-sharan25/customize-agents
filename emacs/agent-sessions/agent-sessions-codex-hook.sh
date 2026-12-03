@@ -13,7 +13,12 @@ fi
 emacs_hook_payload_file=$(mktemp "${TMPDIR:-/tmp}/emacs-agent-hook.XXXXXX")
 printf '%s' "$payload" > "$emacs_hook_payload_file"
 # Emacs is down or unreachable: hold the event for `rsr/agent-sessions-spool-replay'.
+# Whole into spool/tmp first, then renamed onto a reserved name: a replay
+# never reads half a payload.
 spool=${EMACS_AGENT_SPOOL:-$HOME/.emacs.d/agent-sessions-spool}
 emacsclient --no-wait -e "(rsr/agent-hook-notify \"${EMACS_AGENT_SESSION_ID}\" \"codex\" \"${emacs_hook_payload_file}\")" >/dev/null 2>&1 \
-  || { mkdir -p "$spool/hooks" && mv "$emacs_hook_payload_file" "$(mktemp "$spool/hooks/${EMACS_AGENT_SESSION_ID}.codex.XXXXXX")" 2>/dev/null || rm -f "$emacs_hook_payload_file"; }
+  || { mkdir -p "$spool/hooks" "$spool/tmp" \
+         && t=$(mktemp "$spool/tmp/h.XXXXXX") && mv -f "$emacs_hook_payload_file" "$t" \
+         && mv -f "$t" "$(mktemp "$spool/hooks/${EMACS_AGENT_SESSION_ID}.codex.XXXXXX")"; } 2>/dev/null \
+  || rm -f "$emacs_hook_payload_file" "${t:-}"
 exit 0
