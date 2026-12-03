@@ -1,6 +1,7 @@
 #!/bin/bash
 # A separate Emacs for the keel checks, in a terminal inside a private tmux
-# server (socket keel-test-tmux), so the user's Emacs and tmux are never touched.
+# server (socket keel-test-tmux-<run>), so the user's Emacs and tmux are never
+# touched.  Its server is keel-test-<run>; <run> is DIR's last component.
 #   test-emacs.sh start [--gui] [DIR] | stop [DIR] | crash [DIR] | eval EXPR [DIR]
 set -u
 HERE=$(cd "$(dirname "$0")" && pwd)
@@ -16,6 +17,7 @@ if [ "$cmd" = eval ]; then expr=${args[0]:-}; args=("${args[@]:1}"); fi
 DIR=${args[0]:-${KEEL_TEST_DIR:-}}
 [ -n "$DIR" ] || { echo "test-emacs.sh: no DIR (give one or set KEEL_TEST_DIR)" >&2; exit 2; }
 DIR=${DIR%/}
+keel_names "$DIR"
 T=(tmux -L "$KEEL_TMUX_SOCKET" -f /dev/null)
 
 case $cmd in
@@ -23,7 +25,8 @@ case $cmd in
     mkdir -p "$DIR/emacs" "$DIR/spool"
     envs=(KEEL_SOCKET="$DIR/sock" EMACS_AGENT_SPOOL="$DIR/spool"
           AGENT_SESSIONS_TEST_DB="$DIR/agent-sessions.db"
-          AGENT_SESSIONS_WORKTREE="$KEEL_WORKTREE")
+          AGENT_SESSIONS_WORKTREE="$KEEL_WORKTREE"
+          KEEL_EMACS_SERVER="$KEEL_EMACS_SERVER" KEEL_TMUX_SOCKET="$KEEL_TMUX_SOCKET")
     if [ $gui = 1 ]; then
       (cd "$KEEL_WORKTREE" && scrub env "${envs[@]}" "$EMACS_APP/Emacs" \
          --init-directory "$DIR/emacs" -l tests/keel/init.el \

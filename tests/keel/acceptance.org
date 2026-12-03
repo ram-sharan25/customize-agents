@@ -1,23 +1,23 @@
 #+title: keel acceptance criteria, how each is run
 
-One heading per criterion of =requirements.org= (AC1 to AC29). A script is run with =bash tests/keel/<name>.sh= from the worktree and prints =AC<n>: PASS= or =FAIL=. Tasks 24, 29, 30, 31 and 32 add their scripts' names. Where it says "by hand", the steps are given and the =Result:= line is filled in by whoever runs them.
+One heading per criterion of =requirements.org= (AC1 to AC29). A script is run with =bash tests/keel/<name>.sh= from the worktree and prints =AC<n>: PASS= or =FAIL=. Tasks 24, 29, 30, 31 and 32 add their scripts' names. Where it says "by hand", the steps are given and the =Result:= line is filled in by whoever runs them. Each run names its test Emacs server and private tmux server after its scratch directory (=<run>= is that directory's last component, as =kt.AbC123=), so two runs at once never reach each other; =lib.sh='s =keel_names= sets =$KEEL_EMACS_SERVER= and =$KEEL_TMUX_SOCKET=.
 
 * AC1. Live pane
 - Script: =tests/keel/ac01-live-pane.sh=
-- Where: terminal Emacs (private tmux server =keel-test-tmux=), test owner, test Emacs =keel-test=.
+- Where: terminal Emacs (private tmux server =keel-test-tmux-<run>=), test owner, test Emacs =keel-test-<run>=.
 - Terminal Emacs in the private tmux server. Looks at: the pane shows `stty size` equal to the owner's size for the terminal, and `hi`.
 - Result: PASS on 2026-12-03 (Task 20, owner at d1636a2).
 
 * AC2. Survives Emacs
 - Script: =tests/keel/ac02-survives-emacs.sh=
-- Where: terminal Emacs (private tmux server =keel-test-tmux=), test owner, test Emacs =keel-test=.
+- Where: terminal Emacs (private tmux server =keel-test-tmux-<run>=), test owner, test Emacs =keel-test-<run>=.
 - Terminal Emacs. Looks at: the loop's pid survives `kill -9` of Emacs; after the restart the pane shows ticks with no gap or repeat; replay time under 0.5 s (about 0.19 s measured, the spike's 0.005 s was a plain Python viewer without the ghostel parse).
 - Result: PASS on 2026-12-03 (Task 20, owner at d1636a2).
 
 * AC3. Resize
 - Script: =tests/keel/ac03-resize.sh=
-- Where: terminal Emacs (private tmux server =keel-test-tmux=), test owner, test Emacs =keel-test=.
-- Terminal Emacs. `tmux -L keel-test-tmux resize-window -t e -x 100 -y 30`; the owner's size changes and `stty size` in the pane shows it.
+- Where: terminal Emacs (private tmux server =keel-test-tmux-<run>=), test owner, test Emacs =keel-test-<run>=.
+- Terminal Emacs. `tmux -L keel-test-tmux-<run> resize-window -t e -x 100 -y 30`; the owner's size changes and `stty size` in the pane shows it.
 - Result: PASS on 2026-12-03 (Task 20, owner at d1636a2).
 
 * AC4. Full-screen program kept
@@ -32,13 +32,13 @@ One heading per criterion of =requirements.org= (AC1 to AC29). A script is run w
 
 * AC6. No pane needed
 - Script: =tests/keel/ac06-no-pane.sh=
-- Where: terminal Emacs (private tmux server =keel-test-tmux=), test owner, test Emacs =keel-test=.
+- Where: terminal Emacs (private tmux server =keel-test-tmux-<run>=), test owner, test Emacs =keel-test-<run>=.
 - Terminal Emacs. `keel write` into a terminal with no pane runs the command; `rsr/agent-keel-adopt-all` then opens a pane that shows what ran.
 - Result: PASS on 2026-12-03 (Task 20, owner at d1636a2).
 
 * AC7. A real agent
 - Script: =tests/keel/ac07-real-agent.sh=
-- Where: terminal Emacs (private tmux server =keel-test-tmux=), test owner, test Emacs =keel-test=.
+- Where: terminal Emacs (private tmux server =keel-test-tmux-<run>=), test owner, test Emacs =keel-test-<run>=.
 - Terminal Emacs. Runs a real `claude` (the throwaway conversation is on the user's account); answers the folder-trust prompt with Down, Enter; waits for the row status stopped, running, then needs-attention or stopped.
 - Result: PASS on 2026-12-03 (Task 20, owner at d1636a2).
 
@@ -79,23 +79,23 @@ One heading per criterion of =requirements.org= (AC1 to AC29). A script is run w
 
 * AC15. New backend
 - Script: =tests/keel/ac15-new-backend.sh=
-- Where: terminal Emacs (private tmux server =keel-test-tmux=), test owner, test Emacs =keel-test=.
+- Where: terminal Emacs (private tmux server =keel-test-tmux-<run>=), test owner, test Emacs =keel-test-<run>=.
 - Terminal Emacs. One real Claude (for R and b); `+`, RET, `o` (ace-window's picker stubbed to pick the other window), C-c i l, C-x p a (`completing-read` stubbed to the first candidate), `k` (`yes-or-no-p` stubbed to t), `R`, `b`, and an adopted row after `rsr/agent-keel--sync`. `C-c i l` for the org-link insert (`rsr/agent-session-insert-org-link`) is not exercised: it needs a prompt. Run in the terminal Emacs, not the graphical one.
 - Result: PASS on 2026-12-03 (Task 20, owner at d1636a2).
 
 * AC16. Hooks and mail
 - Script: =tests/keel/ac16-hooks-and-mail.sh=
-- Where: terminal Emacs (private tmux server =keel-test-tmux=), test owner, test Emacs =keel-test=. A real Claude in a scratch project whose =.claude/settings.json= is wired to this worktree's hook script (=test_project=); the throwaway conversation is on the user's account. Looks at: status stopped, running, then not running; mail from a second pane shows "agent mail arrived" in the first; with a draft typed the second mail does not arrive and stays pending; after the draft is cleared (C-u) it arrives. Nothing retries by itself when the draft goes: delivery runs on a hook event or a mail's arrival, so after 15 s the script runs =rsr/agent-orchestration-deliver= and prints a NOTE.
+- Where: terminal Emacs (private tmux server =keel-test-tmux-<run>=), test owner, test Emacs =keel-test-<run>=. A real Claude in a scratch project whose =.claude/settings.json= is wired to this worktree's hook script (=test_project=); the throwaway conversation is on the user's account. Looks at: status stopped, running, then not running; mail from a second pane shows "agent mail arrived" in the first; with a draft typed the second mail does not arrive and stays pending; after the draft is cleared (C-u) it arrives. Nothing retries by itself when the draft goes: delivery runs on a hook event or a mail's arrival, so after 15 s the script runs =rsr/agent-orchestration-deliver= and prints a NOTE.
 - Result: PASS on 2026-12-03 (Task 24, owner at f1f3604).
 
 * AC17. Spawn and children
 - Script: =tests/keel/ac17-spawn-and-children.sh=
-- Where: terminal Emacs (private tmux server =keel-test-tmux=), test owner, test Emacs =keel-test=. A real Claude worker (trust prompt answered by hand; =rsr/agent-orchestration-trust-new-worktrees= is off in the test Emacs so ~/.claude.json is not edited). Looks at: Emacs's window list unchanged across =emacs-agent spawn=; the worker's parent is the coordinator; the worker's =done= is in the coordinator's inbox; =agent-launch --child= and =--top= print =via: emacs= and add a row; nothing of the run on the user's tmux.
+- Where: terminal Emacs (private tmux server =keel-test-tmux-<run>=), test owner, test Emacs =keel-test-<run>=. A real Claude worker (trust prompt answered by hand; =rsr/agent-orchestration-trust-new-worktrees= is off in the test Emacs so ~/.claude.json is not edited). Looks at: Emacs's window list unchanged across =emacs-agent spawn=; the worker's parent is the coordinator; the worker's =done= is in the coordinator's inbox; =agent-launch --child= and =--top= print =via: emacs= and add a row; nothing of the run on the user's tmux.
 - Result: PASS on 2026-12-03 (Task 24, owner at f1f3604).
 
 * AC18. Held while down
 - Script: =tests/keel/ac18-held-while-down.sh=
-- Where: terminal Emacs (private tmux server =keel-test-tmux=), test owner, test Emacs =keel-test=. A real Claude is still answering when Emacs quits. Looks at: a Stop in =spool/hooks=; from a terminal on the owner: send is Queued (exit 0), ask exits 1 with "not reachable", spawn exits 1 and agent-launch exits 2 ("Emacs is not running") within 2 s; after =emacs_start= the row's last-event is Stop (not reattach), status needs-attention, the queued mail is in the recipient's inbox, the spool is empty. The pane comes back under a new dashboard id; the old one still finds its buffer.
+- Where: terminal Emacs (private tmux server =keel-test-tmux-<run>=), test owner, test Emacs =keel-test-<run>=. A real Claude is still answering when Emacs quits. Looks at: a Stop in =spool/hooks=; from a terminal on the owner: send is Queued (exit 0), ask exits 1 with "not reachable", spawn exits 1 and agent-launch exits 2 ("Emacs is not running") within 2 s; after =emacs_start= the row's last-event is Stop (not reattach), status needs-attention, the queued mail is in the recipient's inbox, the spool is empty. The pane comes back under a new dashboard id; the old one still finds its buffer.
 - Result: PASS on 2026-12-03 (Task 24, owner at f1f3604).
 
 * AC19. Emacs restart

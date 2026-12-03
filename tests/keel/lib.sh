@@ -7,7 +7,16 @@ KEEL_WORKTREE=$(cd "$KEEL_TESTS/../.." && pwd)
 KEEL_SRC=${KEEL_SRC:-/Users/me/Workspace/Development/keel}
 KEEL_BIN=${KEEL_BIN:-$KEEL_SRC/target/release/keel}
 EMACS_APP=/Applications/Emacs.app/Contents/MacOS
-KEEL_TMUX_SOCKET=keel-test-tmux
+
+# keel_names DIR: name this run's test Emacs server and private tmux server
+# after its scratch directory, so two runs (a review beside an implementer,
+# two worktrees) never reach, or stop, each other's.
+keel_names() {
+  KEEL_RUN=$(basename "${1%/}")
+  KEEL_EMACS_SERVER=keel-test-$KEEL_RUN
+  KEEL_TMUX_SOCKET=keel-test-tmux-$KEEL_RUN
+}
+[ -z "${KEEL_TEST_DIR:-}" ] || keel_names "$KEEL_TEST_DIR"
 
 scrub() {
   env -u TMUX -u TMUX_PANE -u EMACS_AGENT_SESSION_ID -u EMACS_AGENT_ROLE \
@@ -21,6 +30,8 @@ scrub() {
 }
 
 # keel_dir: the scratch directory (KEEL_TEST_DIR, else a fresh one); printed.
+# Call it in the shell that runs the checks, not in $(...): it also sets the
+# run's names.
 keel_dir() {
   if [ -z "${keel_dir:-}" ]; then
     keel_dir=${KEEL_TEST_DIR:-$(mktemp -d "$(printf %s "${TMPDIR:-/tmp}" | sed "s|/*\$||")/kt.XXXXXX")}
@@ -28,6 +39,7 @@ keel_dir() {
     mkdir -p "$keel_dir"
     export KEEL_TEST_DIR=$keel_dir
   fi
+  keel_names "$keel_dir"
   # a Unix socket path must fit in 103 bytes
   [ ${#keel_dir} -le 90 ] || { echo "keel_dir too long for a socket: $keel_dir" >&2; exit 2; }
   echo "$keel_dir"
@@ -82,7 +94,7 @@ emacs_stop()  { bash "$KEEL_TESTS/test-emacs.sh" stop "$keel_dir"; }
 emacs_crash() { bash "$KEEL_TESTS/test-emacs.sh" crash "$keel_dir"; }
 
 # ev EXPR: evaluate in the test Emacs only.
-ev() { scrub "$EMACS_APP/bin/emacsclient" -s keel-test -e "$1"; }
+ev() { scrub "$EMACS_APP/bin/emacsclient" -s "$KEEL_EMACS_SERVER" -e "$1"; }
 
 # pane_text ID: the last 20 lines of the pane on the owner's terminal ID (or of
 # the buffer named ID), after drawing its screen.  Trailing blanks are cut and

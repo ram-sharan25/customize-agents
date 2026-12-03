@@ -21,7 +21,7 @@ sock=$(ev '(expand-file-name server-name server-socket-dir)' | tr -d '"')
 
 # A clean quit while it runs.
 emacs_stop
-! scrub "$EMACS_APP/bin/emacsclient" -s keel-test -e t >/dev/null 2>&1 || fail AC18 "Emacs is still answering"
+! scrub "$EMACS_APP/bin/emacsclient" -s "$KEEL_EMACS_SERVER" -e t >/dev/null 2>&1 || fail AC18 "Emacs is still answering"
 wait_for "grep -l '\"Stop\"' $keel_dir/spool/hooks/$a_sid.claude.* " 240 || { ls "$keel_dir/spool" >&2; fail AC18 "no Stop in the spool"; }
 echo "AC18: spooled while down: $(ls "$keel_dir/spool/hooks" | wc -l | tr -d ' ') events, a Stop among them"
 
