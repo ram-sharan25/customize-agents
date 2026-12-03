@@ -113,7 +113,7 @@ pane_text() {
             (mapconcat #'identity
                        (mapcar (lambda (l) (replace-regexp-in-string \"  +\" \" \" (string-trim-right l)))
                                (last (split-string (string-trim-right (buffer-substring-no-properties (point-min) (point-max))) \"\\n\") 20))
-                       \"\\n\"))))" | sed -e 's/\\n/\
+                       \"\\n\"))))" | LC_ALL=C sed -e 's/\\n/\
 /g' -e 's/\\"/"/g' -e 's/^"//' -e 's/"$//'
 }
 
@@ -325,6 +325,6 @@ pane_all() {
         (with-current-buffer b
           (mapconcat (lambda (l) (replace-regexp-in-string \"  +\" \" \" (string-trim-right l)))
                      (split-string (buffer-substring-no-properties (point-min) (point-max)) \"\\n\") \"\\n\")))" \
-    | sed -e 's/\\n/\
+    | LC_ALL=C sed -e 's/\\n/\
 /g' -e 's/\\"/"/g' -e 's/^"//' -e 's/"$//'
 }

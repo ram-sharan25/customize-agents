@@ -70,8 +70,6 @@ for id in $(keel_ids); do
     /tmp|/private/tmp) new_a=$id ;;
   esac
 done
-softfail=
-soft() { echo "AC20: FAIL(soft) $1"; softfail="$softfail; $1"; }
 [ -n "$new_b" ] || { for id in $(keel_ids); do pane_all "$id" >&2; done; fail AC20 "no pane has claude --resume $asid typed"; }
 [ -n "$new_a" ] || fail AC20 "no restored shell started in /tmp (shell A had cd'd there)"
 # a fresh shell that works, in the recorded cwd
@@ -80,10 +78,9 @@ wait_for "pane_text $new_a | grep -q fresh-a-$$" 10 || fail AC20 "the restored s
 # the old output above the fresh prompt: every restored shell
 for pair in "a:$new_a" "c:$(keel_ids | grep -vxF -e "$new_a" -e "$new_b" | head -1)"; do
   k=${pair%%:*}; o=${pair#*:}
-  pane_all "$o" | grep -q "old-line-$k-$$" || soft "the old line of shell $k ('old-line-$k') is not in the restored pane's text (owner replay has it: $(keel attach --replay-only "$o" | strings | grep -c "old-line-$k"))"
+  pane_all "$o" | grep -q "old-line-$k-$$" || fail AC20 "the old line of shell $k ('old-line-$k') is not in the restored pane's text (owner replay has it: $(keel attach --replay-only "$o" | strings | grep -c "old-line-$k"))"
 done
 wins_after=$(ev '(mapcar (function buffer-name) (seq-filter (function rsr/agent-keel-pane-p) (mapcar (function window-buffer) (window-list))))')
 echo "AC20: after: windows $wins_after"
 [ "$(echo "$wins_after" | wc -w | tr -d ' ')" = "$(echo "$wins_before" | wc -w | tr -d ' ')" ] || fail AC20 "the layout is not back: before $wins_before, after $wins_after"
-[ -z "$softfail" ] || { echo "AC20: FAIL$softfail"; keel_cleanup; exit 1; }
 pass AC20
