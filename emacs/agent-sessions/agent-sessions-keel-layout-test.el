@@ -440,5 +440,162 @@ Return (A B C LEFT)."
       (should (equal "g1" (rsr/agent-keel-current-group)))
       (should (rsr/agent-keel-layout-test--a-above-b-p a b)))))
 
+;;; The reboot
+
+(defun rsr/agent-keel-layout-test--rebooted (terminals)
+  "Leave the state of a reboot: an empty owner, and the database's memory.
+The owner is a new instance listing nothing.  `keel_terminals' holds
+TERMINALS, each (OWNER-ID ID CWD), all in group g1; g1's one arrangement
+is 99999-1 above 99999-2 and g1 is the current group."
+  (let* ((a (rsr/agent-keel-layout-test--pane "99999-1" "g1"))
+         (b (rsr/agent-keel-layout-test--pane "99999-2" "g1"))
+         (state (progn (rsr/agent-keel-layout-test--a-over-b a b)
+                       (rsr/agent-keel--area-state
+                        (rsr/agent-keel--area-root (get-buffer-window a)))))
+         (db (rsr/agent-keel--db-ensure)))
+    (let ((rsr/agent-keel--detach-only t)
+          (kill-buffer-query-functions nil))
+      (kill-buffer a)
+      (kill-buffer b))
+    (rsr/agent-keel-test--cancel-timers)
+    (delete-other-windows)
+    (set-window-buffer (selected-window) (get-buffer-create "*scratch*"))
+    (setq rsr/agent-keel-test--terminals nil
+          rsr/agent-keel-test--instance "fake-2"
+          rsr/agent-keel-test--requests nil
+          rsr/agent-keel-test--inputs nil)
+    (clrhash rsr/agent-keel--arrangements)
+    (clrhash rsr/agent-keel--arrangement-index)
+    (setq rsr/agent-keel--last-group nil)
+    (sqlite-execute db "DELETE FROM keel_terminals")
+    (pcase-dolist (`(,owner-id ,id ,cwd) terminals)
+      (sqlite-execute db "INSERT INTO keel_terminals (owner_id, id, group_name, cwd, updated_at)
+                          VALUES (?, ?, 'g1', ?, 1)"
+                      (list owner-id id cwd)))
+    (let ((print-length nil) (print-level nil))
+      (sqlite-execute db "INSERT INTO keel_layouts (group_name, arrangement, current, state, updated_at)
+                          VALUES ('g1', 0, 1, ?, 1)"
+                      (list (prin1-to-string state))))
+    (rsr/agent-sessions--meta-set db "keel_current_group" "g1")))
+
+(defun rsr/agent-keel-layout-test--closed-row (emacs-sid agent-sid worktree reason closed)
+  "Insert a `sessions' row of EMACS-SID running AGENT-SID, closed with REASON at CLOSED."
+  (sqlite-execute (rsr/agent-sessions--db)
+                  "INSERT INTO sessions (emacs_sid, agent_sid, agent_type, worktree,
+                     label, title, opened_at, closed_at, close_reason)
+                   VALUES (?, ?, 'claude', ?, 'wt', 'work', ?, ?, ?)"
+                  (list emacs-sid agent-sid worktree (- closed 10) closed reason)))
+
+(defun rsr/agent-keel-layout-test--run-restore-timers ()
+  "Run the restore's pending steps, oldest first, until none is left."
+  (let (timer)
+    (while (setq timer (seq-find (lambda (tm) (eq (timer--function tm)
+                                                  'rsr/agent-keel--restore-step))
+                                 timer-list))
+      (cancel-timer timer)
+      (apply (timer--function timer) (timer--args timer)))))
+
+(defun rsr/agent-keel-layout-test--restore (expect-agent-input)
+  "Run the restore with y-or-n-p yes; return the new panes, agent's first.
+EXPECT-AGENT-INPUT is the command the agent's pane must receive."
+  (cl-letf (((symbol-function 'y-or-n-p) (lambda (&rest _) t))
+            ((symbol-function 'rsr/agent-sessions--never-saved-p) #'ignore)
+            ((symbol-function 'process-attributes) #'ignore))
+    (rsr/agent-keel-restore-previous)
+    (rsr/agent-keel-layout-test--run-restore-timers))
+  (let* ((starts (rsr/agent-keel-test--starts))
+         (agent (seq-find (lambda (r) (equal (alist-get 'history r) "99999-1")) starts))
+         (shell (seq-find (lambda (r) (equal (alist-get 'history r) "99999-2")) starts)))
+    (should (= 2 (length starts)))
+    (should agent)
+    (should shell)
+    (should (equal (file-name-as-directory (alist-get 'cwd shell)) "/private/tmp/"))
+    (should (rsr/agent-keel-test--wait
+             (lambda () (= 2 (length (rsr/agent-keel-test--input-frames
+                                      (alist-get 'id agent)))))))
+    (should (equal (rsr/agent-keel-test--input-frames (alist-get 'id agent))
+                   (list expect-agent-input "\r")))
+    (should-not (rsr/agent-keel-test--input-frames (alist-get 'id shell)))
+    (list agent shell)))
+
+(defun rsr/agent-keel-layout-test--relaid-out (agent shell)
+  "Check the saved layout and the area name the new terminals AGENT and SHELL."
+  (let* ((new-a (alist-get 'id agent))
+         (new-b (alist-get 'id shell))
+         (text (caar (sqlite-select (rsr/agent-keel--db-ensure)
+                                    "SELECT state FROM keel_layouts WHERE group_name = 'g1'"))))
+    (should (string-search (format "\"keel:%s\"" new-a) text))
+    (should (string-search (format "\"keel:%s\"" new-b) text))
+    (should-not (string-search "\"keel:99999-1\"" text))
+    (should-not (string-search "\"keel:99999-2\"" text))
+    (should (rsr/agent-keel-layout-test--a-above-b-p
+             (rsr/agent-keel--buffer-for-owner-id new-a)
+             (rsr/agent-keel--buffer-for-owner-id new-b)))))
+
+(ert-deftest rsr/agent-keel-restore-previous-seeds-and-relays-out ()
+  (rsr/agent-keel-layout-test--with
+    (let ((wt (rsr/agent-keel-test--repo dir)))
+      (rsr/agent-keel-layout-test--rebooted
+       '(("99999-1" "99999-1" nil) ("99999-2" "99999-2" "/private/tmp")))
+      (rsr/agent-keel-layout-test--closed-row "99999-1" "sid-a" wt "crash" 1000)
+      (pcase-let ((`(,agent ,shell)
+                   (rsr/agent-keel-layout-test--restore "claude --resume sid-a")))
+        (should (equal (file-name-as-directory (alist-get 'cwd agent)) wt))
+        (rsr/agent-keel-layout-test--relaid-out agent shell)))))
+
+(ert-deftest rsr/agent-keel-restore-after-a-reattached-agent ()
+  (rsr/agent-keel-layout-test--with
+    (let ((wt (rsr/agent-keel-test--repo dir))
+          (later (format "%d-40" (emacs-pid))))
+      (rsr/agent-keel-layout-test--rebooted
+       `(("99999-1" ,later nil) ("99999-2" "99999-2" "/private/tmp")))
+      (rsr/agent-keel-layout-test--closed-row "99999-1" "sid-a" wt "emacs-exit" 900)
+      (rsr/agent-keel-layout-test--closed-row later "sid-b" wt "crash" 1000)
+      (pcase-let ((`(,agent ,shell)
+                   (rsr/agent-keel-layout-test--restore "claude --resume sid-b")))
+        (should (equal (file-name-as-directory (alist-get 'cwd agent)) wt))
+        (rsr/agent-keel-layout-test--relaid-out agent shell)))))
+
+(ert-deftest rsr/agent-keel-open-retries-without-history ()
+  (rsr/agent-keel-layout-test--with
+    (let ((orig (symbol-function 'rsr/agent-keel-test--handle))
+          (refused nil)
+          (messages nil))
+      (cl-letf (((symbol-function 'rsr/agent-keel-test--handle)
+                 (lambda (proc req)
+                   (if (and (not refused) (equal (alist-get 'op req) "start")
+                            (alist-get 'history req))
+                       (progn
+                         (setq refused t
+                               rsr/agent-keel-test--requests
+                               (append rsr/agent-keel-test--requests (list req)))
+                         (rsr/agent-keel-test--send
+                          proc (rsr/agent-keel-test--err
+                                (format "no history for %s" (alist-get 'history req))))
+                         (delete-process proc))
+                     (funcall orig proc req))))
+                ((symbol-function 'message)
+                 (lambda (fmt &rest args) (push (apply #'format fmt args) messages))))
+        (let* ((rsr/agent-sessions--tmux-window-options '(:silent t))
+               (buf (let ((rsr/agent-keel--seed "x"))
+                      (rsr/agent-sessions--create-terminal "/tmp/")))
+               (starts (rsr/agent-keel-test--starts)))
+          (should (rsr/agent-keel-pane-p buf))
+          (should (= 2 (length starts)))
+          (should (equal "x" (alist-get 'history (car starts))))
+          (should-not (assq 'history (cadr starts)))
+          (should (member "keel: no old output for x; starting fresh" messages)))))))
+
+(ert-deftest rsr/agent-sessions-restore-previous-delegates-on-keel ()
+  ;; The fake owner for its throwaway database: the body this replaces
+  ;; would read the session log, and must never reach the real one.
+  (rsr/agent-keel-test--with-fake-owner
+    (let ((calls 0))
+      (cl-letf (((symbol-function 'rsr/agent-keel-restore-previous)
+                 (lambda () (interactive) (cl-incf calls)))
+                ((symbol-function 'y-or-n-p) #'ignore))
+        (rsr/agent-sessions-restore-previous))
+      (should (= 1 calls)))))
+
 (provide 'agent-sessions-keel-layout-test)
 ;;; agent-sessions-keel-layout-test.el ends here

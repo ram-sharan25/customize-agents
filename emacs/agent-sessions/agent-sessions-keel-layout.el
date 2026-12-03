@@ -27,6 +27,14 @@
 (declare-function rsr/agent-sessions--new-terminal-at-point "agent-sessions")
 (declare-function rsr/agent-sessions--ask-folder-for "agent-sessions")
 (declare-function rsr/agent-sessions-select-agent "agent-sessions")
+(declare-function rsr/agent-sessions--db "agent-sessions")
+(declare-function rsr/agent-sessions--log-rows "agent-sessions")
+(declare-function rsr/agent-sessions--log-describe "agent-sessions")
+(declare-function rsr/agent-sessions--log-annotate "agent-sessions")
+(declare-function rsr/agent-sessions--log-label-width "agent-sessions")
+(declare-function rsr/agent-sessions--never-saved-p "agent-sessions")
+(declare-function rsr/agent-sessions--restore-row "agent-sessions")
+(declare-function rsr/agent-sessions--buffer-for-agent-session "agent-sessions")
 (declare-function ghostel "ghostel")
 (declare-function ghostel-send-key "ghostel")
 (defvar rsr/agent-sessions-terminal)
@@ -455,6 +463,157 @@ Does nothing when none of its terminals has a pane."
                          (rsr/agent-keel--state-ids state))))
     (rsr/agent-keel--state-put state (rsr/agent-keel--area-window))
     (setq rsr/agent-keel--last-group group)))
+
+;;; The reboot
+
+;; After a reboot the owner is empty, but the database still knows each
+;; group's arrangements and what ran in each terminal.  Agents are resumed
+;; from the session log and shells are opened again, each new terminal
+;; seeded with its old one's output file; then the arrangements are rewritten
+;; to name the new terminals and put back.
+
+(defun rsr/agent-keel--owner-id-for-agent (agent-sid)
+  "The owner id of the terminal that last ran AGENT-SID, or nil.
+A terminal opened before `keel_terminals' existed has its first dashboard
+id as its owner id."
+  (when-let* ((dashboard-id
+               (caar (sqlite-select (rsr/agent-sessions--db)
+                                    "SELECT emacs_sid FROM sessions WHERE agent_sid = ?
+                                      ORDER BY id DESC LIMIT 1"
+                                    (list agent-sid)))))
+    (or (rsr/agent-keel--owner-id-for dashboard-id) dashboard-id)))
+
+(defun rsr/agent-keel--shell-rows-to-restore (agent-owner-ids)
+  "The shells to open again: (:owner-id :cwd :group), in arrangement order.
+Every terminal in a group's current arrangement that has no pane, is not
+one of AGENT-OWNER-IDS and never ran an agent.  A recorded cwd that is
+gone gives way to the group's directory."
+  (let ((out nil) (seen nil))
+    (maphash
+     (lambda (group _)
+       (dolist (id (reverse (rsr/agent-keel--state-ids
+                             (rsr/agent-keel--current-state group))))
+         (unless (or (member id seen) (member id agent-owner-ids)
+                     (rsr/agent-keel--buffer-for-owner-id id)
+                     (plist-get (rsr/agent-keel--log-row-for id) :agent-sid))
+           (push id seen)
+           (let ((cwd (plist-get (rsr/agent-keel--recorded id) :cwd)))
+             (push (list :owner-id id
+                         :cwd (if (and cwd (file-directory-p cwd))
+                                  cwd
+                                (rsr/agent-keel--group-dir group))
+                         :group group)
+                   out)))))
+     rsr/agent-keel--arrangements)
+    (nreverse out)))
+
+(defun rsr/agent-keel--remap-arrangements (alist)
+  "Rewrite every \"keel:OLD\" in every arrangement to \"keel:NEW\".
+ALIST maps old owner ids to new ones."
+  (let ((rename (lambda (name _kind)
+                  (if-let* (((string-prefix-p "keel:" name))
+                            (new (cdr (assoc (substring name 5) alist))))
+                      (concat "keel:" new)
+                    name))))
+    (maphash (lambda (group states)
+               (puthash group
+                        (mapcar (lambda (st) (rsr/agent-keel--state-rename st rename))
+                                states)
+                        rsr/agent-keel--arrangements))
+             rsr/agent-keel--arrangements)))
+
+(defun rsr/agent-keel--restore-job (job)
+  "Open the terminal JOB describes; return its new owner id, or nil.
+JOB is (agent ROW OLD) or (shell (:owner-id :cwd :group))."
+  (let ((rsr/agent-sessions--tmux-window-options '(:silent t)))
+    (pcase job
+      (`(agent ,row ,old)
+       (let ((rsr/agent-keel--seed old)
+             (rsr/agent-keel--group-override (plist-get (rsr/agent-keel--recorded old) :group)))
+         (rsr/agent-sessions--restore-row row))
+       (when-let* ((buf (rsr/agent-sessions--buffer-for-agent-session
+                         (plist-get row :agent-sid))))
+         (buffer-local-value 'rsr/agent-keel--id buf)))
+      (`(shell ,shell)
+       (let ((rsr/agent-keel--seed (plist-get shell :owner-id))
+             (rsr/agent-keel--group-override (plist-get shell :group)))
+         (when-let* ((buf (rsr/agent-sessions--create-terminal (plist-get shell :cwd))))
+           (buffer-local-value 'rsr/agent-keel--id buf)))))))
+
+(defun rsr/agent-keel--restore-step (jobs done)
+  "Open the first of JOBS, then the rest a second apart, then relay out.
+DONE is the alist (OLD . NEW) of the owner ids opened so far."
+  (let* ((job (car jobs))
+         (old (if (eq (car job) 'agent) (nth 2 job) (plist-get (nth 1 job) :owner-id)))
+         (new (condition-case err
+                  (save-window-excursion (rsr/agent-keel--restore-job job))
+                (error (message "keel: restoring %s failed: %s" old
+                                (error-message-string err))
+                       nil))))
+    (when (and old new) (push (cons old new) done))
+    (if (cdr jobs)
+        (run-at-time 1.0 nil #'rsr/agent-keel--restore-step (cdr jobs) done)
+      (rsr/agent-keel--remap-arrangements done)
+      (rsr/agent-keel-save-layout)
+      (rsr/agent-keel-restore-layout)
+      (message "keel: restored %d terminal(s)" (length done)))))
+
+;;;###autoload
+(defun rsr/agent-keel-restore-previous ()
+  "After a reboot: resume the lost agents, reopen the shells, put the layout back.
+Each new terminal shows its old one's output above a fresh prompt.  The
+agents are those `rsr/agent-sessions-restore-previous' offers; the shells
+are the other terminals of each group's current arrangement."
+  (interactive)
+  (rsr/agent-keel-reattach)
+  (rsr/agent-keel-load-layouts)
+  (let* ((rows (rsr/agent-sessions--log-rows
+                "close_reason IN ('crash', 'emacs-exit')
+                 AND closed_at = (SELECT MAX(closed_at) FROM sessions
+                                   WHERE close_reason IN ('crash', 'emacs-exit'))"))
+         (live (seq-filter (lambda (r)
+                             (rsr/agent-sessions--buffer-for-agent-session
+                              (plist-get r :agent-sid)))
+                           rows))
+         (gone (seq-filter (lambda (r)
+                             (not (file-directory-p (plist-get r :worktree))))
+                           rows))
+         (unused (seq-filter #'rsr/agent-sessions--never-saved-p
+                             (seq-difference rows (append live gone))))
+         (todo (seq-difference rows (append live gone unused)))
+         (olds (mapcar (lambda (r) (rsr/agent-keel--owner-id-for-agent
+                                    (plist-get r :agent-sid)))
+                       todo))
+         (shells (rsr/agent-keel--shell-rows-to-restore (delq nil (copy-sequence olds)))))
+    (if (and (null todo) (null shells))
+        (message "Nothing to restore: %d already open, %d worktree(s) gone, %d never used."
+                 (length live) (length gone) (length unused))
+      (with-output-to-temp-buffer "*Agent Sessions Restore*"
+        (when todo
+          (princ (format "Sessions from the last Emacs (%s):\n\n"
+                         (rsr/agent-sessions--log-annotate (car todo))))
+          (let ((width (rsr/agent-sessions--log-label-width todo)))
+            (dolist (r todo)
+              (princ (concat "  " (rsr/agent-sessions--log-describe r width) "\n")))))
+        (when live
+          (princ (format "\nAlready open, will be skipped: %d\n" (length live))))
+        (dolist (r gone)
+          (princ (format "\nWorktree gone, cannot restore: %s\n"
+                         (plist-get r :worktree))))
+        (when unused
+          (princ (format "\nNever used, nothing to resume: %d\n" (length unused))))
+        (princ (format "\nShells to bring back: %d (old output above a fresh shell)\n"
+                       (length shells))))
+      (when (y-or-n-p (format "Restore %d session(s) and %d shell(s)? "
+                              (length todo) (length shells)))
+        ;; Staggered, as `rsr/agent-sessions-restore-previous' does: shells
+        ;; started all at once race their own startup.
+        (run-at-time 0 nil #'rsr/agent-keel--restore-step
+                     (append (cl-mapcar (lambda (row old) (list 'agent row old)) todo olds)
+                             (mapcar (lambda (sh) (list 'shell sh)) shells))
+                     nil)
+        (message "Restoring %d session(s) and %d shell(s)…"
+                 (length todo) (length shells))))))
 
 ;;; Keys, chooser and sessionizer
 

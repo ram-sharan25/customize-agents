@@ -6285,60 +6285,62 @@ never by accident.  Sessions already open are skipped, as are worktrees that
 no longer exist, and what is left is shown for confirmation before anything
 is spawned."
   (interactive)
-  ;; Agents still running in tmux would otherwise be offered for a second
-  ;; copy; reattaching first makes them count as open.
-  (when (eq rsr/agent-sessions-terminal 'tmux)
-    (rsr/agent-sessions-tmux-reattach))
-  (when (eq rsr/agent-sessions-terminal 'keel)
-    (rsr/agent-keel-reattach))
-  (let* ((rows (rsr/agent-sessions--log-rows
-                "close_reason IN ('crash', 'emacs-exit')
-                 AND closed_at = (SELECT MAX(closed_at) FROM sessions
-                                   WHERE close_reason IN ('crash', 'emacs-exit'))"))
-         (live (seq-filter (lambda (r)
-                             (rsr/agent-sessions--buffer-for-agent-session
-                              (plist-get r :agent-sid)))
-                           rows))
-         (gone (seq-filter (lambda (r)
-                             (not (file-directory-p (plist-get r :worktree))))
-                           rows))
-         (unused (seq-filter #'rsr/agent-sessions--never-saved-p
-                             (seq-difference rows (append live gone))))
-         (todo (seq-difference rows (append live gone unused))))
-    (cond
-     ((null rows) (message "No sessions were lost — nothing to restore."))
-     ((null todo)
-      (message "Nothing to restore: %d already open, %d worktree(s) gone, %d never used."
-               (length live) (length gone) (length unused)))
-     (t
-      (with-output-to-temp-buffer "*Agent Sessions Restore*"
-        (princ (format "Sessions from the last Emacs (%s):\n\n"
-                       (rsr/agent-sessions--log-annotate (car todo))))
-        (let ((width (rsr/agent-sessions--log-label-width todo)))
-          (dolist (r todo)
-            (princ (concat "  " (rsr/agent-sessions--log-describe r width) "\n"))))
-        (when live
-          (princ (format "\nAlready open, will be skipped: %d\n" (length live))))
-        (dolist (r gone)
-          (princ (format "\nWorktree gone, cannot restore: %s\n"
-                         (plist-get r :worktree))))
-        (when unused
-          (princ (format "\nNever used, nothing to resume: %d\n" (length unused)))))
-      (when (y-or-n-p (format "Restore %d session(s)? " (length todo)))
-        ;; Staggered: each spawns a terminal and types into it, and firing them
-        ;; all in one go leaves the shells racing their own startup.
-        (let ((n 0))
-          (dolist (row todo)
-            (run-at-time (* n 1.0) nil
-                         (lambda (r)
-                           (condition-case err
-                               (save-window-excursion
-                                 (rsr/agent-sessions--restore-row r))
-                             (error (message "agent-sessions: %s"
-                                             (error-message-string err)))))
-                         row)
-            (setq n (1+ n))))
-        (message "Restoring %d session(s)…" (length todo)))))))
+  (if (eq rsr/agent-sessions-terminal 'keel)
+      (call-interactively #'rsr/agent-keel-restore-previous)
+    ;; Agents still running in tmux would otherwise be offered for a second
+    ;; copy; reattaching first makes them count as open.
+    (when (eq rsr/agent-sessions-terminal 'tmux)
+      (rsr/agent-sessions-tmux-reattach))
+    (when (eq rsr/agent-sessions-terminal 'keel)
+      (rsr/agent-keel-reattach))
+    (let* ((rows (rsr/agent-sessions--log-rows
+                  "close_reason IN ('crash', 'emacs-exit')
+                   AND closed_at = (SELECT MAX(closed_at) FROM sessions
+                                     WHERE close_reason IN ('crash', 'emacs-exit'))"))
+           (live (seq-filter (lambda (r)
+                               (rsr/agent-sessions--buffer-for-agent-session
+                                (plist-get r :agent-sid)))
+                             rows))
+           (gone (seq-filter (lambda (r)
+                               (not (file-directory-p (plist-get r :worktree))))
+                             rows))
+           (unused (seq-filter #'rsr/agent-sessions--never-saved-p
+                               (seq-difference rows (append live gone))))
+           (todo (seq-difference rows (append live gone unused))))
+      (cond
+       ((null rows) (message "No sessions were lost — nothing to restore."))
+       ((null todo)
+        (message "Nothing to restore: %d already open, %d worktree(s) gone, %d never used."
+                 (length live) (length gone) (length unused)))
+       (t
+        (with-output-to-temp-buffer "*Agent Sessions Restore*"
+          (princ (format "Sessions from the last Emacs (%s):\n\n"
+                         (rsr/agent-sessions--log-annotate (car todo))))
+          (let ((width (rsr/agent-sessions--log-label-width todo)))
+            (dolist (r todo)
+              (princ (concat "  " (rsr/agent-sessions--log-describe r width) "\n"))))
+          (when live
+            (princ (format "\nAlready open, will be skipped: %d\n" (length live))))
+          (dolist (r gone)
+            (princ (format "\nWorktree gone, cannot restore: %s\n"
+                           (plist-get r :worktree))))
+          (when unused
+            (princ (format "\nNever used, nothing to resume: %d\n" (length unused)))))
+        (when (y-or-n-p (format "Restore %d session(s)? " (length todo)))
+          ;; Staggered: each spawns a terminal and types into it, and firing them
+          ;; all in one go leaves the shells racing their own startup.
+          (let ((n 0))
+            (dolist (row todo)
+              (run-at-time (* n 1.0) nil
+                           (lambda (r)
+                             (condition-case err
+                                 (save-window-excursion
+                                   (rsr/agent-sessions--restore-row r))
+                               (error (message "agent-sessions: %s"
+                                               (error-message-string err)))))
+                           row)
+              (setq n (1+ n))))
+          (message "Restoring %d session(s)…" (length todo))))))))
 
 (defun rsr/agent-sessions--store-link-for (session)
   "Store an `elisp:' resume link for SESSION via `org-link-store-props'.

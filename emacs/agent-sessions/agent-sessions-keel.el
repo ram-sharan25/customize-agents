@@ -421,7 +421,8 @@ pane that was detached, or whose terminal ended, is left as it is."
 
 (defvar rsr/agent-keel--group-override nil "A group name bound by a caller that knows it.")
 (defvar rsr/agent-keel--seed nil
-  "An old owner id whose file seeds the next terminal opened (Task 28).")
+  "An old owner id whose file seeds the next terminal opened.
+Bound by `rsr/agent-keel-restore-previous' around each terminal it opens.")
 
 (defun rsr/agent-keel--group-of-session (session)
   "The group of SESSION's buffer when it is a pane, else nil."
@@ -504,25 +505,38 @@ and another pane may carry one as an alias; those are skipped."
 
 (defun rsr/agent-keel-open (dir bufname)
   "Start a shell in DIR under the owner and show it in a pane named BUFNAME.
-Returns the pane."
+With `rsr/agent-keel--seed', the old terminal's output comes first; when
+the owner has none for it, the shell starts fresh.  Returns the pane."
   (let* ((size (rsr/agent-keel--open-size))
-         (start (lambda (id)
+         (start (lambda (id history)
                   (rsr/agent-keel--call
                    `((op . "start") (id . ,id)
                      (cmd . ,(vector (or (getenv "SHELL") "/bin/zsh") "-l"))
                      (cwd . ,(expand-file-name dir))
                      (env . ,(rsr/agent-keel--environment id))
                      (cols . ,(truncate (car size))) (rows . ,(truncate (cdr size)))
-                     ,@(when rsr/agent-keel--seed `((history . ,rsr/agent-keel--seed)))))))
+                     ,@(when history `((history . ,history)))))))
          (id (rsr/agent-keel--new-id))
+         (history rsr/agent-keel--seed)
+         (id-retried nil)
+         (reply 'retry)
          (buf nil))
-    (unless (condition-case err
-                (funcall start id)
-              ;; A terminal of an earlier Emacs with this pid, unknown here.
+    (while (eq reply 'retry)
+      (setq reply
+            (condition-case err
+                (funcall start id history)
               (rsr/agent-keel-error
-               (if (equal (cadr err) "id in use")
-                   (funcall start (setq id (rsr/agent-keel--new-id)))
-                 (signal (car err) (cdr err)))))
+               (cond
+                ;; A terminal of an earlier Emacs with this pid, unknown here.
+                ((and (equal (cadr err) "id in use") (not id-retried))
+                 (setq id (rsr/agent-keel--new-id) id-retried t)
+                 'retry)
+                ((and history (string-prefix-p "no history" (or (cadr err) "")))
+                 (message "keel: no old output for %s; starting fresh" history)
+                 (setq history nil)
+                 'retry)
+                (t (signal (car err) (cdr err))))))))
+    (unless reply
       (user-error "keel: the owner at %s is not reachable" rsr/agent-keel-socket))
     (setq buf (rsr/agent-keel-attach id nil bufname))
     (unless buf
