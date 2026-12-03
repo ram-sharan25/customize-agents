@@ -474,14 +474,14 @@ unstub_read() {
              (advice-remove (quote completing-read) (function keel-test-read-advice)) t)' >/dev/null
 }
 
-# owner_restart: end the terminals, stop the owner, start it again.
+# owner_restart: stop the owner as a crash does, then start it again.  Its
+# terminals are not killed first: with Emacs attached, a kill reaches the pane
+# as an `x' frame and marks the record ended, so nothing would be lost.
 owner_restart() {
-  local id
-  for id in $(keel_ids); do keel kill "$id" >/dev/null 2>&1; done
-  sleep 1
   bash "$KEEL_SRC/scripts/test-owner.sh" stop "$keel_dir"
   sleep 1
-  owner_start
+  owner_start || return 1
+  [ "$(keel_alive)" = 0 ] || { echo "owner_restart: the new owner is not empty" >&2; return 1; }
 }
 
 # --- helpers moved from ac24 so later scripts share them ---------------------
