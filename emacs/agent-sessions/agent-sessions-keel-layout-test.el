@@ -567,6 +567,41 @@ EXPECT-AGENT-INPUT is the command the agent's pane must receive."
         (should (equal (file-name-as-directory (alist-get 'cwd agent)) wt))
         (rsr/agent-keel-layout-test--relaid-out agent shell)))))
 
+;; Reboot, start Emacs, open a terminal of the group, then R: the old
+;; shells must still be offered, and the new pane must not be lost.
+(ert-deftest rsr/agent-keel-new-pane-before-restore-keeps-the-old-shells ()
+  (rsr/agent-keel-layout-test--with
+    (rsr/agent-keel-layout-test--rebooted
+     '(("99999-1" "99999-1" "/private/tmp") ("99999-2" "99999-2" "/private/tmp")))
+    ;; Startup: nothing of the arrangement is live, so nothing is put.
+    (rsr/agent-keel-restore-layout)
+    (let ((new (rsr/agent-keel-layout-test--pane "new-1" "g1")))
+      (rsr/agent-keel-show new)
+      (should (eq (window-buffer (selected-window)) new))
+      (should-not (seq-find (lambda (w) (string-prefix-p "*keel: gone"
+                                                         (buffer-name (window-buffer w))))
+                            (window-list nil 'nomini)))
+      ;; The debounced save.
+      (rsr/agent-keel-save-layout)
+      (cl-letf (((symbol-function 'y-or-n-p) (lambda (&rest _) t))
+                ((symbol-function 'process-attributes) #'ignore))
+        (rsr/agent-keel-restore-previous)
+        (rsr/agent-keel-layout-test--run-restore-timers))
+      (let ((seeded (mapcar (lambda (r) (alist-get 'history r))
+                            (rsr/agent-keel-test--starts))))
+        (should (member "99999-1" seeded))
+        (should (member "99999-2" seeded)))
+      ;; The new pane's arrangement is kept too, and nothing still names
+      ;; the old terminals.
+      (let ((text (mapconcat #'car (sqlite-select (rsr/agent-keel--db-ensure)
+                                                  "SELECT state FROM keel_layouts
+                                                    WHERE group_name = 'g1'")
+                             "\n")))
+        (should (string-search "\"keel:new-1\"" text))
+        (should-not (string-search "\"keel:99999-1\"" text))
+        (should-not (string-search "\"keel:99999-2\"" text)))
+      (should-not (rsr/agent-keel--restore-pending)))))
+
 (ert-deftest rsr/agent-keel-open-retries-without-history ()
   (rsr/agent-keel-layout-test--with
     (let ((orig (symbol-function 'rsr/agent-keel-test--handle))

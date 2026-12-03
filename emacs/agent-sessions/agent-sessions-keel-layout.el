@@ -240,7 +240,9 @@ is dropped."
     (let ((states (gethash group rsr/agent-keel--arrangements))
           (index (gethash group rsr/agent-keel--arrangement-index 0))
           (state (rsr/agent-keel--area-state root)))
-      (if (< index (length states))
+      ;; One kept for `R' is not overwritten: the screen becomes a new one.
+      (if (and (< index (length states))
+               (not (rsr/agent-keel--kept-for-restore-p (nth index states))))
           (setf (nth index states) state)
         (setq index (length states)
               states (append states (list state))))
@@ -252,12 +254,49 @@ is dropped."
   (nth (gethash group rsr/agent-keel--arrangement-index 0)
        (gethash group rsr/agent-keel--arrangements)))
 
+(defun rsr/agent-keel--state-live-p (state)
+  "Non-nil when a terminal STATE shows has a pane here."
+  (seq-some #'rsr/agent-keel--buffer-for-owner-id (rsr/agent-keel--state-ids state)))
+
+;; After a reboot the saved arrangements name terminals the owner no longer
+;; has.  Until `R' brings them back (or is declined), such an arrangement is
+;; kept: nothing puts it, so no "gone" placeholder takes a new pane's place,
+;; and no capture overwrites it, so `R' still finds its shells.  Which one
+;; was each group's current arrangement then is kept with it, in `meta'.
+
+(defun rsr/agent-keel--restore-pending ()
+  "Each group's current arrangement index at the reboot, while `R' is pending.
+An alist (GROUP . INDEX); nil when no restore is pending."
+  (ignore-errors
+    (car (read-from-string
+          (rsr/agent-sessions--meta-get (rsr/agent-keel--db-ensure) "keel_restore_pending")))))
+
+(defun rsr/agent-keel--set-restore-pending (on)
+  "With ON, note the current arrangements as pending a restore; else clear it."
+  (rsr/agent-sessions--meta-set
+   (rsr/agent-keel--db-ensure) "keel_restore_pending"
+   (let ((print-length nil) (print-level nil) (pending nil))
+     (when on
+       (maphash (lambda (group _)
+                  (push (cons group (gethash group rsr/agent-keel--arrangement-index 0))
+                        pending))
+                rsr/agent-keel--arrangements))
+     (prin1-to-string pending))))
+
+(defun rsr/agent-keel--kept-for-restore-p (state)
+  "Non-nil when STATE is an arrangement from before a reboot, kept for `R'."
+  (and (rsr/agent-keel--state-ids state)
+       (not (rsr/agent-keel--state-live-p state))
+       (rsr/agent-keel--restore-pending)))
+
 (defun rsr/agent-keel-switch-group (group)
-  "Make GROUP the one in the area.  Non-nil when a state was put."
+  "Make GROUP the one in the area.  Non-nil when a state was put.
+A state none of whose terminals has a pane is not put."
   (unless (equal group (rsr/agent-keel-current-group))
     (rsr/agent-keel--capture-current)
     (setq rsr/agent-keel--last-group group)
-    (when-let* ((state (rsr/agent-keel--current-state group)))
+    (when-let* ((state (rsr/agent-keel--current-state group))
+                ((rsr/agent-keel--state-live-p state)))
       (rsr/agent-keel--state-put state (or (rsr/agent-keel--lift-loose)
                                            (rsr/agent-keel--area-window)))
       t)))
@@ -456,14 +495,21 @@ A loose window showing BUF closes: the pane moves into its group's area."
 
 (defun rsr/agent-keel-restore-layout ()
   "Put the current group's saved arrangement back in the area.
-Does nothing when none of its terminals has a pane."
+Does nothing when none of its terminals has a pane.  When the owner answers
+and no saved arrangement has a live terminal, that was a reboot: the
+arrangements are kept for `R' (`rsr/agent-keel--kept-for-restore-p')."
   (interactive)
-  (when-let* ((group (rsr/agent-keel-load-layouts))
-              (state (rsr/agent-keel--current-state group))
-              ((seq-some #'rsr/agent-keel--buffer-for-owner-id
-                         (rsr/agent-keel--state-ids state))))
-    (rsr/agent-keel--state-put state (rsr/agent-keel--area-window))
-    (setq rsr/agent-keel--last-group group)))
+  (let* ((group (rsr/agent-keel-load-layouts))
+         (state (and group (rsr/agent-keel--current-state group))))
+    (if (and state (rsr/agent-keel--state-live-p state))
+        (progn
+          (rsr/agent-keel--state-put state (rsr/agent-keel--area-window))
+          (setq rsr/agent-keel--last-group group))
+      (let ((states (apply #'append (hash-table-values rsr/agent-keel--arrangements))))
+        (when (and (seq-some #'rsr/agent-keel--state-ids states)
+                   (not (seq-some #'rsr/agent-keel--state-live-p states))
+                   (rsr/agent-keel--call '((op . "list"))))
+          (rsr/agent-keel--set-restore-pending t))))))
 
 ;;; The reboot
 
@@ -486,14 +532,19 @@ id as its owner id."
 
 (defun rsr/agent-keel--shell-rows-to-restore (agent-owner-ids)
   "The shells to open again: (:owner-id :cwd :group), in arrangement order.
-Every terminal in a group's current arrangement that has no pane, is not
+Every terminal in a group's current arrangement (the one current at the
+reboot, while `rsr/agent-keel--restore-pending') that has no pane, is not
 one of AGENT-OWNER-IDS and never ran an agent.  A recorded cwd that is
 gone gives way to the group's directory."
-  (let ((out nil) (seen nil))
+  (let ((out nil) (seen nil) (pending (rsr/agent-keel--restore-pending)))
     (maphash
-     (lambda (group _)
+     (lambda (group states)
        (dolist (id (reverse (rsr/agent-keel--state-ids
-                             (rsr/agent-keel--current-state group))))
+                             ;; The one current at the reboot, if a pane
+                             ;; opened since made another one current.
+                             (if-let* ((at (alist-get group pending nil nil #'equal)))
+                                 (nth at states)
+                               (rsr/agent-keel--current-state group)))))
          (unless (or (member id seen) (member id agent-owner-ids)
                      (rsr/agent-keel--buffer-for-owner-id id)
                      (plist-get (rsr/agent-keel--log-row-for id) :agent-sid))
@@ -555,6 +606,7 @@ DONE is the alist (OLD . NEW) of the owner ids opened so far."
     (if (cdr jobs)
         (run-at-time 1.0 nil #'rsr/agent-keel--restore-step (cdr jobs) done)
       (rsr/agent-keel--remap-arrangements done)
+      (rsr/agent-keel--set-restore-pending nil)
       (rsr/agent-keel-save-layout)
       (rsr/agent-keel-restore-layout)
       (message "keel: restored %d terminal(s)" (length done)))))
@@ -589,8 +641,10 @@ are the other terminals of each group's current arrangement."
                        todo))
          (shells (rsr/agent-keel--shell-rows-to-restore (delq nil (copy-sequence olds)))))
     (if (and (null todo) (null shells))
-        (message "Nothing to restore: %d already open, %d worktree(s) gone, %d never used."
-                 (length live) (length gone) (length unused))
+        (progn
+          (rsr/agent-keel--set-restore-pending nil)
+          (message "Nothing to restore: %d already open, %d worktree(s) gone, %d never used."
+                   (length live) (length gone) (length unused)))
       (with-output-to-temp-buffer "*Agent Sessions Restore*"
         (when todo
           (princ (format "Sessions from the last Emacs (%s):\n\n"
@@ -607,8 +661,9 @@ are the other terminals of each group's current arrangement."
           (princ (format "\nNever used, nothing to resume: %d\n" (length unused))))
         (princ (format "\nShells to bring back: %d (old output above a fresh shell)\n"
                        (length shells))))
-      (when (y-or-n-p (format "Restore %d session(s) and %d shell(s)? "
-                              (length todo) (length shells)))
+      (if (not (y-or-n-p (format "Restore %d session(s) and %d shell(s)? "
+                                 (length todo) (length shells))))
+          (rsr/agent-keel--set-restore-pending nil)
         ;; Staggered, as `rsr/agent-sessions-restore-previous' does: shells
         ;; started all at once race their own startup.
         (run-at-time 0 nil #'rsr/agent-keel--restore-step
