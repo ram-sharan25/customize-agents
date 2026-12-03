@@ -37,5 +37,5 @@ grep -q '^(defun rsr/agent-keel--call ' "$A/agent-sessions-keel.el" || bad "no r
 grep -q '^(defun rsr/agent-keel--connect ' "$A/agent-sessions-keel.el" || bad "no rsr/agent-keel--connect"
 # ... and the only terminal state kept outside the owner is two database tables.
 tables=$(cat "${files[@]/#/$A/}" | grep -o 'CREATE TABLE IF NOT EXISTS keel_[a-z_]*' | sort -u | sed 's/.* //' | tr '\n' ' ')
-[ "$tables" = "keel_layouts keel_terminals " ] || bad "keel tables: $tables"
+[ "$tables" = "keel_set_members keel_sets keel_terminals " ] || bad "keel tables: $tables"
 echo "$name: PASS (ops: $ops; $n network sites; tables: $tables)"

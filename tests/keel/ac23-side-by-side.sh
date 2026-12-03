@@ -1,7 +1,8 @@
 #!/bin/bash
 # AC23: side by side.  Two terminals of two groups on screen together through
 # `rsr/agent-sessions-jump-other-window' (ace pick stubbed); no helper tmux
-# session; copying in one pane takes only that pane's text.  The mouse
+# session; copying in one pane takes only that pane's text.  Then `o' on a
+# member of a set: the whole set appears in the new space beside the shown pane.  The mouse
 # selection is checked in Task 31's graphical pass.
 . "$(dirname "$0")/lib.sh"
 keel_begin AC23
@@ -39,4 +40,18 @@ echo "$copied" | grep -q BBBB && fail AC23 "the copy from pane A holds pane B's 
 copied=$(ev_with "(with-current-buffer \"@B@\" (rsr/agent-keel-sync-screen (current-buffer)) (kill-new \"\") (kill-ring-save (point-min) (point-max)) (car kill-ring))" B "$bb")
 echo "$copied" | grep -q BBBB-only-in-beta || fail AC23 "the copy lacks pane B's text"
 echo "$copied" | grep -q AAAA && fail AC23 "the copy from pane B holds pane A's text"
+
+# `o' on a set member makes room for the whole set.
+[ "$(set_of "$ba")" = nil ] && [ "$(set_of "$bb")" = nil ] || fail AC23 "A or B is in a set: $(set_of "$ba") $(set_of "$bb")"
+ev '(progn (select-window (window-main-window)) (delete-other-windows (window-main-window)) (switch-to-buffer "*scratch*")
+           (display-buffer-in-side-window (get-buffer "*Agent Sessions*") (quote ((side . left) (slot . 0)))) t)' >/dev/null
+pick_window '*scratch*'; dash_key "$sa" RET; sleep 0.5
+split_below "$ba"; os=$oid; bs=$buf
+{ [ "$(set_of "$ba")" != nil ] && [ "$(set_of "$ba")" = "$(set_of "$bs")" ]; } || fail AC23 "A and S are not a set: $(set_of "$ba") $(set_of "$bs")"
+# B takes the set's place (the set hidden), then `o' on A shows A and S beside B.
+pick_window "$ba"; dash_key "$sb" RET; sleep 0.5
+[ "$(shown_panes)" = "$bb" ] || fail AC23 "RET on B shows [$(shown_panes)], wanted $bb only"
+pick_split "$bb"; dash_key "$sa" o; sleep 0.5
+[ "$(sorted_panes)" = "$(sorted_of "$bb" "$ba" "$bs")" ] || fail AC23 "o on A shows [$(shown_panes)], wanted B, A and S"
+echo "AC23: o on a set member: $(shown_panes)"
 pass AC23
