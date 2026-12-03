@@ -602,6 +602,34 @@ EXPECT-AGENT-INPUT is the command the agent's pane must receive."
         (should-not (string-search "\"keel:99999-2\"" text)))
       (should-not (rsr/agent-keel--restore-pending)))))
 
+;; Every arrangement comes back after a reboot, as tmux-resurrect brings
+;; back every window (requirement E10): not only each group's current one.
+(ert-deftest rsr/agent-keel-restore-brings-back-every-arrangement ()
+  (rsr/agent-keel-layout-test--with
+    (rsr/agent-keel-layout-test--rebooted
+     '(("99999-1" "99999-1" "/private/tmp") ("99999-2" "99999-2" "/private/tmp")
+       ("99999-3" "99999-3" "/private/tmp") ("99999-4" "99999-4" "/private/tmp")))
+    ;; A second arrangement, not the current one: 99999-3 above 99999-4.
+    (let* ((db (rsr/agent-keel--db-ensure))
+           (first (caar (sqlite-select db "SELECT state FROM keel_layouts")))
+           (second (replace-regexp-in-string
+                    "99999-2" "99999-4"
+                    (replace-regexp-in-string "99999-1" "99999-3" first))))
+      (sqlite-execute db "INSERT INTO keel_layouts (group_name, arrangement, current, state, updated_at)
+                          VALUES ('g1', 1, 0, ?, 1)"
+                      (list second)))
+    (rsr/agent-keel-restore-layout)
+    (cl-letf (((symbol-function 'y-or-n-p) (lambda (&rest _) t))
+              ((symbol-function 'process-attributes) #'ignore))
+      (rsr/agent-keel-restore-previous)
+      (rsr/agent-keel-layout-test--run-restore-timers))
+    (should (equal (mapcar (lambda (r) (alist-get 'history r)) (rsr/agent-keel-test--starts))
+                   '("99999-1" "99999-2" "99999-3" "99999-4")))
+    (let ((text (mapconcat #'car (sqlite-select (rsr/agent-keel--db-ensure)
+                                                "SELECT state FROM keel_layouts")
+                           "\n")))
+      (should-not (string-match-p "\"keel:99999-[1-4]\"" text)))))
+
 (ert-deftest rsr/agent-keel-open-retries-without-history ()
   (rsr/agent-keel-layout-test--with
     (let ((orig (symbol-function 'rsr/agent-keel-test--handle))

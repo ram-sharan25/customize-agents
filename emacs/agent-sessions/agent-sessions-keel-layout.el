@@ -261,27 +261,18 @@ is dropped."
 ;; After a reboot the saved arrangements name terminals the owner no longer
 ;; has.  Until `R' brings them back (or is declined), such an arrangement is
 ;; kept: nothing puts it, so no "gone" placeholder takes a new pane's place,
-;; and no capture overwrites it, so `R' still finds its shells.  Which one
-;; was each group's current arrangement then is kept with it, in `meta'.
+;; and no capture overwrites it, so `R' still finds its shells.  The mark
+;; is kept in `meta', so it outlives an Emacs restart before `R'.
 
 (defun rsr/agent-keel--restore-pending ()
-  "Each group's current arrangement index at the reboot, while `R' is pending.
-An alist (GROUP . INDEX); nil when no restore is pending."
-  (ignore-errors
-    (car (read-from-string
-          (rsr/agent-sessions--meta-get (rsr/agent-keel--db-ensure) "keel_restore_pending")))))
+  "Non-nil from a startup after a reboot until `R' has run or been declined."
+  (equal (rsr/agent-sessions--meta-get (rsr/agent-keel--db-ensure) "keel_restore_pending")
+         "1"))
 
 (defun rsr/agent-keel--set-restore-pending (on)
-  "With ON, note the current arrangements as pending a restore; else clear it."
-  (rsr/agent-sessions--meta-set
-   (rsr/agent-keel--db-ensure) "keel_restore_pending"
-   (let ((print-length nil) (print-level nil) (pending nil))
-     (when on
-       (maphash (lambda (group _)
-                  (push (cons group (gethash group rsr/agent-keel--arrangement-index 0))
-                        pending))
-                rsr/agent-keel--arrangements))
-     (prin1-to-string pending))))
+  "Mark a restore as pending when ON, else as done."
+  (rsr/agent-sessions--meta-set (rsr/agent-keel--db-ensure) "keel_restore_pending"
+                                (if on 1 0)))
 
 (defun rsr/agent-keel--kept-for-restore-p (state)
   "Non-nil when STATE is an arrangement from before a reboot, kept for `R'."
@@ -532,19 +523,14 @@ id as its owner id."
 
 (defun rsr/agent-keel--shell-rows-to-restore (agent-owner-ids)
   "The shells to open again: (:owner-id :cwd :group), in arrangement order.
-Every terminal in a group's current arrangement (the one current at the
-reboot, while `rsr/agent-keel--restore-pending') that has no pane, is not
+Every terminal in any arrangement of a group that has no pane, is not
 one of AGENT-OWNER-IDS and never ran an agent.  A recorded cwd that is
 gone gives way to the group's directory."
-  (let ((out nil) (seen nil) (pending (rsr/agent-keel--restore-pending)))
+  (let ((out nil) (seen nil))
     (maphash
      (lambda (group states)
-       (dolist (id (reverse (rsr/agent-keel--state-ids
-                             ;; The one current at the reboot, if a pane
-                             ;; opened since made another one current.
-                             (if-let* ((at (alist-get group pending nil nil #'equal)))
-                                 (nth at states)
-                               (rsr/agent-keel--current-state group)))))
+       (dolist (id (seq-mapcat (lambda (st) (reverse (rsr/agent-keel--state-ids st)))
+                               states))
          (unless (or (member id seen) (member id agent-owner-ids)
                      (rsr/agent-keel--buffer-for-owner-id id)
                      (plist-get (rsr/agent-keel--log-row-for id) :agent-sid))
@@ -616,7 +602,7 @@ DONE is the alist (OLD . NEW) of the owner ids opened so far."
   "After a reboot: resume the lost agents, reopen the shells, put the layout back.
 Each new terminal shows its old one's output above a fresh prompt.  The
 agents are those `rsr/agent-sessions-restore-previous' offers; the shells
-are the other terminals of each group's current arrangement."
+are the other terminals of every group's arrangements."
   (interactive)
   (rsr/agent-keel-reattach)
   ;; The shells' rows are read below: their directories as of now.
