@@ -6861,16 +6861,55 @@ human draft deliberately does not match."
                 (rsr/agent-orchestration--face-inherits-p item parent))
               face))))
 
+;; ghostel renders SGR 2 as a `:foreground' blended from the cell's colours
+;; (src/style_face.zig `dimColor'), and its native module offers no query for a
+;; cell's attributes, so the colour is all a buffer keeps of faint.
+(declare-function ghostel--face-hex-color "ghostel-faces")
+
+(defun rsr/agent-orchestration--ghostel-dim (fg bg)
+  "The \"#rrggbb\" ghostel draws faint FG on BG as: 166/256 FG, 90/256 BG."
+  (apply #'format "#%02x%02x%02x"
+         (cl-mapcar (lambda (f b) (/ (+ (* f 166) (* b 90)) 256))
+                    (rsr/agent-orchestration--hex-rgb fg)
+                    (rsr/agent-orchestration--hex-rgb bg))))
+
+(defun rsr/agent-orchestration--hex-rgb (hex)
+  "The three 0-255 channels of HEX, a \"#rrggbb\" string."
+  (mapcar (lambda (i) (string-to-number (substring hex i (+ i 2)) 16))
+          '(1 3 5)))
+
+(defun rsr/agent-orchestration--ghostel-faint-p (face)
+  "Non-nil when FACE is ghostel's rendering of faint text in the default colour.
+ghostel keeps only the blend of the default foreground into the cell's
+background, so this recomputes that blend from `ghostel-default' as ghostel
+does when it draws, and compares.  Faint over an explicit foreground colour
+is not recognised, nor is anything drawn before `ghostel-default' last
+changed and not redrawn since: both read as typed text, the safe side."
+  (let ((hex-p (lambda (c)
+                 (and (stringp c)
+                      (string-match-p "\\`#[[:xdigit:]]\\{6\\}\\'" c)))))
+    (and (fboundp 'ghostel--face-hex-color)
+         (consp face) (keywordp (car face))
+         (let ((color (plist-get face :foreground))
+               (bg (plist-get face :background)))
+           (and (funcall hex-p color)
+                (string= (downcase color)
+                         (rsr/agent-orchestration--ghostel-dim
+                          (ghostel--face-hex-color 'ghostel-default :foreground)
+                          (if (funcall hex-p bg)
+                              bg
+                            (ghostel--face-hex-color
+                             'ghostel-default :background)))))))))
+
 (defun rsr/agent-orchestration--claude-ghost-completion-p (text)
   "Non-nil when every non-whitespace character in TEXT is Claude ghost text.
 Claude renders its Tab completion with the terminal's ANSI faint face.  A
 typed prefix is not faint, so a partially accepted or edited completion remains
 a real draft rather than becoming eligible for mail delivery.
-ghostel draws faint text as a blended `:foreground' with no face to inherit,
-so there a pending completion reads as a draft and mail waits for the next
-`UserPromptSubmit' — the safe direction to be wrong in.  A tmux proxy's
-screen marks faint runs with `rsr/agent-tmux-faint' (see
-`rsr/agent-tmux-faint-text'), so tmux keeps the distinction."
+Eat marks faint text with `eat-term-faint', and a tmux proxy's screen marks
+it with `rsr/agent-tmux-faint' (see `rsr/agent-tmux-faint-text').  ghostel,
+which draws keel panes, leaves no face to inherit; there
+`rsr/agent-orchestration--ghostel-faint-p' recognises its blended colour."
   (let ((pos 0)
         (end (length text))
         saw-text
@@ -6887,7 +6926,9 @@ screen marks faint runs with `rsr/agent-tmux-faint' (see
                          (rsr/agent-orchestration--face-inherits-p
                           (get-text-property pos 'font-lock-face text) faint)))
                    '(eat-term-faint rsr/agent-tmux-faint))
-            (setq all-faint nil)))
+            (unless (rsr/agent-orchestration--ghostel-faint-p
+                     (get-text-property pos 'face text))
+              (setq all-faint nil))))
         (setq pos next)))
     (and saw-text all-faint)))
 

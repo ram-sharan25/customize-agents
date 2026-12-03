@@ -765,9 +765,19 @@ Claude action.
 
 Claude's inline Tab completion also occupies the composer, but it is not a
 draft until the human accepts or edits it. Claude renders that suggestion with
-the terminal's ANSI faint attribute; Eat preserves it as `eat-term-faint`.
-Agent-sessions therefore treats a composer whose entire non-whitespace body is
-faint as empty. A typed prefix is non-faint, so mixed typed-plus-suggested text
+the terminal's ANSI faint attribute (`ESC[2m … ESC[22m` on the default
+colour). Eat preserves it as `eat-term-faint`; the tmux proxy marks it
+`rsr/agent-tmux-faint` from `capture-pane -e`. ghostel, which draws every keel
+pane, keeps no attribute: it writes faint as a `:foreground` blended 166/256
+from the foreground and 90/256 from the background (`dimColor` in its
+`src/style_face.zig`), and its module has no call that reads a cell's
+attributes. `rsr/agent-orchestration--ghostel-faint-p` therefore recomputes
+that blend from `ghostel-default`'s colours, with `ghostel--face-hex-color` as
+ghostel does when it draws, and a run whose colour matches is faint. Faint on
+an explicit colour, text drawn before `ghostel-default` changed and not yet
+redrawn, or a change to ghostel's blend all read as typed text, the safe side.
+Agent-sessions treats a composer whose entire non-whitespace body is faint as
+empty. A typed prefix is non-faint, so mixed typed-plus-suggested text
 continues to block delivery.
 
 Claude does not always clear submitted text from the rendered composer before

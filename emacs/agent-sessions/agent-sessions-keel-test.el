@@ -680,6 +680,79 @@ backend, and tears everything down (panes, server, directory, database)."
     (should (rsr/agent-keel--call '((op . "kill") (id . "t1") (forget . t))))
     (should-not (rsr/agent-keel-list))))
 
+;;; Claude's composer in a pane
+
+(defun rsr/agent-keel-test--composer-receptive-p (composer &optional id)
+  "Whether mail may enter a pane whose Claude composer draws COMPOSER.
+COMPOSER is the bytes Claude writes after its `❯' prompt; ID names the
+fake's terminal, \"t1\" by default."
+  (let ((buf (rsr/agent-keel-test--attached
+              (or id "t1") `((?s . "[40,10]")
+                     (?o . ,(encode-coding-string
+                             (concat "\e[H\e[2J" (make-string 30 ?─) "\r\n"
+                                     "❯ " composer "\r\n"
+                                     (make-string 30 ?─) "\r\n"
+                                     " ctx:5%")
+                             'utf-8))))))
+    (rsr/agent-orchestration--claude-receptive-composer-p
+     (list :agent-type "claude" :buffer buf))))
+
+(ert-deftest rsr/agent-keel-composer-suggestion-only-is-empty ()
+  ;; The bytes of a suggestion a real Claude (2.1.309) drew: SGR 2 on the
+  ;; default colour, which ghostel turns into a blended :foreground.
+  (rsr/agent-keel-test--with-ghostel
+    (rsr/agent-keel-test--with-fake-owner
+      (should (rsr/agent-keel-test--composer-receptive-p
+               "\e[2mAppend the word beta to notes.txt\e[22m")))))
+
+(ert-deftest rsr/agent-keel-composer-suggestion-follows-the-theme ()
+  ;; The blend is of `ghostel-default''s colours, whatever the theme sets.
+  (rsr/agent-keel-test--with-ghostel
+    (let ((fg (face-attribute 'ghostel-default :foreground))
+          (bg (face-attribute 'ghostel-default :background)))
+      (unwind-protect
+          (progn
+            (set-face-attribute 'ghostel-default nil
+                                :foreground "#d0c0b0" :background "#102030")
+            (rsr/agent-keel-test--with-fake-owner
+              (should (rsr/agent-keel-test--composer-receptive-p
+                       "\e[2mAppend the word beta to notes.txt\e[22m"))
+              (should-not (rsr/agent-keel-test--composer-receptive-p
+                           "run the \e[2mtests\e[22m" "t2"))))
+        (set-face-attribute 'ghostel-default nil :foreground fg :background bg)))))
+
+(ert-deftest rsr/agent-keel-composer-suggestion-over-two-lines-is-empty ()
+  (rsr/agent-keel-test--with-ghostel
+    (rsr/agent-keel-test--with-fake-owner
+      (should (rsr/agent-keel-test--composer-receptive-p
+               "\e[2mAppend the word beta to notes.txt\r\n  and then read it back\e[22m")))))
+
+(ert-deftest rsr/agent-keel-composer-empty-is-empty ()
+  (rsr/agent-keel-test--with-ghostel
+    (rsr/agent-keel-test--with-fake-owner
+      (should (rsr/agent-keel-test--composer-receptive-p "")))))
+
+(ert-deftest rsr/agent-keel-composer-typed-text-is-a-draft ()
+  (rsr/agent-keel-test--with-ghostel
+    (rsr/agent-keel-test--with-fake-owner
+      (should-not (rsr/agent-keel-test--composer-receptive-p "run the tests")))))
+
+(ert-deftest rsr/agent-keel-composer-typed-then-suggestion-is-a-draft ()
+  (rsr/agent-keel-test--with-ghostel
+    (rsr/agent-keel-test--with-fake-owner
+      (should-not (rsr/agent-keel-test--composer-receptive-p
+                   "run the \e[2mtests\e[22m")))))
+
+(ert-deftest rsr/agent-keel-composer-other-grey-is-a-draft ()
+  ;; Only ghostel's own blend reads as faint: a grey drawn in a colour of its
+  ;; own, or faint on a colour of its own, is not recognised and still holds.
+  (rsr/agent-keel-test--with-ghostel
+    (rsr/agent-keel-test--with-fake-owner
+      (should-not (rsr/agent-keel-test--composer-receptive-p
+                   "\e[38;2;165;165;164mlooks almost faint\e[39m"))
+      (should-not (rsr/agent-keel-test--composer-receptive-p
+                   "\e[2;38;5;240mfaint on a colour\e[0m" "t2")))))
+
 ;;; Opening a terminal
 
 (defun rsr/agent-keel-test--repo (parent)
