@@ -6273,6 +6273,8 @@ is spawned."
   ;; copy; reattaching first makes them count as open.
   (when (eq rsr/agent-sessions-terminal 'tmux)
     (rsr/agent-sessions-tmux-reattach))
+  (when (eq rsr/agent-sessions-terminal 'keel)
+    (rsr/agent-keel-reattach))
   (let* ((rows (rsr/agent-sessions--log-rows
                 "close_reason IN ('crash', 'emacs-exit')
                  AND closed_at = (SELECT MAX(closed_at) FROM sessions
@@ -8785,6 +8787,11 @@ the tmux reattach at startup, and starting the Emacs server
     (if after-init-time
         (run-at-time 0 nil #'rsr/agent-sessions-tmux-reattach)
       (add-hook 'emacs-startup-hook #'rsr/agent-sessions-tmux-reattach)))
+  ;; keel terminals outlive Emacs too; pick them up and keep them in sync.
+  (when (eq rsr/agent-sessions-terminal 'keel)
+    (if after-init-time
+        (run-at-time 0 nil #'rsr/agent-keel-startup)
+      (add-hook 'emacs-startup-hook #'rsr/agent-keel-startup)))
   ;; A periodic heartbeat so a session lost to a *crash* can still be dated:
   ;; nothing runs at that point, so the last time we know Emacs was alive is
   ;; the best available answer.

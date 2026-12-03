@@ -807,5 +807,163 @@ backend, and tears everything down (panes, server, directory, database)."
             (should (= 1 (length kills)))
             (should (eq (alist-get 'forget (car kills)) t))))))))
 
+;;; Reattach, adopt, the sync timer and the instance id
+
+(defun rsr/agent-keel-test--log-row (emacs-sid agent-sid worktree title)
+  "Insert a closed `sessions' row as an earlier Emacs would have left it."
+  (sqlite-execute (rsr/agent-sessions--db)
+                  "INSERT INTO sessions (emacs_sid, agent_sid, agent_type, worktree,
+                     label, title, opened_at, closed_at, close_reason)
+                   VALUES (?, ?, 'claude', ?, 'wt', ?, ?, ?, 'emacs-exit')"
+                  (list emacs-sid agent-sid worktree title
+                        (rsr/agent-sessions--now) (rsr/agent-sessions--now))))
+
+(defun rsr/agent-keel-test--add-terminal-in (id cwd)
+  "Add a running terminal ID in CWD to the fake."
+  (rsr/agent-keel-test--add-terminal id)
+  (rsr/agent-keel-test--update id 'cwd cwd)
+  (rsr/agent-keel-test--update id 'start_dir cwd))
+
+(defun rsr/agent-keel-test--replayed (bufs)
+  "Wait until every pane in BUFS has replayed; return BUFS."
+  (should (rsr/agent-keel-test--wait
+           (lambda () (seq-every-p (lambda (b) (not (buffer-local-value
+                                                     'rsr/agent-keel--replaying b)))
+                                   bufs))))
+  bufs)
+
+(defun rsr/agent-keel-test--first-reattach (wt)
+  "The logged terminal 99999-7 in WT, reattached; return its pane."
+  (rsr/agent-keel-test--log-row "99999-7" "sid-a" wt "planning")
+  (sqlite-execute (rsr/agent-keel--db-ensure)
+                  "INSERT INTO keel_terminals (owner_id, id, status, last_event, updated_at)
+                   VALUES ('99999-7', '99999-7', 'needs-attention', 'Stop', 0)")
+  (rsr/agent-keel-test--add-terminal-in "99999-7" wt)
+  (let ((bufs (rsr/agent-keel-test--replayed (rsr/agent-keel-reattach))))
+    (should (= 1 (length bufs)))
+    (car bufs)))
+
+(ert-deftest rsr/agent-keel-reattach-gives-logged-terminal-its-identity ()
+  (rsr/agent-keel-test--with-ghostel
+    (rsr/agent-keel-test--with-fake-owner
+      (cl-letf (((symbol-function 'process-attributes) #'ignore))
+        (let* ((wt (rsr/agent-keel-test--repo dir))
+               (buf (rsr/agent-keel-test--first-reattach wt))
+               (id (buffer-local-value 'rsr/agent-session-id buf))
+               (entry (gethash id rsr/agent-sessions)))
+          (should (string-match-p (format "\\`%d-[0-9]+\\'" (emacs-pid)) id))
+          (should (eq (gethash "99999-7" rsr/agent-session-id->buffer) buf))
+          (should (eq (gethash id rsr/agent-session-id->buffer) buf))
+          (should (equal (plist-get entry :agent-session-id) "sid-a"))
+          (should (equal (plist-get entry :agent-type) "claude"))
+          (should (eq (plist-get entry :status) 'needs-attention))
+          (should (equal (plist-get entry :last-event) "Stop"))
+          (should (equal (buffer-local-value 'rsr/agent-session-title buf) "planning"))
+          (should (sqlite-select (rsr/agent-sessions--db)
+                                 "SELECT 1 FROM sessions WHERE emacs_sid = ?
+                                     AND agent_sid = 'sid-a' AND closed_at IS NULL"
+                                 (list id)))
+          (should (equal (plist-get (rsr/agent-keel--recorded "99999-7") :id) id)))))))
+
+(ert-deftest rsr/agent-keel-identity-survives-two-restarts ()
+  (rsr/agent-keel-test--with-ghostel
+    (rsr/agent-keel-test--with-fake-owner
+      (cl-letf (((symbol-function 'process-attributes) #'ignore))
+        (let* ((wt (rsr/agent-keel-test--repo dir))
+               (buf (rsr/agent-keel-test--first-reattach wt))
+               (id1 (buffer-local-value 'rsr/agent-session-id buf)))
+          (with-current-buffer buf (setq-local rsr/agent-session-title "renamed"))
+          (rsr/agent-sessions--log-update buf "claude" "sid-b")
+          (with-current-buffer buf (setq rsr/agent-keel--detach-only t))
+          (let ((kill-buffer-query-functions nil)) (kill-buffer buf))
+          (clrhash rsr/agent-session-id->buffer)
+          (clrhash rsr/agent-sessions)
+          (let* ((bufs (rsr/agent-keel-test--replayed (rsr/agent-keel-reattach)))
+                 (buf2 (car bufs))
+                 (id2 (buffer-local-value 'rsr/agent-session-id buf2)))
+            (should (= 1 (length bufs)))
+            (should-not (equal id1 id2))
+            (should (equal (plist-get (gethash id2 rsr/agent-sessions) :agent-session-id)
+                           "sid-b"))
+            (should (equal (buffer-local-value 'rsr/agent-session-title buf2) "renamed"))
+            (should (eq (gethash id1 rsr/agent-session-id->buffer) buf2))
+            (should (eq (gethash "99999-7" rsr/agent-session-id->buffer) buf2))
+            (should (equal (plist-get (rsr/agent-keel--recorded "99999-7") :id) id2))))))))
+
+(ert-deftest rsr/agent-keel-reattach-adopts-unknown-terminal ()
+  (rsr/agent-keel-test--with-ghostel
+    (rsr/agent-keel-test--with-fake-owner
+      (cl-letf (((symbol-function 'process-attributes) #'ignore))
+        (let ((cwd (file-name-as-directory (make-temp-file "keel-cwd-" t))))
+          (unwind-protect
+              (progn
+                (rsr/agent-keel-test--add-terminal-in "kfake-1" cwd)
+                (rsr/agent-keel-test--replayed (rsr/agent-keel-reattach))
+                (let* ((buf (rsr/agent-keel--buffer-for-owner-id "kfake-1"))
+                       (id (buffer-local-value 'rsr/agent-session-id buf)))
+                  (should buf)
+                  (should (equal (buffer-local-value 'default-directory buf) cwd))
+                  (should (string-match-p (format "\\`%d-[0-9]+\\'" (emacs-pid)) id))
+                  (should (seq-find (lambda (e) (equal (plist-get e :id) id))
+                                    (rsr/agent-sessions--live-entries)))
+                  (should (equal (plist-get (rsr/agent-keel--recorded "kfake-1") :id) id))))
+            (delete-directory cwd t)))))))
+
+(ert-deftest rsr/agent-keel-reattach-skips-live-emacs ()
+  (rsr/agent-keel-test--with-ghostel
+    (rsr/agent-keel-test--with-fake-owner
+      ;; 88888 stands for a second Emacs that is still running.
+      (cl-letf (((symbol-function 'process-attributes)
+                 (lambda (pid) (and (= pid 88888) '((comm . "Emacs"))))))
+        (let ((wt (rsr/agent-keel-test--repo dir)))
+          (rsr/agent-keel-test--log-row "88888-5" "sid-c" wt "other")
+          (rsr/agent-keel-test--add-terminal-in "88888-5" wt)
+          (should-not (rsr/agent-keel-reattach))
+          (should-not (rsr/agent-keel--buffer-for-owner-id "88888-5"))
+          (let ((bufs (rsr/agent-keel-test--replayed (rsr/agent-keel-adopt-all))))
+            (should (= 1 (length bufs)))
+            (should (eq (rsr/agent-keel--buffer-for-owner-id "88888-5") (car bufs)))))))))
+
+(ert-deftest rsr/agent-keel-sync-marks-restart-as-gone ()
+  (rsr/agent-keel-test--with-ghostel
+    (rsr/agent-keel-test--with-fake-owner
+      (cl-letf (((symbol-function 'process-attributes) #'ignore))
+        (let* ((buf (rsr/agent-keel-test--open (rsr/agent-keel-test--repo dir)))
+               (id (buffer-local-value 'rsr/agent-session-id buf)))
+          (rsr/agent-keel--sync)
+          (should (equal rsr/agent-keel--instance "fake-1"))
+          (setq rsr/agent-keel-test--instance "fake-2"
+                rsr/agent-keel-test--terminals nil)
+          (rsr/agent-keel--sync)
+          (should (eq (buffer-local-value 'rsr/agent-keel--exit buf) 'gone))
+          (should (equal (cadr (rsr/agent-keel-test--closed id)) "crash"))
+          (should (equal rsr/agent-keel--instance "fake-2"))
+          (should (string-search "gone" (with-current-buffer buf
+                                          (rsr/agent-keel--mode-line)))))))))
+
+(ert-deftest rsr/agent-keel-sync-unreachable-is-quiet ()
+  (rsr/agent-keel-test--with-ghostel
+    (rsr/agent-keel-test--with-fake-owner
+      (cl-letf (((symbol-function 'process-attributes) #'ignore))
+        (let ((buf (rsr/agent-keel-test--open (rsr/agent-keel-test--repo dir))))
+          (let ((rsr/agent-keel-socket "/nonexistent-keel-dir/none.sock"))
+            (should-not (rsr/agent-keel--sync)))
+          (should (buffer-live-p buf))
+          (should-not (buffer-local-value 'rsr/agent-keel--exit buf)))))))
+
+(ert-deftest rsr/agent-keel-sync-records-cwd-and-title ()
+  (rsr/agent-keel-test--with-ghostel
+    (rsr/agent-keel-test--with-fake-owner
+      (cl-letf (((symbol-function 'process-attributes) #'ignore))
+        (let* ((buf (rsr/agent-keel-test--open (rsr/agent-keel-test--repo dir)))
+               (id (buffer-local-value 'rsr/agent-session-id buf)))
+          (rsr/agent-keel-test--update id 'cwd "/private/tmp")
+          (rsr/agent-keel-test--update id 'title "t")
+          (rsr/agent-keel--sync)
+          (let ((rec (rsr/agent-keel--recorded id)))
+            (should (equal (plist-get rec :cwd) "/private/tmp"))
+            (should (equal (plist-get rec :title) "t")))
+          (should (equal (buffer-local-value 'default-directory buf) "/private/tmp/")))))))
+
 (provide 'agent-sessions-keel-test)
 ;;; agent-sessions-keel-test.el ends here

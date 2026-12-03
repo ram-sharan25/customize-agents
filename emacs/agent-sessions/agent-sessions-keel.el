@@ -27,6 +27,14 @@
 (declare-function rsr/agent-sessions--log-open "agent-sessions")
 (declare-function rsr/agent-sessions--db "agent-sessions")
 (declare-function rsr/agent-session--cleanup "agent-sessions")
+(declare-function rsr/agent-sessions--log-update "agent-sessions")
+(declare-function rsr/agent-sessions--log-close-row "agent-sessions")
+(declare-function rsr/agent-sessions--emacs-alive-p "agent-sessions")
+(declare-function rsr/agent-sessions--buffer-repo-info "agent-sessions")
+(declare-function rsr/agent-sessions--folder-hydrate "agent-sessions")
+(declare-function rsr/agent-orchestration--hydrate "agent-sessions")
+(declare-function rsr/agent-sessions-spool-replay "agent-sessions")
+(declare-function rsr/agent-keel-restore-layout "agent-sessions-keel")
 (declare-function rsr/agent-tmux-checkout "agent-sessions-tmux")
 (declare-function rsr/agent-tmux-session-name "agent-sessions-tmux")
 (declare-function ghostel-window-size "ghostel")
@@ -38,6 +46,7 @@
 (defvar rsr/agent-session-id)
 (defvar rsr/agent-session--created-at)
 (defvar rsr/agent-session--previous-id)
+(defvar rsr/agent-session--log-row)
 (defvar rsr/agent-session-id->buffer)
 (defvar rsr/agent-session-counter)
 (defvar rsr/agent-sessions)
@@ -208,7 +217,10 @@ into last wins instead."
   (format " %s · %s · %s%s" (or rsr/agent-keel--group "")
           (abbreviate-file-name default-directory)
           (or rsr/agent-session-title "")
-          (if rsr/agent-keel--exit (format " · exited %d" rsr/agent-keel--exit) "")))
+          (pcase rsr/agent-keel--exit
+            ('nil "")
+            ('gone " · gone (the owner restarted)")
+            (n (format " · exited %d" n)))))
 
 (defun rsr/agent-keel-attach (owner-id &optional size buffer-name)
   "Attach a new pane to the owner's terminal OWNER-ID and return its buffer.
@@ -528,6 +540,188 @@ INFO, an alist from the owner's `list', supplies the directory."
   (caar (sqlite-select (rsr/agent-keel--db-ensure)
                        "SELECT owner_id FROM keel_terminals WHERE id = ?"
                        (list dashboard-id))))
+
+;;; Reattach, adopt and sync
+
+;; After a restart the owner still runs the terminals; each gets a pane under
+;; a fresh dashboard id.  Its identity (agent, title, status) comes from the
+;; session log through `keel_terminals', and the ids it had before are kept
+;; as aliases so hooks and mail carrying them still land.
+
+(defun rsr/agent-keel--buffer-for-owner-id (owner-id)
+  "The live pane on the owner's terminal OWNER-ID, or nil."
+  (seq-find (lambda (b)
+              (and (rsr/agent-keel-pane-p b)
+                   (equal (buffer-local-value 'rsr/agent-keel--id b) owner-id)))
+            (buffer-list)))
+
+(defun rsr/agent-keel--log-row-for (owner-id)
+  "The last session-log row of the owner's terminal OWNER-ID, as a plist.
+Looked up under the dashboard id the map holds for it, else OWNER-ID itself.
+Returns (:agent-sid :agent-type :worktree :title :emacs-sid) or nil."
+  (let ((dashboard-id (or (plist-get (rsr/agent-keel--recorded owner-id) :id)
+                          owner-id)))
+    (when-let* ((row (car (sqlite-select
+                           (rsr/agent-sessions--db)
+                           "SELECT agent_sid, agent_type, worktree, title, emacs_sid
+                              FROM sessions WHERE emacs_sid = ?
+                             ORDER BY id DESC LIMIT 1"
+                           (list dashboard-id)))))
+      (cl-mapcan #'list '(:agent-sid :agent-type :worktree :title :emacs-sid) row))))
+
+(defun rsr/agent-keel--other-emacs-p (emacs-sid)
+  "Non-nil when EMACS-SID was minted by another Emacs that still runs.
+This Emacs never counts: an id of its own with no pane was detached here."
+  (and (/= (string-to-number emacs-sid) (emacs-pid))
+       (rsr/agent-sessions--emacs-alive-p emacs-sid)))
+
+(defun rsr/agent-keel--take-up (terminals &optional skip-live-emacs)
+  "Give each terminal in TERMINALS that has no pane a pane, and return them.
+TERMINALS are alists from the owner's `list'.  With SKIP-LIVE-EMACS, a
+terminal whose last log row belongs to another Emacs still running is left
+to it."
+  (let (made)
+    (dolist (info terminals)
+      (let* ((owner-id (alist-get 'id info))
+             (row (rsr/agent-keel--log-row-for owner-id))
+             (rec (rsr/agent-keel--recorded owner-id))
+             (cwd (alist-get 'cwd info))
+             (worktree (plist-get row :worktree))
+             (dir (file-name-as-directory
+                   (cond ((and worktree (file-directory-p worktree)) worktree)
+                         ((and cwd (file-directory-p cwd)) cwd)
+                         (t default-directory))))
+             (agent-sid (plist-get row :agent-sid)))
+        (unless (or (rsr/agent-keel--buffer-for-owner-id owner-id)
+                    (and skip-live-emacs row
+                         (rsr/agent-keel--other-emacs-p (plist-get row :emacs-sid))))
+          (when-let* ((id (format "%d-%d" (emacs-pid) (cl-incf rsr/agent-session-counter)))
+                      (buf (rsr/agent-keel-attach
+                            owner-id nil
+                            (format "%s-keel" (file-name-nondirectory
+                                               (directory-file-name dir))))))
+            (with-current-buffer buf (setq default-directory dir))
+            (rsr/agent-keel--register buf id (plist-get row :emacs-sid))
+            (with-current-buffer buf
+              (unless (member owner-id (list id (plist-get row :emacs-sid)))
+                (puthash owner-id buf rsr/agent-session-id->buffer))
+              (when-let* ((group (plist-get rec :group)))
+                (setq rsr/agent-keel--group group))
+              (when (plist-get row :title)
+                (setq-local rsr/agent-session-title (plist-get row :title))))
+            (rsr/agent-sessions--log-open buf)
+            (when agent-sid
+              (let ((repo (rsr/agent-sessions--buffer-repo-info buf))
+                    (status (plist-get rec :status)))
+                ;; As the tmux reattach writes it, with the status last recorded.
+                (puthash id (list :buffer buf
+                                  :agent-type (plist-get row :agent-type)
+                                  :agent-session-id agent-sid
+                                  :status (if status (intern status) 'stopped)
+                                  :last-event (or (plist-get rec :last-event) "reattach")
+                                  :updated-at (current-time)
+                                  :repo (plist-get repo :repo)
+                                  :repo-root (plist-get repo :repo-root)
+                                  :worktree (plist-get repo :worktree)
+                                  :worktree-name (plist-get repo :worktree-name)
+                                  :branch (plist-get repo :branch)
+                                  :worktree-path (plist-get repo :worktree-path))
+                         rsr/agent-sessions))
+              (rsr/agent-sessions--log-update buf (plist-get row :agent-type) agent-sid)
+              (rsr/agent-sessions--folder-hydrate buf agent-sid)
+              (rsr/agent-orchestration--hydrate id))
+            (rsr/agent-keel--record buf info)
+            (push buf made)))))
+    (when made (rsr/agent-sessions--refresh-if-visible))
+    (nreverse made)))
+
+(defun rsr/agent-keel-reattach ()
+  "Give a pane to each of the owner's terminals that has none.
+Terminals another running Emacs holds are left to it.  Returns the new panes."
+  (interactive)
+  (let ((terminals (rsr/agent-keel-list)))
+    (if (not terminals)
+        (progn (message "keel: owner not reachable") nil)
+      (let ((made (rsr/agent-keel--take-up terminals t)))
+        (when (called-interactively-p 'interactive)
+          (message "Reattached %d keel terminal(s)" (length made)))
+        made))))
+
+(defun rsr/agent-keel-adopt-all ()
+  "Give a pane to each of the owner's terminals that has none, whoever held it."
+  (interactive)
+  (rsr/agent-keel--take-up (rsr/agent-keel-list)))
+
+(defun rsr/agent-keel--panes ()
+  "The live keel panes."
+  (seq-filter #'rsr/agent-keel-pane-p (buffer-list)))
+
+(defun rsr/agent-keel--gone (buf)
+  "End pane BUF, whose terminal a restarted owner no longer has."
+  (with-current-buffer buf
+    (rsr/agent-keel--on-detach)
+    (when ghostel--pty-out-function (ghostel-end-terminal))
+    (setq rsr/agent-keel--exit 'gone)
+    (when rsr/agent-session--log-row
+      (rsr/agent-sessions--log-close-row rsr/agent-session--log-row "crash")
+      (setq-local rsr/agent-session--log-row nil))))
+
+(defun rsr/agent-keel--sync ()
+  "Bring the panes in line with the owner's terminals; the sync timer's body.
+A changed instance id means the owner restarted: panes on terminals it no
+longer lists read as gone.  Nothing escapes: an unreachable owner is nil."
+  (condition-case err
+      ;; Not `rsr/agent-keel-list': an empty owner must not read as unreachable.
+      (when-let* ((reply (rsr/agent-keel--call '((op . "list")))))
+        (let ((before rsr/agent-keel--instance)
+              (terminals (alist-get 'terminals reply))
+              (ids nil))
+          (setq rsr/agent-keel--instance (alist-get 'instance reply)
+                ids (mapcar (lambda (tm) (alist-get 'id tm)) terminals))
+          (when (and before (not (equal before rsr/agent-keel--instance)))
+            (let ((gone (seq-remove (lambda (b) (or (buffer-local-value 'rsr/agent-keel--exit b)
+                                                    (member (buffer-local-value 'rsr/agent-keel--id b)
+                                                            ids)))
+                                    (rsr/agent-keel--panes))))
+              (mapc #'rsr/agent-keel--gone gone)
+              (message "keel restarted: %d terminal(s) gone" (length gone))))
+          (let (orphans)
+            (dolist (info terminals)
+              (if-let* ((buf (rsr/agent-keel--buffer-for-owner-id (alist-get 'id info))))
+                  (with-current-buffer buf
+                    (when-let* ((cwd (alist-get 'cwd info))
+                                ((file-directory-p cwd)))
+                      (setq default-directory (file-name-as-directory cwd)))
+                    (when-let* ((title (alist-get 'title info)))
+                      (setq-local rsr/agent-session-title title))
+                    (rsr/agent-keel--record buf info))
+                (push info orphans)))
+            (rsr/agent-keel--take-up (nreverse orphans)))
+          (rsr/agent-sessions--refresh-if-visible)
+          t))
+    (error (message "keel: sync failed: %s" (error-message-string err))
+           nil)))
+
+(defvar rsr/agent-keel--sync-timer nil "The timer running `rsr/agent-keel--sync'.")
+
+(defun rsr/agent-keel--record-all ()
+  "Record every pane's directory, title and status; the last chance at exit."
+  (dolist (buf (rsr/agent-keel--panes))
+    (ignore-errors (rsr/agent-keel--record buf))))
+
+(defun rsr/agent-keel-startup ()
+  "Pick up the owner's terminals and keep the panes in line with them."
+  (rsr/agent-keel--db-ensure)
+  (rsr/agent-keel-reattach)
+  (when (fboundp 'rsr/agent-sessions-spool-replay)
+    (rsr/agent-sessions-spool-replay))
+  (when (fboundp 'rsr/agent-keel-restore-layout)
+    (rsr/agent-keel-restore-layout))
+  (unless rsr/agent-keel--sync-timer
+    (setq rsr/agent-keel--sync-timer
+          (run-with-timer rsr/agent-keel-sync-interval rsr/agent-keel-sync-interval
+                          #'rsr/agent-keel--sync)))
+  (add-hook 'kill-emacs-hook #'rsr/agent-keel--record-all))
 
 (provide 'agent-sessions-keel)
 ;;; agent-sessions-keel.el ends here
