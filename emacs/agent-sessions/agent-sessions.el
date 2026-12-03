@@ -6379,9 +6379,12 @@ BATCH is the plist (:left :done :failures) its steps share."
   (let ((owner-id (plist-get lost :owner-id))
         result)
     (unwind-protect
-        (setq result (condition-case err
-                         (rsr/agent-keel-restart-lost lost)
-                       (error (cons nil (error-message-string err)))))
+        (setq result (if (not (rsr/agent-keel--lost-for-owner owner-id))
+                         ;; `k' took the row while this step waited.
+                         (cons nil "removed")
+                       (condition-case err
+                           (rsr/agent-keel-restart-lost lost)
+                         (error (cons nil (error-message-string err))))))
       (setq rsr/agent-keel--restarting (delete owner-id rsr/agent-keel--restarting))
       (if (car result)
           (cl-incf (plist-get batch :done))

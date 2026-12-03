@@ -2422,6 +2422,25 @@ row, closed by a crash.  `rsr/agent-keel-test--reconcile' makes it lost."
             (should (= 1 (length (rsr/agent-keel-test--starts))))
             (should-not rsr/agent-keel--restarting)))))))
 
+(ert-deftest rsr/agent-keel-k-on-a-row-being-restarted-stops-its-restart ()
+  (rsr/agent-keel-test--with-ghostel
+    (rsr/agent-keel-test--with-fake-owner
+      (cl-letf (((symbol-function 'process-attributes) #'ignore))
+        (rsr/agent-keel-test--with-dashboard
+          (rsr/agent-keel-list)
+          (rsr/agent-keel-test--lost-terminal "o-s" "/private/tmp")
+          (rsr/agent-keel-test--reconcile)
+          (rsr/agent-keel-test--dashboard-text)
+          (rsr/agent-keel-test--goto-row "o-s")
+          (rsr/agent-sessions-restore)
+          (rsr/agent-keel-test--goto-row "o-s")
+          (rsr/agent-sessions-kill)
+          (rsr/agent-keel-test--with-messages
+            (rsr/agent-keel-test--run-restart-timers)
+            (should (rsr/agent-keel-test--said "could not restart: .*removed" messages)))
+          (should-not (rsr/agent-keel-test--started "o-s"))
+          (should-not rsr/agent-keel--restarting))))))
+
 (ert-deftest rsr/agent-keel-r-on-a-heading-with-nothing-says-so ()
   (rsr/agent-keel-test--with-ghostel
     (rsr/agent-keel-test--with-fake-owner
