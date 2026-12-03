@@ -605,9 +605,10 @@ moves only agents at rest (not running, no turn open), a few seconds apart.
 
 **A split set is the only thing kept together; a group is a label.** The one
 unit the dashboard keeps side by side is a split set, made by `C-b %` or
-`C-b "`. It is kept in `keel_set_members` and `keel_sets`, by owner id, so it
-follows the terminal through an owner or Emacs restart and never lives on a
-window or a buffer. Its place is one rule, in order: the remembered place while
+`C-b "`. Its id is kept on each member's record (`set_id` in
+`keel_terminals`) and its saved layout in `keel_sets`, so it follows the
+terminal through an owner or Emacs restart and never lives on a window or a
+buffer; `R` copies the id onto the restarted terminal's record. Its place is one rule, in order: the remembered place while
 that window lives; else the window of the one member that is on screen; else
 the window the user is in; and when members are on screen in windows that are
 not one place (plain Emacs scattered them), no place, and nothing is
