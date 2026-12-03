@@ -15,8 +15,10 @@ split_below "$ba" || fail AC31 "no second shell in alpha"; os=$oid; bs=$buf; ss=
 [ "$(set_of "$ba")" = "$(set_of "$bs")" ] && [ "$(set_of "$ba")" != nil ] || fail AC31 "A and S are not a set"
 main_only
 ev "(progn (switch-to-buffer (find-file-noselect \"$keel_dir/notes.txt\"))
+           (set-window-buffer (split-window (selected-window) nil 'right) (get-buffer-create \"*scratch*\"))
            (display-buffer-in-side-window (get-buffer \"*Agent Sessions*\") '((side . left) (slot . 0))) t)" >/dev/null
-pick_window notes.txt; dash_key "$sa" RET; sleep 0.5
+pick_window '*scratch*'; dash_key "$sa" RET; sleep 0.5
+[ "$(shown notes.txt)" = t ] || fail AC31 "no notes window beside the set"
 [ "$(shown "$ba")" = t ] && [ "$(shown "$bs")" = t ] || fail AC31 "A and S are not both on screen: $(shown_panes)"
 rec=$(win_record); ids=$(keel_ids | sort)
 echo "AC31: windows:"; echo "$rec"

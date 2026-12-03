@@ -68,8 +68,10 @@ wait_for "pane_text \"$ba\" | grep -q last-a-$$ && pane_text \"$bs\" | grep -q l
 # --- on screen: notes.txt, then A and S beside it, then B ----------------------
 main_only
 ev "(progn (switch-to-buffer (find-file-noselect \"$keel_dir/notes.txt\"))
+           (set-window-buffer (split-window (selected-window) nil 'right) (get-buffer-create \"*scratch*\"))
            (display-buffer-in-side-window (get-buffer \"*Agent Sessions*\") '((side . left) (slot . 0))) t)" >/dev/null
-pick_window notes.txt; dash_key "$sa" RET; sleep 0.5
+pick_window '*scratch*'; dash_key "$sa" RET; sleep 0.5
+[ "$(shown notes.txt)" = t ] || fail AC30 "no notes window beside the set"
 pick_split "$ba"; dash_key "$sb" o; sleep 0.5
 for b in "$ba" "$bs" "$bb"; do [ "$(shown "$b")" = t ] || fail AC30 "$b is not on screen: $(shown_panes)"; done
 rec0=$(win_record)
