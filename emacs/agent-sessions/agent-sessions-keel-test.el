@@ -298,7 +298,8 @@ Nothing happens when it is ended or the size is the same."
   "Cancel the pending adoptions and reconnections of killed or dropped panes."
   (dolist (timer timer-list)
     (when (memq (timer--function timer)
-                '(rsr/agent-keel--adopt rsr/agent-keel--reconnect-if-dropped))
+                '(rsr/agent-keel--adopt rsr/agent-keel--reconnect-if-dropped
+                  rsr/agent-sessions--restart-lost-step))
       (cancel-timer timer))))
 
 (defmacro rsr/agent-keel-test--with-fake-owner (&rest body)
@@ -314,6 +315,9 @@ backend, and tears everything down (panes, server, directory, database)."
           (rsr/agent-sessions-spool-directory (expand-file-name "spool" dir))
           (rsr/agent-sessions-terminal 'keel)
           (rsr/agent-keel--instance nil)
+          (rsr/agent-keel--lost nil)
+          (rsr/agent-keel--reconcile-pending nil)
+          (rsr/agent-keel--restarting nil)
           (rsr/agent-keel-test--terminals nil)
           (rsr/agent-keel-test--requests nil)
           (rsr/agent-keel-test--inputs nil)
@@ -1591,6 +1595,1088 @@ backend, and tears everything down (panes, server, directory, database)."
                 (should (equal (car (rsr/agent-keel-test--input-frames
                                      (buffer-local-value 'rsr/agent-keel--id (car panes))))
                                "claude --resume sid-m"))))))))))
+
+;;; The record
+
+(ert-deftest rsr/agent-keel-record-has-ended-and-instance ()
+  (rsr/agent-keel-test--with-fake-owner
+    (let ((db (rsr/agent-sessions--db)))
+      (sqlite-execute db "CREATE TABLE keel_terminals (
+  owner_id TEXT PRIMARY KEY, id TEXT NOT NULL, group_name TEXT, cwd TEXT,
+  title TEXT, status TEXT, last_event TEXT, updated_at INTEGER NOT NULL)")
+      (sqlite-execute db "CREATE TABLE keel_layouts (
+  group_name TEXT NOT NULL, arrangement INTEGER NOT NULL,
+  current INTEGER NOT NULL DEFAULT 0, state TEXT NOT NULL,
+  updated_at INTEGER NOT NULL, PRIMARY KEY (group_name, arrangement))")
+      (sqlite-execute db "INSERT INTO keel_layouts VALUES ('g', 1, 1, 's', 1)")
+      (sqlite-execute db "INSERT INTO keel_terminals (owner_id, id, updated_at)
+                          VALUES ('o1', 'o1', 1)")
+      (setq rsr/agent-keel--db-ensured nil)
+      (rsr/agent-keel--db-ensure)
+      (let ((cols (mapcar #'car (sqlite-select
+                                 db "SELECT name FROM pragma_table_info('keel_terminals')"))))
+        (should (member "ended" cols))
+        (should (member "instance" cols)))
+      (let ((row (rsr/agent-keel--recorded "o1")))
+        (should (eql (plist-get row :ended) 0))
+        (should-not (plist-get row :instance)))
+      (should-not (sqlite-select
+                   db "SELECT 1 FROM sqlite_master WHERE name = 'keel_layouts'")))))
+
+(ert-deftest rsr/agent-keel-record-writes-the-instance ()
+  (rsr/agent-keel-test--with-ghostel
+    (rsr/agent-keel-test--with-fake-owner
+      (cl-letf (((symbol-function 'process-attributes) #'ignore))
+        (rsr/agent-keel-list)
+        (let* ((buf (rsr/agent-keel-test--open (rsr/agent-keel-test--repo dir)))
+               (oid (buffer-local-value 'rsr/agent-keel--id buf)))
+          (rsr/agent-keel--record buf)
+          (should (equal (plist-get (rsr/agent-keel--recorded oid) :instance) "fake-1"))
+          (let ((rsr/agent-keel--instance nil))
+            (rsr/agent-keel--record buf))
+          (should (equal (plist-get (rsr/agent-keel--recorded oid) :instance) "fake-1")))))))
+
+(ert-deftest rsr/agent-keel-exit-marks-the-record-ended ()
+  (rsr/agent-keel-test--with-ghostel
+    (rsr/agent-keel-test--with-fake-owner
+      (cl-letf (((symbol-function 'process-attributes) #'ignore))
+        (let* ((buf (rsr/agent-keel-test--open (rsr/agent-keel-test--repo dir)))
+               (oid (buffer-local-value 'rsr/agent-keel--id buf)))
+          (should (eql (plist-get (rsr/agent-keel--recorded oid) :ended) 0))
+          (rsr/agent-keel-test--end oid 0)
+          (should (rsr/agent-keel-test--wait
+                   (lambda () (buffer-local-value 'rsr/agent-keel--exit buf))))
+          (should (eql (plist-get (rsr/agent-keel--recorded oid) :ended) 1))
+          ;; A later record of the same pane keeps it ended.
+          (rsr/agent-keel--record buf)
+          (should (eql (plist-get (rsr/agent-keel--recorded oid) :ended) 1)))))))
+
+(ert-deftest rsr/agent-keel-mark-ended-runs-the-ended-hook ()
+  (rsr/agent-keel-test--with-fake-owner
+    (let ((seen nil)
+          (rsr/agent-keel-ended-functions nil))
+      (add-hook 'rsr/agent-keel-ended-functions (lambda (id) (push id seen)))
+      (rsr/agent-keel--mark-ended "o1")
+      (should (equal seen '("o1"))))
+    ;; A defvar after an add-hook keeps the hook: the load order Track A relies on.
+    (let ((v 'rsr/agent-keel-test--hook))
+      (add-hook v #'ignore)
+      (eval `(defvar ,v nil))
+      (should (equal (symbol-value v) '(ignore))))))
+
+(ert-deftest rsr/agent-keel-kill-marks-the-record-ended ()
+  (rsr/agent-keel-test--with-ghostel
+    (rsr/agent-keel-test--with-fake-owner
+      (cl-letf (((symbol-function 'process-attributes) #'ignore))
+        (let* ((buf (rsr/agent-keel-test--open (rsr/agent-keel-test--repo dir)))
+               (oid (buffer-local-value 'rsr/agent-keel--id buf))
+               (kept (rsr/agent-keel-test--open (rsr/agent-keel-test--repo dir)))
+               (kept-oid (buffer-local-value 'rsr/agent-keel--id kept)))
+          (let ((kill-buffer-query-functions nil))
+            (with-current-buffer buf (setq rsr/agent-keel--detach-only nil))
+            (kill-buffer buf)
+            (with-current-buffer kept (setq rsr/agent-keel--detach-only t))
+            (kill-buffer kept))
+          (should (eql (plist-get (rsr/agent-keel--recorded oid) :ended) 1))
+          (should (= 1 (length (rsr/agent-keel-test--kills))))
+          (should (eql (plist-get (rsr/agent-keel--recorded kept-oid) :ended) 0)))))))
+
+;;; Lost terminals
+
+(defun rsr/agent-keel-test--keel-row (owner-id instance &optional group cwd)
+  "Insert OWNER-ID's `keel_terminals' row, its own dashboard id, under INSTANCE."
+  (sqlite-execute (rsr/agent-keel--db-ensure)
+                  "INSERT INTO keel_terminals
+                     (owner_id, id, group_name, cwd, updated_at, instance)
+                   VALUES (?, ?, ?, ?, ?, ?)"
+                  (list owner-id owner-id group cwd (truncate (float-time)) instance)))
+
+(defun rsr/agent-keel-test--ended-row (emacs-sid agent-sid title reason)
+  "Insert a `sessions' row for EMACS-SID closed for REASON."
+  (sqlite-execute (rsr/agent-sessions--db)
+                  "INSERT INTO sessions (emacs_sid, agent_sid, agent_type, worktree,
+                     repo, label, title, opened_at, closed_at, close_reason)
+                   VALUES (?, ?, ?, '/private/tmp', 'r', 'wt', ?, ?, ?, ?)"
+                  (list emacs-sid agent-sid (and agent-sid "claude") title
+                        (rsr/agent-sessions--now) (rsr/agent-sessions--now) reason)))
+
+(defun rsr/agent-keel-test--records-v2 ()
+  "Say the first start with ended records has been made."
+  (rsr/agent-sessions--meta-set (rsr/agent-keel--db-ensure) "keel_records_v2" 1))
+
+(defmacro rsr/agent-keel-test--startup-isolated (&rest body)
+  "Run BODY, keeping `rsr/agent-keel-startup''s timer and hooks to itself."
+  (declare (indent 0) (debug t))
+  `(let ((rsr/agent-keel--sync-timer nil)
+         (kill-emacs-hook kill-emacs-hook)
+         (window-configuration-change-hook window-configuration-change-hook))
+     (unwind-protect (progn ,@body)
+       (when (timerp rsr/agent-keel--sync-timer)
+         (cancel-timer rsr/agent-keel--sync-timer)))))
+
+(defun rsr/agent-keel-test--windows ()
+  "Each window of the frame with its buffer."
+  (mapcar (lambda (w) (cons w (window-buffer w))) (window-list nil 'never)))
+
+(defun rsr/agent-keel-test--shown-beside-scratch (buf)
+  "Show BUF in a selected window beside `*scratch*'; return the window."
+  (delete-other-windows)
+  (switch-to-buffer "*scratch*")
+  (let ((w (split-window-right)))
+    (set-window-buffer w buf)
+    (select-window w)
+    w))
+
+(defun rsr/agent-keel-test--restart-owner ()
+  "Restart the fake owner with no terminals, as the sync would find it."
+  (rsr/agent-keel--sync)
+  (setq rsr/agent-keel-test--instance "fake-2"
+        rsr/agent-keel-test--terminals nil)
+  (rsr/agent-keel--sync))
+
+(ert-deftest rsr/agent-keel-first-start-marks-old-records-ended ()
+  (rsr/agent-keel-test--with-ghostel
+    (rsr/agent-keel-test--with-fake-owner
+      (cl-letf (((symbol-function 'process-attributes) #'ignore))
+        (rsr/agent-keel-test--startup-isolated
+          (rsr/agent-keel-test--keel-row "o-a" "fake-0")
+          (rsr/agent-keel-test--keel-row "o-b" nil)
+          (rsr/agent-keel-startup)
+          (should (eql (plist-get (rsr/agent-keel--recorded "o-a") :ended) 1))
+          (should (eql (plist-get (rsr/agent-keel--recorded "o-b") :ended) 1))
+          (should-not rsr/agent-keel--lost)
+          (should (equal (rsr/agent-sessions--meta-get (rsr/agent-keel--db-ensure)
+                                                       "keel_records_v2")
+                         "1")))))))
+
+(ert-deftest rsr/agent-keel-startup-finds-the-lost-terminals ()
+  (rsr/agent-keel-test--with-ghostel
+    (rsr/agent-keel-test--with-fake-owner
+      (cl-letf (((symbol-function 'process-attributes) #'ignore)
+                ((symbol-function 'rsr/agent-sessions--emacs-alive-p)
+                 (lambda (sid) (equal sid "4242-1"))))
+        (rsr/agent-keel-test--startup-isolated
+          (rsr/agent-keel-test--records-v2)
+          (rsr/agent-keel-test--keel-row "o-lost" "fake-0" "g1" "/private/tmp")
+          (rsr/agent-keel-test--ended-row "o-lost" "sid-l" "work" "crash")
+          (rsr/agent-keel-test--keel-row "o-ended" "fake-1")
+          (rsr/agent-keel-test--keel-row "o-live" "fake-0")
+          (rsr/agent-keel-test--add-terminal "o-live")
+          (rsr/agent-keel-test--keel-row "o-other" "fake-0")
+          (sqlite-execute (rsr/agent-keel--db-ensure)
+                          "UPDATE keel_terminals SET id = '4242-1' WHERE owner_id = 'o-other'")
+          (rsr/agent-keel-test--ended-row "4242-1" "sid-o" "theirs" "crash")
+          (rsr/agent-keel-startup)
+          (should (= 1 (length rsr/agent-keel--lost)))
+          (let ((lost (car rsr/agent-keel--lost)))
+            (should (equal (plist-get lost :owner-id) "o-lost"))
+            (should (eq (plist-get lost :kind) 'agent))
+            (should (equal (plist-get lost :agent-sid) "sid-l"))
+            (should (equal (plist-get lost :title) "work"))
+            (should (equal (plist-get lost :group) "g1"))
+            (should (equal (plist-get lost :cwd) "/private/tmp")))
+          (should (eql (plist-get (rsr/agent-keel--recorded "o-ended") :ended) 1))
+          (should (rsr/agent-keel--buffer-for-owner-id "o-live"))
+          (should-not (rsr/agent-keel--lost-for-owner "o-other"))
+          (should (eql (plist-get (rsr/agent-keel--recorded "o-other") :ended) 0)))))))
+
+(ert-deftest rsr/agent-keel-first-sync-finds-the-lost-terminals-startup-could-not ()
+  ;; The owner was not up yet when Emacs started.
+  (rsr/agent-keel-test--with-ghostel
+    (rsr/agent-keel-test--with-fake-owner
+      (cl-letf (((symbol-function 'process-attributes) #'ignore))
+        (rsr/agent-keel-test--startup-isolated
+          (rsr/agent-keel-test--records-v2)
+          (rsr/agent-keel-test--keel-row "o-lost" "fake-0" "g1" "/private/tmp")
+          (cl-letf (((symbol-function 'rsr/agent-keel--call)
+                     (lambda (&rest _) (error "keel: the owner is not reachable"))))
+            (rsr/agent-keel-startup))
+          (should-not rsr/agent-keel--lost)
+          (rsr/agent-keel--sync)
+          (should (equal (mapcar (lambda (l) (plist-get l :owner-id)) rsr/agent-keel--lost)
+                         '("o-lost")))
+          ;; Once only: a later sync under the same owner changes nothing.
+          (setq rsr/agent-keel--lost nil)
+          (rsr/agent-keel--sync)
+          (should-not rsr/agent-keel--lost))))))
+
+(ert-deftest rsr/agent-keel-first-sync-ends-old-records-at-a-first-start ()
+  (rsr/agent-keel-test--with-ghostel
+    (rsr/agent-keel-test--with-fake-owner
+      (cl-letf (((symbol-function 'process-attributes) #'ignore))
+        (rsr/agent-keel-test--startup-isolated
+          (rsr/agent-keel-test--keel-row "o-a" "fake-0")
+          (cl-letf (((symbol-function 'rsr/agent-keel--call)
+                     (lambda (&rest _) (error "keel: the owner is not reachable"))))
+            (rsr/agent-keel-startup))
+          (should-not (rsr/agent-sessions--meta-get (rsr/agent-keel--db-ensure)
+                                                    "keel_records_v2"))
+          (rsr/agent-keel--sync)
+          (should (eql (plist-get (rsr/agent-keel--recorded "o-a") :ended) 1))
+          (should-not rsr/agent-keel--lost)
+          (should (equal (rsr/agent-sessions--meta-get (rsr/agent-keel--db-ensure)
+                                                       "keel_records_v2")
+                         "1")))))))
+
+(ert-deftest rsr/agent-keel-startup-puts-nothing-on-screen ()
+  (rsr/agent-keel-test--with-ghostel
+    (rsr/agent-keel-test--with-fake-owner
+      (cl-letf (((symbol-function 'process-attributes) #'ignore))
+        (rsr/agent-keel-test--startup-isolated
+          (rsr/agent-keel-test--records-v2)
+          (rsr/agent-keel-test--add-terminal "o-live")
+          (rsr/agent-keel-test--keel-row "o-lost" "fake-0" "g1" "/private/tmp")
+          (delete-other-windows)
+          (switch-to-buffer "*scratch*")
+          (let ((before (rsr/agent-keel-test--windows))
+                (restores 0))
+            (if (fboundp 'rsr/agent-keel-restore-layout)
+                (cl-letf (((symbol-function 'rsr/agent-keel-restore-layout)
+                           (lambda (&rest _) (cl-incf restores))))
+                  (rsr/agent-keel-startup))
+              (rsr/agent-keel-startup))
+            (should (equal (rsr/agent-keel-test--windows) before))
+            (should (= restores 0))
+            (should (rsr/agent-keel--buffer-for-owner-id "o-live"))
+            (should (rsr/agent-keel--lost-for-owner "o-lost"))
+            (when (fboundp 'rsr/agent-keel--layout-changed)
+              (should (memq #'rsr/agent-keel--layout-changed
+                            window-configuration-change-hook)))))))))
+
+(ert-deftest rsr/agent-keel-owner-restart-makes-a-lost-row-in-place ()
+  (rsr/agent-keel-test--with-ghostel
+    (rsr/agent-keel-test--with-fake-owner
+      (cl-letf (((symbol-function 'process-attributes) #'ignore))
+        (let* ((buf (rsr/agent-keel-test--open (rsr/agent-keel-test--repo dir)))
+               (id (buffer-local-value 'rsr/agent-session-id buf))
+               (oid (buffer-local-value 'rsr/agent-keel--id buf))
+               (w (rsr/agent-keel-test--shown-beside-scratch buf))
+               (edges (window-edges w)))
+          (rsr/agent-keel-test--restart-owner)
+          (should (eq (buffer-local-value 'rsr/agent-keel--exit buf) 'gone))
+          (should (eq (window-buffer w) buf))
+          (should (equal (window-edges w) edges))
+          (should (= 1 (length rsr/agent-keel--lost)))
+          (should (equal (plist-get (car rsr/agent-keel--lost) :owner-id) oid))
+          (should (eq (plist-get (car rsr/agent-keel--lost) :kind) 'shell))
+          (should (eq (rsr/agent-keel-lost-p id) (car rsr/agent-keel--lost)))
+          (should-not (rsr/agent-sessions--session-for-id id))
+          (should-not (seq-find (lambda (e) (eq (plist-get (plist-get e :session) :buffer)
+                                                buf))
+                                (rsr/agent-sessions--live-entries))))))))
+
+(ert-deftest rsr/agent-keel-forget-lost-ends-the-record-and-kills-the-dead-pane ()
+  (rsr/agent-keel-test--with-ghostel
+    (rsr/agent-keel-test--with-fake-owner
+      (cl-letf (((symbol-function 'process-attributes) #'ignore))
+        (let* ((buf (rsr/agent-keel-test--open (rsr/agent-keel-test--repo dir)))
+               (oid (buffer-local-value 'rsr/agent-keel--id buf)))
+          (rsr/agent-keel-test--shown-beside-scratch buf)
+          (rsr/agent-keel-test--restart-owner)
+          (should rsr/agent-keel--lost)
+          (rsr/agent-keel-forget-lost (car rsr/agent-keel--lost))
+          (should-not rsr/agent-keel--lost)
+          (should (eql (plist-get (rsr/agent-keel--recorded oid) :ended) 1))
+          (should-not (buffer-live-p buf))
+          (should-not (rsr/agent-keel-test--kills)))))))
+
+(ert-deftest rsr/agent-keel-owner-restart-of-an-agent-pane-hides-it-from-the-agent-lookup ()
+  (rsr/agent-keel-test--with-ghostel
+    (rsr/agent-keel-test--with-fake-owner
+      (cl-letf (((symbol-function 'process-attributes) #'ignore))
+        (let* ((buf (rsr/agent-keel-test--open (rsr/agent-keel-test--repo dir)))
+               (id (buffer-local-value 'rsr/agent-session-id buf))
+               (w (rsr/agent-keel-test--shown-beside-scratch buf)))
+          (rsr/agent-keel-test--hook id "SessionStart" "sid-g")
+          (should (equal (plist-get (gethash id rsr/agent-sessions) :agent-session-id)
+                         "sid-g"))
+          (should (eq (rsr/agent-sessions--buffer-for-agent-session "sid-g") buf))
+          (rsr/agent-keel-test--restart-owner)
+          (should-not (rsr/agent-sessions--buffer-for-agent-session "sid-g"))
+          (let ((lost (rsr/agent-keel-lost-for-agent "sid-g")))
+            (should lost)
+            (should (eq (plist-get lost :kind) 'agent))
+            (should (equal (plist-get lost :id) id)))
+          (should (eq (window-buffer w) buf)))))))
+
+(ert-deftest rsr/agent-keel-an-agent-that-quit-is-lost-as-a-shell ()
+  (rsr/agent-keel-test--with-fake-owner
+    (cl-letf (((symbol-function 'process-attributes) #'ignore))
+      (rsr/agent-keel-list)
+      (rsr/agent-keel-test--keel-row "o-q" "fake-0")
+      (rsr/agent-keel-test--ended-row "o-q" "sid-q" "quit" "agent-exit")
+      (rsr/agent-keel--reconcile-records nil nil)
+      (should (eq (plist-get (rsr/agent-keel--lost-for-owner "o-q") :kind) 'shell))
+      (should-not (rsr/agent-keel-lost-for-agent "sid-q"))
+      (sqlite-execute (rsr/agent-sessions--db)
+                      "UPDATE sessions SET close_reason = 'crash' WHERE emacs_sid = 'o-q'")
+      (rsr/agent-keel--reconcile-records nil nil)
+      (should (eq (plist-get (rsr/agent-keel--lost-for-owner "o-q") :kind) 'agent)))))
+
+(ert-deftest rsr/agent-keel-lost-for-agent-finds-only-agents ()
+  (rsr/agent-keel-test--with-fake-owner
+    (cl-letf (((symbol-function 'process-attributes) #'ignore))
+      (rsr/agent-keel-list)
+      (rsr/agent-keel-test--keel-row "o-l" "fake-0")
+      (rsr/agent-keel-test--ended-row "o-l" "sid-l" "agent" "crash")
+      (rsr/agent-keel-test--keel-row "o-s" "fake-0" nil "/private/tmp")
+      (rsr/agent-keel--reconcile-records nil nil)
+      (should (= 2 (length rsr/agent-keel--lost)))
+      (should (equal (plist-get (rsr/agent-keel-lost-for-agent "sid-l") :owner-id) "o-l"))
+      (should (eq (plist-get (rsr/agent-keel--lost-for-owner "o-s") :kind) 'shell))
+      (should (equal (plist-get (rsr/agent-keel--lost-for-owner "o-s") :title) "tmp"))
+      (should-not (rsr/agent-keel-lost-for-agent "o-s"))
+      (should-not (rsr/agent-keel-lost-for-agent nil)))))
+
+;;; Not-running rows
+
+(defun rsr/agent-keel-test--dashboard-text ()
+  "Render the dashboard; return its text."
+  (with-current-buffer (get-buffer-create rsr/agent-sessions-buffer-name)
+    (unless (derived-mode-p 'rsr/agent-sessions-mode) (rsr/agent-sessions-mode))
+    (rsr/agent-sessions--refresh)
+    (buffer-substring-no-properties (point-min) (point-max))))
+
+(defmacro rsr/agent-keel-test--with-dashboard (&rest body)
+  "Run BODY, then kill the dashboard buffer."
+  (declare (indent 0) (debug t))
+  `(unwind-protect (progn ,@body)
+     (when-let* ((b (get-buffer rsr/agent-sessions-buffer-name)))
+       (kill-buffer b))))
+
+(defun rsr/agent-keel-test--row-sections ()
+  "The `rsr/agent-session-row' sections of the dashboard, in order."
+  (with-current-buffer rsr/agent-sessions-buffer-name
+    (let (rows)
+      (save-excursion
+        (goto-char (point-min))
+        (while (not (eobp))
+          (let ((s (magit-current-section)))
+            (when (and s (eq (oref s type) 'rsr/agent-session-row)
+                       (= (point) (oref s start)))
+              (push s rows)))
+          (forward-line 1)))
+      (nreverse rows))))
+
+(defun rsr/agent-keel-test--goto-row (id)
+  "Put point in the dashboard on the row of ID."
+  (set-buffer rsr/agent-sessions-buffer-name)
+  (goto-char (oref (seq-find (lambda (s) (equal (oref s value) id))
+                             (rsr/agent-keel-test--row-sections))
+                   start)))
+
+(defun rsr/agent-keel-test--lost-agent (repo)
+  "Record a lost agent \"o-lost\" titled \"work\" in REPO; return its entry.
+As the startup test makes one: a record under an older owner instance and a
+log row closed by a crash.  The owner must have been listed already."
+  (rsr/agent-keel-test--keel-row "o-lost" "fake-0" "myrepo" repo)
+  (sqlite-execute (rsr/agent-sessions--db)
+                  "INSERT INTO sessions (emacs_sid, agent_sid, agent_type, worktree,
+                     repo, label, title, opened_at, closed_at, close_reason)
+                   VALUES ('o-lost', 'sid-lost', 'claude', ?, ?, 'main', 'work', ?, ?,
+                           'crash')"
+                  (list repo repo (rsr/agent-sessions--now) (rsr/agent-sessions--now)))
+  (rsr/agent-keel--reconcile-records
+   (mapcar (lambda (tm) (alist-get 'id tm)) rsr/agent-keel-test--terminals) nil)
+  (should (= 1 (length rsr/agent-keel--lost)))
+  (car rsr/agent-keel--lost))
+
+(ert-deftest rsr/agent-keel-lost-terminal-is-a-not-running-row ()
+  (rsr/agent-keel-test--with-ghostel
+    (rsr/agent-keel-test--with-fake-owner
+      (cl-letf (((symbol-function 'process-attributes) #'ignore))
+        (rsr/agent-keel-test--with-dashboard
+          (let* ((repo (rsr/agent-keel-test--repo dir))
+                 (_live (rsr/agent-keel-test--open repo))
+                 (lost (rsr/agent-keel-test--lost-agent repo))
+                 (text (rsr/agent-keel-test--dashboard-text))
+                 (lines (seq-filter (lambda (l) (and (string-search "◌" l)
+                                                     (string-search "work" l)))
+                                    (split-string text "\n"))))
+            (should (= 1 (length lines)))
+            (should (= 2 (length (rsr/agent-keel-test--row-sections))))
+            (rsr/agent-keel-test--goto-row (plist-get lost :id))
+            (should (search-forward "◌" (line-end-position) t))
+            ;; The row's own face is layered under the glyph's (`--dress').
+            (should (memq 'rsr/agent-session-status-not-running
+                          (ensure-list (get-text-property (match-beginning 0)
+                                                          'font-lock-face))))))))))
+
+(ert-deftest rsr/agent-keel-gone-pane-is-not-a-row ()
+  (rsr/agent-keel-test--with-ghostel
+    (rsr/agent-keel-test--with-fake-owner
+      (cl-letf (((symbol-function 'process-attributes) #'ignore))
+        (rsr/agent-keel-test--with-dashboard
+          (let* ((buf (rsr/agent-keel-test--open (rsr/agent-keel-test--repo dir)))
+                 (id (buffer-local-value 'rsr/agent-session-id buf)))
+            (rsr/agent-keel-test--shown-beside-scratch buf)
+            (rsr/agent-keel-test--restart-owner)
+            (should (buffer-live-p buf))
+            (rsr/agent-keel-test--dashboard-text)
+            (let ((rows (seq-filter (lambda (s) (equal (oref s value) id))
+                                    (rsr/agent-keel-test--row-sections))))
+              (should (= 1 (length rows)))
+              (with-current-buffer rsr/agent-sessions-buffer-name
+                (should (eq (alist-get (marker-position (oref (car rows) start))
+                                       rsr/agent-sessions--row-status)
+                            'not-running))))))))))
+
+(ert-deftest rsr/agent-keel-killing-a-gone-pane-keeps-its-row ()
+  ;; `C-x k' on the dead pane: there is no terminal to end, so it detaches.
+  (rsr/agent-keel-test--with-ghostel
+    (rsr/agent-keel-test--with-fake-owner
+      (cl-letf (((symbol-function 'process-attributes) #'ignore))
+        (rsr/agent-keel-test--with-dashboard
+          (let* ((buf (rsr/agent-keel-test--open (rsr/agent-keel-test--repo dir)))
+                 (id (buffer-local-value 'rsr/agent-session-id buf))
+                 (oid (buffer-local-value 'rsr/agent-keel--id buf))
+                 (ended nil))
+            (rsr/agent-keel-test--restart-owner)
+            (should (rsr/agent-keel--lost-for-owner oid))
+            (let ((rsr/agent-keel-ended-functions (list (lambda (o) (push o ended)))))
+              (kill-buffer buf))
+            (should-not (buffer-live-p buf))
+            (should-not ended)
+            (should (eql (plist-get (rsr/agent-keel--recorded oid) :ended) 0))
+            (should (rsr/agent-keel--lost-for-owner oid))
+            (should (member id (rsr/agent-keel-test--row-ids)))))))))
+
+(ert-deftest rsr/agent-keel-not-running-rows-are-not-counted ()
+  (rsr/agent-keel-test--with-ghostel
+    (rsr/agent-keel-test--with-fake-owner
+      (cl-letf (((symbol-function 'process-attributes) #'ignore))
+        (rsr/agent-keel-test--with-dashboard
+          (let* ((repo (rsr/agent-keel-test--repo dir))
+                 (live (rsr/agent-keel-test--open repo))
+                 (live-id (buffer-local-value 'rsr/agent-session-id live))
+                 (lost (rsr/agent-keel-test--lost-agent repo))
+                 (lost-id (plist-get lost :id))
+                 (folder (plist-get (rsr/agent-sessions--folder-create
+                                     "task" (rsr/agent-sessions--canonical-path repo))
+                                    :id))
+                 (entry (seq-find (lambda (e) (equal (plist-get e :id) lost-id))
+                                  (rsr/agent-sessions--live-entries))))
+            (should entry)
+            (rsr/agent-sessions--folder-set
+             (list :agent-session-id "sid-lost" :repo-root repo) folder)
+            (with-current-buffer live
+              (setq-local rsr/agent-session--folder-id folder)
+              (setq-local rsr/agent-session--marked-unread t))
+            (let ((text (rsr/agent-keel-test--dashboard-text)))
+              (should (string-search "task (1)" text))
+              (should-not (string-search "task (2)" text)))
+            (should-not (rsr/agent-sessions--attention-p 'not-running))
+            ;; From the live row, the next row needing attention is not the lost one.
+            (rsr/agent-keel-test--goto-row live-id)
+            (let ((start (point)))
+              (rsr/agent-sessions-next-attention)
+              (should-not (equal (oref (magit-current-section) value) lost-id))
+              (goto-char (point-min))
+              (rsr/agent-sessions-next-attention)
+              (should (= (point) start)))
+            (should-not (rsr/agent-orchestration--live-id-for-key
+                         (rsr/agent-orchestration--mail-key
+                          lost-id (plist-get entry :session))))
+            ;; The other readers of the entries take the lost row in their stride.
+            (let ((offered nil)
+                  (default-directory repo))
+              (cl-letf (((symbol-function 'project-current) #'ignore)
+                        ((symbol-function 'rsr/agent-sessions--show-terminal) #'ignore)
+                        ((symbol-function 'completing-read)
+                         (lambda (_prompt coll &rest _)
+                           (setq offered coll)
+                           (car coll))))
+                (rsr/agent-session-switch-or-new))
+              (should (= 1 (length offered)))
+              (should (string-prefix-p (buffer-name live) (car offered))))
+            (should-not (seq-find (lambda (e) (plist-get e :lost))
+                                  (rsr/agent-sessions--prompt-entries nil)))))))))
+
+(ert-deftest rsr/agent-keel-ret-on-a-not-running-row-opens-nothing ()
+  (rsr/agent-keel-test--with-ghostel
+    (rsr/agent-keel-test--with-fake-owner
+      (cl-letf (((symbol-function 'process-attributes) #'ignore))
+        (rsr/agent-keel-test--with-dashboard
+          (let* ((repo (rsr/agent-keel-test--repo dir))
+                 (_live (rsr/agent-keel-test--open repo))
+                 (lost (rsr/agent-keel-test--lost-agent repo))
+                 (messages nil))
+            (rsr/agent-keel-test--dashboard-text)
+            (delete-other-windows)
+            (switch-to-buffer rsr/agent-sessions-buffer-name)
+            (rsr/agent-keel-test--goto-row (plist-get lost :id))
+            (let ((before (rsr/agent-keel-test--windows)))
+              ;; `current-message' is nil in batch; the message is caught instead.
+              (cl-letf* ((orig (symbol-function 'message))
+                         ((symbol-function 'message)
+                          (lambda (fmt &rest args)
+                            (when fmt (push (apply #'format fmt args) messages))
+                            (apply orig fmt args))))
+                (rsr/agent-sessions-jump))
+              (should (equal (rsr/agent-keel-test--windows) before))
+              (should (seq-find (lambda (m) (string-search "Not running" m))
+                                messages)))))))))
+
+(ert-deftest rsr/agent-keel-k-on-a-not-running-row-removes-it ()
+  (rsr/agent-keel-test--with-ghostel
+    (rsr/agent-keel-test--with-fake-owner
+      (cl-letf (((symbol-function 'process-attributes) #'ignore))
+        (rsr/agent-keel-test--with-dashboard
+          (let* ((repo (rsr/agent-keel-test--repo dir))
+                 (_live (rsr/agent-keel-test--open repo))
+                 (_lost (rsr/agent-keel-test--lost-agent repo)))
+            (should (string-search "work" (rsr/agent-keel-test--dashboard-text)))
+            (rsr/agent-keel-test--goto-row "o-lost")
+            (rsr/agent-sessions-kill)
+            (should-not (string-search "work" (rsr/agent-keel-test--dashboard-text)))
+            (should-not rsr/agent-keel--lost)
+            (should (eql (plist-get (rsr/agent-keel--recorded "o-lost") :ended) 1))
+            (should-not (rsr/agent-keel-test--kills))))))))
+
+;;; R
+
+(defun rsr/agent-keel-test--lost-terminal (owner-id cwd &rest log)
+  "Record terminal OWNER-ID of group g1 in CWD under an older owner instance.
+LOG, when given, is the plist (:agent-sid :worktree :repo :title) of its log
+row, closed by a crash.  `rsr/agent-keel-test--reconcile' makes it lost."
+  (rsr/agent-keel-test--keel-row owner-id "fake-0" "g1" cwd)
+  (when log
+    (sqlite-execute (rsr/agent-sessions--db)
+                    "INSERT INTO sessions (emacs_sid, agent_sid, agent_type, worktree,
+                       repo, label, title, opened_at, closed_at, close_reason)
+                     VALUES (?, ?, ?, ?, ?, 'main', ?, ?, ?, 'crash')"
+                    (list owner-id (plist-get log :agent-sid)
+                          (and (plist-get log :agent-sid) "claude")
+                          (plist-get log :worktree) (plist-get log :repo)
+                          (plist-get log :title)
+                          (rsr/agent-sessions--now) (rsr/agent-sessions--now)))))
+
+(defun rsr/agent-keel-test--reconcile ()
+  "Sort the records against the terminals the fake lists."
+  (rsr/agent-keel--reconcile-records
+   (mapcar (lambda (tm) (alist-get 'id tm)) rsr/agent-keel-test--terminals) nil))
+
+(defun rsr/agent-keel-test--restart-timers ()
+  "The pending restart steps, oldest first."
+  (sort (seq-filter (lambda (tm) (eq (timer--function tm)
+                                     #'rsr/agent-sessions--restart-lost-step))
+                    timer-list)
+        (lambda (a b) (time-less-p (timer--time a) (timer--time b)))))
+
+(defun rsr/agent-keel-test--run-restart-timers ()
+  "Pop and run every pending restart step, oldest first; return their times."
+  (let (times)
+    (dolist (tm (rsr/agent-keel-test--restart-timers))
+      (cancel-timer tm)
+      (push (timer--time tm) times)
+      (apply (timer--function tm) (timer--args tm)))
+    (nreverse times)))
+
+(defmacro rsr/agent-keel-test--with-messages (&rest body)
+  "Run BODY with `messages' bound to what it said, newest first."
+  (declare (indent 0) (debug t))
+  `(let ((messages nil))
+     (cl-letf* ((orig (symbol-function 'message))
+                ((symbol-function 'message)
+                 (lambda (fmt &rest args)
+                   (when fmt (push (apply #'format fmt args) messages))
+                   (apply orig fmt args))))
+       ,@body)))
+
+(defun rsr/agent-keel-test--said (regexp messages)
+  "The first of MESSAGES matching REGEXP, or nil."
+  (seq-find (lambda (m) (string-match-p regexp m)) messages))
+
+(defun rsr/agent-keel-test--goto-repo ()
+  "Put point in the dashboard on the first repository heading."
+  (set-buffer rsr/agent-sessions-buffer-name)
+  (goto-char (point-min))
+  (while (not (and (magit-current-section)
+                   (eq (oref (magit-current-section) type) 'rsr/agent-session-repo)))
+    (forward-line 1))
+  (goto-char (oref (magit-current-section) start)))
+
+(defun rsr/agent-keel-test--row-ids ()
+  "The values of the dashboard's rows, after rendering it."
+  (rsr/agent-keel-test--dashboard-text)
+  (mapcar (lambda (s) (oref s value)) (rsr/agent-keel-test--row-sections)))
+
+(defun rsr/agent-keel-test--started (old)
+  "The `start' requests seeded with OLD's history."
+  (seq-filter (lambda (r) (equal (alist-get 'history r) old))
+              (rsr/agent-keel-test--starts)))
+
+(ert-deftest rsr/agent-keel-r-restarts-a-shell-row-in-its-directory ()
+  (rsr/agent-keel-test--with-ghostel
+    (rsr/agent-keel-test--with-fake-owner
+      (cl-letf (((symbol-function 'process-attributes) #'ignore))
+        (rsr/agent-keel-test--with-dashboard
+          (let ((gone (make-temp-file "keel-gone-" t)))
+            (delete-directory gone)
+            (rsr/agent-keel-list)
+            (rsr/agent-keel-test--lost-terminal "o-s" "/private/tmp")
+            (rsr/agent-keel-test--lost-terminal "o-g" gone)
+            (rsr/agent-keel-test--reconcile)
+            (should (= 2 (length rsr/agent-keel--lost)))
+            (rsr/agent-keel-test--dashboard-text)
+            (delete-other-windows)
+            (switch-to-buffer "*scratch*")
+            (let ((before (rsr/agent-keel-test--windows)))
+              (rsr/agent-keel-test--goto-row "o-s")
+              (rsr/agent-sessions-restore)
+              (rsr/agent-keel-test--run-restart-timers)
+              (should (equal (rsr/agent-keel-test--windows) before)))
+            (let ((starts (rsr/agent-keel-test--starts)))
+              (should (= 1 (length starts)))
+              (should (equal (alist-get 'history (car starts)) "o-s"))
+              (should (equal (file-name-as-directory (alist-get 'cwd (car starts)))
+                             "/private/tmp/"))
+              (should (equal (mapcar (lambda (l) (plist-get l :owner-id))
+                                     rsr/agent-keel--lost)
+                             '("o-g")))
+              (should (eql (plist-get (rsr/agent-keel--recorded "o-s") :ended) 1))
+              (let* ((buf (rsr/agent-keel--buffer-for-owner-id
+                           (alist-get 'id (car starts))))
+                     (ids (rsr/agent-keel-test--row-ids)))
+                (should buf)
+                (should (member (buffer-local-value 'rsr/agent-session-id buf) ids))
+                (should-not (member "o-s" ids))))
+            ;; A directory that is gone: the group's instead.
+            (let ((expected (rsr/agent-keel--group-dir "g1")))
+              (should (file-directory-p expected))
+              (rsr/agent-keel-test--goto-row "o-g")
+              (rsr/agent-sessions-restore)
+              (rsr/agent-keel-test--run-restart-timers)
+              (let ((start (car (rsr/agent-keel-test--started "o-g"))))
+                (should start)
+                (should (equal (file-name-as-directory (alist-get 'cwd start))
+                               (file-name-as-directory expected))))
+              (should-not rsr/agent-keel--lost))))))))
+
+(ert-deftest rsr/agent-keel-r-restarts-a-shell-whose-directory-is-gone-in-its-repo ()
+  ;; After a reboot no pane of the group is live, and the group's newest
+  ;; record can be the very shell whose directory is gone.
+  (rsr/agent-keel-test--with-ghostel
+    (rsr/agent-keel-test--with-fake-owner
+      (cl-letf (((symbol-function 'process-attributes) #'ignore))
+        (rsr/agent-keel-test--with-dashboard
+          (let ((repo (rsr/agent-keel-test--repo dir))
+                (gone (make-temp-file "keel-gone-" t)))
+            (delete-directory gone)
+            (rsr/agent-keel-list)
+            (rsr/agent-keel-test--lost-terminal "o-other" "/private/tmp")
+            (rsr/agent-keel-test--lost-terminal "o-g" gone :worktree repo :repo repo)
+            (sqlite-execute (rsr/agent-sessions--db)
+                            "UPDATE keel_terminals SET updated_at = 9999999999
+                              WHERE owner_id = 'o-g'")
+            (rsr/agent-keel-test--reconcile)
+            (rsr/agent-keel-test--dashboard-text)
+            (rsr/agent-keel-test--goto-row "o-g")
+            (rsr/agent-sessions-restore)
+            (rsr/agent-keel-test--run-restart-timers)
+            (let ((start (car (rsr/agent-keel-test--started "o-g"))))
+              (should start)
+              (should (equal (file-name-as-directory (alist-get 'cwd start))
+                             (file-name-as-directory repo))))))))))
+
+(ert-deftest rsr/agent-keel-r-gives-a-restarted-shell-its-rows-title-and-note ()
+  (rsr/agent-keel-test--with-ghostel
+    (rsr/agent-keel-test--with-fake-owner
+      (cl-letf (((symbol-function 'process-attributes) #'ignore))
+        (rsr/agent-keel-test--with-dashboard
+          (let ((rsr/agent-sessions--notes nil)
+                (rsr/agent-sessions--states nil)
+                (rsr/agent-sessions--shared-files nil)
+                (rsr/agent-sessions--shared-links nil))
+            (rsr/agent-keel-list)
+            (rsr/agent-keel-test--lost-terminal "o-s" "/private/tmp"
+              :title "dev-server" :worktree "/private/tmp" :repo "/private/tmp")
+            (rsr/agent-keel-test--lost-terminal "o-t" "/private/tmp")
+            (sqlite-execute (rsr/agent-sessions--db)
+                            "UPDATE keel_terminals SET title = 'zsh' WHERE owner_id = 'o-t'")
+            (rsr/agent-sessions--note-set '(("session" "o-s")) "keep me")
+            (rsr/agent-keel-test--reconcile)
+            (rsr/agent-keel-test--dashboard-text)
+            (dolist (old '("o-s" "o-t"))
+              (rsr/agent-keel-test--goto-row old)
+              (rsr/agent-sessions-restore)
+              (rsr/agent-keel-test--run-restart-timers))
+            (cl-flet ((pane-of (old)
+                        (rsr/agent-keel--buffer-for-owner-id
+                         (alist-get 'id (car (rsr/agent-keel-test--started old))))))
+              ;; The log's title is the user's, kept as an override.
+              (let* ((buf (pane-of "o-s"))
+                     ;; A plain shell has no registry entry.
+                     (session (list :buffer buf)))
+                (should (equal (rsr/agent-sessions--session-title session) "dev-server"))
+                (should (equal (buffer-local-value 'rsr/agent-session-title-override buf)
+                               "dev-server"))
+                (should (equal (cdr (rsr/agent-sessions--note-find
+                                     (rsr/agent-sessions--session-note-keys session)))
+                               "keep me"))
+                (should-not (gethash '("session" "o-s") (rsr/agent-sessions--notes-table))))
+              ;; The terminal's own title only labels it until the shell sets one.
+              (let ((buf (pane-of "o-t")))
+                (should (equal (buffer-local-value 'rsr/agent-session-title buf) "zsh"))
+                (should-not (buffer-local-value 'rsr/agent-session-title-override buf))))))))))
+
+(ert-deftest rsr/agent-keel-r-restarts-an-agent-row ()
+  (rsr/agent-keel-test--with-ghostel
+    (rsr/agent-keel-test--with-fake-owner
+      (cl-letf (((symbol-function 'process-attributes) #'ignore)
+                ((symbol-function 'rsr/agent-sessions--never-saved-p) #'ignore))
+        (rsr/agent-keel-test--with-dashboard
+          (let ((repo (rsr/agent-keel-test--repo dir)))
+            (rsr/agent-keel-list)
+            (rsr/agent-keel-test--lost-terminal "o-a" repo :agent-sid "sid-l"
+                                                :worktree repo :repo repo :title "work")
+            (rsr/agent-keel-test--reconcile)
+            (rsr/agent-keel-test--dashboard-text)
+            (rsr/agent-keel-test--goto-row "o-a")
+            (rsr/agent-sessions-restore)
+            (rsr/agent-keel-test--run-restart-timers)
+            (let* ((starts (rsr/agent-keel-test--starts))
+                   (new (alist-get 'id (car starts)))
+                   (buf (rsr/agent-keel--buffer-for-owner-id new)))
+              (should (= 1 (length starts)))
+              (should (equal (alist-get 'history (car starts)) "o-a"))
+              (should (rsr/agent-keel-test--wait
+                       (lambda () (= 2 (length (rsr/agent-keel-test--input-frames new))))))
+              (should (equal (rsr/agent-keel-test--input-frames new)
+                             '("claude --resume sid-l" "\r")))
+              (should (equal (buffer-local-value 'rsr/agent-session-title-override buf)
+                             "work"))
+              (should-not rsr/agent-keel--lost))))))))
+
+(ert-deftest rsr/agent-keel-r-reports-what-it-cannot-restart ()
+  (rsr/agent-keel-test--with-ghostel
+    (rsr/agent-keel-test--with-fake-owner
+      (cl-letf (((symbol-function 'process-attributes) #'ignore)
+                ((symbol-function 'rsr/agent-sessions--never-saved-p) #'ignore))
+        (rsr/agent-keel-test--with-dashboard
+          (let ((repo (rsr/agent-keel-test--repo dir))
+                (gone (make-temp-file "keel-gone-" t)))
+            (delete-directory gone)
+            (rsr/agent-keel-list)
+            (rsr/agent-keel-test--lost-terminal "o-a" gone :agent-sid "sid-l"
+                                                :worktree gone :repo repo :title "work")
+            (rsr/agent-keel-test--lost-terminal "o-s" "/private/tmp"
+                                                :worktree repo :repo repo)
+            (rsr/agent-keel-test--reconcile)
+            (should (= 2 (length rsr/agent-keel--lost)))
+            (rsr/agent-keel-test--dashboard-text)
+            (rsr/agent-keel-test--goto-repo)
+            (rsr/agent-keel-test--with-messages
+              (rsr/agent-sessions-restore)
+              (rsr/agent-keel-test--run-restart-timers)
+              (should (rsr/agent-keel-test--said
+                       "Restarted 1; could not restart: work: worktree is gone" messages)))
+            (should (= 1 (length (rsr/agent-keel-test--starts))))
+            (should (rsr/agent-keel-test--started "o-s"))
+            (should (rsr/agent-keel--lost-for-owner "o-a"))
+            ;; One never used has nothing to resume.
+            (cl-letf (((symbol-function 'rsr/agent-sessions--never-saved-p)
+                       (lambda (_) t)))
+              (should (string-match-p
+                       "nothing to resume"
+                       (cdr (rsr/agent-keel-restart-lost
+                             (plist-put (copy-sequence (rsr/agent-keel--lost-for-owner "o-a"))
+                                        :worktree repo))))))
+            ;; One the owner refuses is reported, stays lost, and is let go.
+            (rsr/agent-keel-test--lost-terminal "o-x" "/private/tmp")
+            (rsr/agent-keel-test--reconcile)
+            (let ((lost (rsr/agent-keel--lost-for-owner "o-x")))
+              (should lost)
+              (cl-letf (((symbol-function 'rsr/agent-keel--restore-job)
+                         (lambda (_) (user-error "keel: the owner at x is not reachable"))))
+                (rsr/agent-keel-test--with-messages
+                  (rsr/agent-sessions--restart-lost-rows (list lost))
+                  (rsr/agent-keel-test--run-restart-timers)
+                  (should (rsr/agent-keel-test--said
+                           "Restarted 0; could not restart: tmp: keel: the owner at x is not reachable"
+                           messages))))
+              (should (rsr/agent-keel--lost-for-owner "o-x"))
+              (should-not (member "o-x" rsr/agent-keel--restarting)))))))))
+
+(ert-deftest rsr/agent-keel-r-on-a-heading-spaces-the-restarts ()
+  (rsr/agent-keel-test--with-ghostel
+    (rsr/agent-keel-test--with-fake-owner
+      (cl-letf (((symbol-function 'process-attributes) #'ignore))
+        (rsr/agent-keel-test--with-dashboard
+          (let ((repo (rsr/agent-keel-test--repo dir)))
+            (rsr/agent-keel-list)
+            (dolist (o '("o-1" "o-2" "o-3"))
+              (rsr/agent-keel-test--lost-terminal o "/private/tmp" :worktree repo :repo repo))
+            (rsr/agent-keel-test--reconcile)
+            (rsr/agent-keel-test--dashboard-text)
+            (rsr/agent-keel-test--goto-repo)
+            (rsr/agent-sessions-restore)
+            (let* ((times (mapcar #'timer--time (rsr/agent-keel-test--restart-timers)))
+                   (offsets (mapcar (lambda (tm) (float-time (time-subtract tm (car times))))
+                                    times)))
+              (should (= 3 (length times)))
+              (should (< (abs (- (nth 1 offsets) 2)) 0.1))
+              (should (< (abs (- (nth 2 offsets) 4)) 0.1)))))))))
+
+(ert-deftest rsr/agent-keel-restart-guards-a-row-being-restarted ()
+  (rsr/agent-keel-test--with-ghostel
+    (rsr/agent-keel-test--with-fake-owner
+      (cl-letf (((symbol-function 'process-attributes) #'ignore))
+        (rsr/agent-keel-test--with-dashboard
+          (let ((repo (rsr/agent-keel-test--repo dir)))
+            (rsr/agent-keel-list)
+            (rsr/agent-keel-test--lost-terminal "o-1" "/private/tmp" :worktree repo :repo repo)
+            (rsr/agent-keel-test--reconcile)
+            (rsr/agent-keel-test--dashboard-text)
+            (rsr/agent-keel-test--goto-row "o-1")
+            (rsr/agent-sessions-restore)
+            (should (= 1 (length (rsr/agent-keel-test--restart-timers))))
+            (rsr/agent-keel-test--with-messages
+              (rsr/agent-sessions-restore)
+              (should (= 1 (length (rsr/agent-keel-test--restart-timers))))
+              (should (rsr/agent-keel-test--said "Already restarting" messages)))
+            (rsr/agent-keel-test--goto-repo)
+            (rsr/agent-sessions-restore)
+            (should (= 1 (length (rsr/agent-keel-test--restart-timers))))
+            (rsr/agent-keel-test--run-restart-timers)
+            (should (= 1 (length (rsr/agent-keel-test--starts))))
+            (should-not rsr/agent-keel--restarting)))))))
+
+(ert-deftest rsr/agent-keel-k-on-a-row-being-restarted-stops-its-restart ()
+  (rsr/agent-keel-test--with-ghostel
+    (rsr/agent-keel-test--with-fake-owner
+      (cl-letf (((symbol-function 'process-attributes) #'ignore))
+        (rsr/agent-keel-test--with-dashboard
+          (rsr/agent-keel-list)
+          (rsr/agent-keel-test--lost-terminal "o-s" "/private/tmp")
+          (rsr/agent-keel-test--reconcile)
+          (rsr/agent-keel-test--dashboard-text)
+          (rsr/agent-keel-test--goto-row "o-s")
+          (rsr/agent-sessions-restore)
+          (rsr/agent-keel-test--goto-row "o-s")
+          (rsr/agent-sessions-kill)
+          (rsr/agent-keel-test--with-messages
+            (rsr/agent-keel-test--run-restart-timers)
+            (should (rsr/agent-keel-test--said "could not restart: .*removed" messages)))
+          (should-not (rsr/agent-keel-test--started "o-s"))
+          (should-not rsr/agent-keel--restarting))))))
+
+(ert-deftest rsr/agent-keel-r-on-a-heading-with-nothing-says-so ()
+  (rsr/agent-keel-test--with-ghostel
+    (rsr/agent-keel-test--with-fake-owner
+      (cl-letf (((symbol-function 'process-attributes) #'ignore))
+        (rsr/agent-keel-test--with-dashboard
+          (rsr/agent-keel-test--open (rsr/agent-keel-test--repo dir))
+          (rsr/agent-keel-test--dashboard-text)
+          (rsr/agent-keel-test--goto-repo)
+          (rsr/agent-keel-test--with-messages
+            (rsr/agent-sessions-restore)
+            (should-not (rsr/agent-keel-test--restart-timers))
+            (should (rsr/agent-keel-test--said "Nothing to restart under" messages))))))))
+
+(ert-deftest rsr/agent-keel-r-elsewhere-opens-the-picker ()
+  (rsr/agent-keel-test--with-ghostel
+    (rsr/agent-keel-test--with-fake-owner
+      (cl-letf (((symbol-function 'process-attributes) #'ignore))
+        (rsr/agent-keel-test--with-dashboard
+          (let* ((live (rsr/agent-keel-test--open (rsr/agent-keel-test--repo dir)))
+                 (reads 0)
+                 (orig (symbol-function 'rsr/agent-sessions--restore-read)))
+            (rsr/agent-keel-test--ended-row "x-1" "sid-x" "old" "crash")
+            (rsr/agent-keel-test--dashboard-text)
+            (rsr/agent-keel-test--goto-row (buffer-local-value 'rsr/agent-session-id live))
+            (cl-letf (((symbol-function 'rsr/agent-sessions--restore-read)
+                       (lambda (&rest args) (cl-incf reads) (apply orig args)))
+                      ((symbol-function 'completing-read)
+                       (lambda (&rest _) (signal 'quit nil))))
+              ;; `should-error' catches only `error', and `quit' is not one.
+              (should (eq 'quit (condition-case nil
+                                    (progn (rsr/agent-sessions-restore) nil)
+                                  (quit 'quit)))))
+            (should (= 1 reads))
+            (should-not (rsr/agent-keel-test--restart-timers))))))))
+
+(ert-deftest rsr/agent-keel-picker-resumes-a-lost-agent-through-its-row ()
+  (rsr/agent-keel-test--with-ghostel
+    (rsr/agent-keel-test--with-fake-owner
+      (cl-letf (((symbol-function 'process-attributes) #'ignore)
+                ((symbol-function 'rsr/agent-sessions--never-saved-p) #'ignore))
+        (let ((repo (rsr/agent-keel-test--repo dir)))
+          (rsr/agent-keel-list)
+          (rsr/agent-keel-test--lost-terminal "o-a" repo :agent-sid "sid-l"
+                                              :worktree repo :repo repo :title "work")
+          (rsr/agent-keel-test--reconcile)
+          (let ((row (seq-find (lambda (r) (equal (plist-get r :agent-sid) "sid-l"))
+                               (rsr/agent-sessions--log-rows "closed_at IS NOT NULL"))))
+            (should row)
+            (rsr/agent-sessions--restore-picked row)
+            (rsr/agent-keel-test--run-restart-timers)
+            (should (= 1 (length (rsr/agent-keel-test--starts))))
+            (should (rsr/agent-keel-test--started "o-a"))
+            (should-not rsr/agent-keel--lost)))))))
+
+(ert-deftest rsr/agent-keel-r-restarts-a-lost-agent-whose-dead-pane-is-open ()
+  (rsr/agent-keel-test--with-ghostel
+    (rsr/agent-keel-test--with-fake-owner
+      (cl-letf (((symbol-function 'process-attributes) #'ignore)
+                ((symbol-function 'rsr/agent-sessions--never-saved-p) #'ignore))
+        (rsr/agent-keel-test--with-dashboard
+          (let* ((buf (rsr/agent-keel-test--open (rsr/agent-keel-test--repo dir)))
+                 (id (buffer-local-value 'rsr/agent-session-id buf))
+                 (oid (buffer-local-value 'rsr/agent-keel--id buf))
+                 (w (rsr/agent-keel-test--shown-beside-scratch buf)))
+            (rsr/agent-keel-test--hook id "SessionStart" "sid-g")
+            (rsr/agent-keel-test--restart-owner)
+            (should (rsr/agent-keel-lost-for-agent "sid-g"))
+            (rsr/agent-keel-test--dashboard-text)
+            (rsr/agent-keel-test--goto-row id)
+            (rsr/agent-sessions-restore)
+            (rsr/agent-keel-test--run-restart-timers)
+            (let* ((starts (rsr/agent-keel-test--started oid))
+                   (new (alist-get 'id (car starts)))
+                   (pane (rsr/agent-keel--buffer-for-owner-id new)))
+              (should (= 1 (length starts)))
+              (should (rsr/agent-keel-test--wait
+                       (lambda () (= 2 (length (rsr/agent-keel-test--input-frames new))))))
+              (should (equal (rsr/agent-keel-test--input-frames new)
+                             '("claude --resume sid-g" "\r")))
+              (should (eq (window-buffer w) pane))
+              (should-not (buffer-live-p buf))
+              (should-not rsr/agent-keel--lost)
+              (should (eql (plist-get (rsr/agent-keel--recorded oid) :ended) 1))
+              (should (= 1 (length (rsr/agent-keel-test--row-ids)))))))))))
+
+(ert-deftest rsr/agent-keel-r-replaces-the-dead-pane-in-its-window ()
+  (rsr/agent-keel-test--with-ghostel
+    (rsr/agent-keel-test--with-fake-owner
+      (cl-letf (((symbol-function 'process-attributes) #'ignore))
+        (rsr/agent-keel-test--with-dashboard
+          (let* ((buf (rsr/agent-keel-test--open (rsr/agent-keel-test--repo dir)))
+                 (id (buffer-local-value 'rsr/agent-session-id buf))
+                 (oid (buffer-local-value 'rsr/agent-keel--id buf))
+                 (w (rsr/agent-keel-test--shown-beside-scratch buf))
+                 (left (window-in-direction 'left w)))
+            (rsr/agent-keel-test--restart-owner)
+            (rsr/agent-keel-test--dashboard-text)
+            (rsr/agent-keel-test--goto-row id)
+            (rsr/agent-sessions-restore)
+            (rsr/agent-keel-test--run-restart-timers)
+            (let ((pane (rsr/agent-keel--buffer-for-owner-id
+                         (alist-get 'id (car (rsr/agent-keel-test--started oid))))))
+              (should pane)
+              (should (eq (window-buffer w) pane))
+              (should-not (buffer-live-p buf))
+              (should (eq (window-buffer left) (get-buffer "*scratch*")))
+              (should (= 2 (length (window-list nil 'never)))))))))))
+
+;;; Mail
+
+(defun rsr/agent-keel-test--sender (repo)
+  "Open a pane in REPO with an agent session, to send mail from; return its id."
+  (let* ((buf (rsr/agent-keel-test--open repo))
+         (id (buffer-local-value 'rsr/agent-session-id buf)))
+    (rsr/agent-keel-test--hook id "SessionStart" "sid-sender")
+    (should (rsr/agent-sessions--session-for-id id))
+    id))
+
+(defun rsr/agent-keel-test--revived-input (new sid)
+  "Wait for NEW's input to resume SID; return it as one string."
+  (should (rsr/agent-keel-test--wait
+           (lambda () (member "\r" (rsr/agent-keel-test--input-frames new)))))
+  (let ((frames (rsr/agent-keel-test--input-frames new)))
+    (should (string-prefix-p (format "claude --resume %s " sid) (car frames)))
+    (apply #'concat frames)))
+
+(ert-deftest rsr/agent-keel-mail-revives-a-lost-agent-into-its-row ()
+  (rsr/agent-keel-test--with-ghostel
+    (rsr/agent-keel-test--with-fake-owner
+      (cl-letf (((symbol-function 'process-attributes) #'ignore)
+                ((symbol-function 'rsr/agent-sessions--never-saved-p) #'ignore))
+        (rsr/agent-keel-test--with-dashboard
+          (let* ((repo (rsr/agent-keel-test--repo dir))
+                 (sender (rsr/agent-keel-test--sender repo))
+                 windows result)
+            (rsr/agent-keel-test--lost-terminal "o-l" repo :agent-sid "sid-l"
+                                                :worktree repo :repo repo :title "work")
+            (rsr/agent-keel-test--reconcile)
+            (should (rsr/agent-keel-lost-for-agent "sid-l"))
+            (setq windows (rsr/agent-keel-test--windows))
+            (setq result (rsr/agent-orchestration-send
+                          sender "sid-l" "status" "wake" "body" "" ""))
+            (should (string-search "Sent" result))
+            (let* ((starts (rsr/agent-keel-test--started "o-l"))
+                   (new (alist-get 'id (car starts)))
+                   (pane (rsr/agent-keel--buffer-for-owner-id new))
+                   (ids (rsr/agent-keel-test--row-ids)))
+              (should (= 1 (length starts)))
+              (should (equal (cdr (assoc "EMACS_AGENT_ROLE"
+                                         (rsr/agent-keel-test--env-of (car starts))))
+                             "worker"))
+              (should (string-search "wake" (rsr/agent-keel-test--revived-input new "sid-l")))
+              (should-not rsr/agent-keel--lost)
+              (should-not rsr/agent-keel--restarting)
+              (should (equal (sort (copy-sequence ids) #'string<)
+                             (sort (list sender (buffer-local-value
+                                                 'rsr/agent-session-id pane))
+                                   #'string<)))
+              (should (equal (rsr/agent-keel-test--windows) windows)))))))))
+
+(ert-deftest rsr/agent-keel-mail-revives-a-lost-agent-whose-dead-pane-is-open ()
+  (rsr/agent-keel-test--with-ghostel
+    (rsr/agent-keel-test--with-fake-owner
+      (cl-letf (((symbol-function 'process-attributes) #'ignore)
+                ((symbol-function 'rsr/agent-sessions--never-saved-p) #'ignore))
+        (rsr/agent-keel-test--with-dashboard
+          (let* ((repo (rsr/agent-keel-test--repo dir))
+                 (buf (rsr/agent-keel-test--open repo))
+                 (id (buffer-local-value 'rsr/agent-session-id buf))
+                 (oid (buffer-local-value 'rsr/agent-keel--id buf))
+                 (w (rsr/agent-keel-test--shown-beside-scratch buf))
+                 sender result)
+            (rsr/agent-keel-test--hook id "SessionStart" "sid-g")
+            (rsr/agent-keel-test--restart-owner)
+            (should (rsr/agent-keel-lost-for-agent "sid-g"))
+            (setq sender (save-window-excursion (rsr/agent-keel-test--sender repo)))
+            (setq result (rsr/agent-orchestration-send
+                          sender "sid-g" "status" "wake" "body" "" ""))
+            (should (string-search "Sent" result))
+            (let* ((starts (rsr/agent-keel-test--started oid))
+                   (new (alist-get 'id (car starts)))
+                   (pane (rsr/agent-keel--buffer-for-owner-id new))
+                   (ids (rsr/agent-keel-test--row-ids)))
+              (should (= 1 (length starts)))
+              (should (string-search "wake" (rsr/agent-keel-test--revived-input new "sid-g")))
+              (should (eq (window-buffer w) pane))
+              (should-not (buffer-live-p buf))
+              (should-not rsr/agent-keel--lost)
+              (should (= 2 (length ids)))
+              (should (member (buffer-local-value 'rsr/agent-session-id pane) ids)))))))))
+
+(ert-deftest rsr/agent-keel-mail-to-a-live-terminal-does-not-restart ()
+  (rsr/agent-keel-test--with-ghostel
+    (rsr/agent-keel-test--with-fake-owner
+      (cl-letf (((symbol-function 'process-attributes) #'ignore)
+                ((symbol-function 'rsr/agent-sessions--never-saved-p) #'ignore))
+        (rsr/agent-keel-test--with-dashboard
+          (let* ((repo (rsr/agent-keel-test--repo dir))
+                 (buf (rsr/agent-keel-test--open repo))
+                 (id (buffer-local-value 'rsr/agent-session-id buf))
+                 (sender (rsr/agent-keel-test--sender repo))
+                 starts result)
+            (rsr/agent-keel-test--hook id "SessionStart" "sid-v")
+            (setq starts (length (rsr/agent-keel-test--starts)))
+            (setq result (rsr/agent-orchestration-send
+                          sender "sid-v" "status" "wake" "body" "" ""))
+            (should (string-search "Sent" result))
+            (should-not (string-search "revived" result))
+            (should (= starts (length (rsr/agent-keel-test--starts))))
+            (should (equal (plist-get (car (rsr/agent-orchestration--messages id)) :subject)
+                           "wake"))))))))
+
+(ert-deftest rsr/agent-sessions-jump-other-window-binds-no-keel-variable ()
+  (with-temp-buffer
+    (insert-file-contents (locate-library "agent-sessions.el" t))
+    (should-not (search-forward "rsr/agent-keel-other-window" nil t))))
 
 (provide 'agent-sessions-keel-test)
 ;;; agent-sessions-keel-test.el ends here

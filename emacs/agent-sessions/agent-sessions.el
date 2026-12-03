@@ -1113,11 +1113,14 @@ so idle terminals still appear in the dashboard tree."
   "Return the session plist for ID.
 Prefers a real agent session (`rsr/agent-sessions'); falls back to a
 synthesized terminal session for a plain terminal buffer that has no
-agent hook yet, or nil if no live buffer is registered for ID."
-  (or (gethash id rsr/agent-sessions)
-      (let ((buf (gethash id rsr/agent-session-id->buffer)))
-        (and (buffer-live-p buf)
-             (rsr/agent-sessions--terminal-session buf)))))
+agent hook yet, or nil if no live buffer is registered for ID.  A keel
+pane whose terminal went with the owner is no session."
+  (let ((session (or (gethash id rsr/agent-sessions)
+                     (let ((buf (gethash id rsr/agent-session-id->buffer)))
+                       (and (buffer-live-p buf)
+                            (rsr/agent-sessions--terminal-session buf))))))
+    (unless (rsr/agent-keel-gone-pane-p (plist-get session :buffer))
+      session)))
 
 (defun rsr/agent-sessions--session-for-agent-id (agent-session-id)
   "Return the live session whose durable id is AGENT-SESSION-ID.
@@ -1302,6 +1305,8 @@ closed counts as dead (`rsr/agent-sessions--sync-tmux')."
           ;; Left for its scheduled kill, whose cleanup logs the close and
           ;; needs the registry entry to do it.
           ((memq buf dead))
+          ;; Its terminal went with the owner: a lost row, not a live one.
+          ((rsr/agent-keel-gone-pane-p buf))
           ((buffer-live-p buf)
            (push (list :id id
                        :session (rsr/agent-sessions--unread-status
@@ -1320,6 +1325,7 @@ closed counts as dead (`rsr/agent-sessions--sync-tmux')."
     (maphash
      (lambda (id buf)
        (cond ((memq buf dead))
+             ((rsr/agent-keel-gone-pane-p buf))
              ((not (buffer-live-p buf))
               (remhash id rsr/agent-session-id->buffer))
              ((not (equal id (buffer-local-value 'rsr/agent-session-id buf))))
@@ -1331,7 +1337,8 @@ closed counts as dead (`rsr/agent-sessions--sync-tmux')."
                                     (buffer-local-value 'rsr/agent-session-title buf)))
                     entries))))
      rsr/agent-session-id->buffer)
-    (nreverse entries)))
+    ;; The terminals lost with the owner: not-running rows, from memory.
+    (append (nreverse entries) (rsr/agent-keel-lost-entries))))
 
 (defun rsr/agent-sessions--sync-tmux ()
   "Bring tmux proxies up to date; return those whose windows have closed.
@@ -1486,6 +1493,10 @@ an agent reading its inbox must not fail because the database is busy."
   '((t :inherit shadow))
   "Face for the `stopped' status glyph.")
 
+(defface rsr/agent-session-status-not-running
+  '((t :inherit shadow))
+  "Face for the `not-running' status glyph.")
+
 (defface rsr/agent-session-status
   '((t :inherit font-lock-type-face))
   "Face for any other status glyph.")
@@ -1577,6 +1588,7 @@ unopened file or link), whose color must hold across the whole line."
     ('running 'rsr/agent-session-status-running)
     ('idle 'rsr/agent-session-status-idle)
     ('stopped 'rsr/agent-session-status-stopped)
+    ('not-running 'rsr/agent-session-status-not-running)
     (_ 'rsr/agent-session-status)))
 
 (defun rsr/agent-sessions--status-glyph (status)
@@ -1589,6 +1601,7 @@ window; the needs-attention and error row faces still span the whole line."
     ('stopped "○")
     ('needs-attention "●")
     ('error "✖")
+    ('not-running "◌")
     (_ " ")))
 
 (defun rsr/agent-sessions--detail (string)
@@ -1638,7 +1651,10 @@ indentation conveys the relationship."
          (face (rsr/agent-sessions--face-for status))
          (marker (propertize (concat (rsr/agent-sessions--status-glyph status) " ")
                              'font-lock-face (rsr/agent-sessions--status-face status)))
-         (title (rsr/agent-sessions--row-title (plist-get entry :title)))
+         (title (let ((title (rsr/agent-sessions--row-title (plist-get entry :title))))
+                  (if (eq status 'not-running)
+                      (propertize title 'font-lock-face 'shadow)
+                    title)))
          (branched-from (plist-get session :branched-from))
          (indent (make-string (* 2 (or depth 0)) ?\s))
          ;; A child row draws `└' in its last indent step, so the tie to the
@@ -4156,8 +4172,10 @@ reordering still find the group."
           (magit-insert-heading
             "  "
             (rsr/agent-sessions--icon 'folder)
+            ;; A not-running row is listed but not counted.
             (propertize (format "%s (%d)" (plist-get folder :name)
-                                (length members))
+                                (length (seq-remove (lambda (e) (plist-get e :lost))
+                                                    members)))
                         'font-lock-face 'magit-section-heading)
             (if-let ((label (rsr/agent-sessions--shared-at-label members)))
                 (propertize (concat "  " label)
@@ -4503,9 +4521,11 @@ replace; see `rsr/agent-sessions--display-buffer-ace-if-several'."
         ('rsr/agent-session-row
          (let* ((session (rsr/agent-sessions--session-for-id (oref section value)))
                 (buf (and session (plist-get session :buffer))))
-           (if (buffer-live-p buf)
-               (rsr/agent-sessions--show-terminal buf)
-             (message "No session at point."))))
+           (cond ((rsr/agent-keel-lost-p (oref section value))
+                  (message "Not running: R restarts it, k removes it"))
+                 ((buffer-live-p buf)
+                  (rsr/agent-sessions--show-terminal buf))
+                 (t (message "No session at point.")))))
         ('rsr/agent-session-repo
          (let* ((value (oref section value))
                 (dir (plist-get value :root)))
@@ -4658,21 +4678,18 @@ caller's action selects it: a second copy of the same terminal is no use."
                                 (if (memq window before) 'reuse 'window)
                                 alist)))))
 
-(defvar rsr/agent-keel-other-window)
-
 (defun rsr/agent-sessions-jump-other-window ()
   "Like `rsr/agent-sessions-jump', but always in a window picked with ace-window.
 RET replaces the only window beside the dashboard; this splits it instead, so
 two sessions or a session and its file can sit side by side.  See
 `rsr/agent-sessions--display-buffer-in-ace-window'.  A tmux agent whose
 session's terminal is on screen showing another agent gets a terminal of its
-own (`rsr/agent-tmux-own-view'), so both stay in view.  A keel pane is shown
-beside its group's area, not in it (`rsr/agent-keel-other-window')."
+own (`rsr/agent-tmux-own-view'), so both stay in view.  A keel pane of a
+split set brings the set into the picked space."
   (interactive)
   (let ((display-buffer-overriding-action
          '(rsr/agent-sessions--display-buffer-in-ace-window))
-        (rsr/agent-tmux-own-view t)
-        (rsr/agent-keel-other-window t))
+        (rsr/agent-tmux-own-view t))
     (rsr/agent-sessions--jump)))
 
 (defun rsr/agent-sessions-display-or-browse ()
@@ -4821,13 +4838,24 @@ are untouched."
        (_ (rsr/agent-sessions--kill-session))))))
 
 (defun rsr/agent-sessions--kill-session ()
-  "Kill the session at point and move to a neighboring session row."
-  (let* ((session (rsr/agent-sessions--session-at-point))
+  "Kill the session at point and move to a neighboring session row.
+A not-running row is forgotten: its record ends and its row goes."
+  (let* ((section (magit-current-section))
+         (lost (and section (eq (oref section type) 'rsr/agent-session-row)
+                    (rsr/agent-keel-lost-p (oref section value))))
+         (session (rsr/agent-sessions--session-at-point))
          (buf (and session (plist-get session :buffer)))
-         (nearby-id (and (buffer-live-p buf)
+         (nearby-id (and (or lost (buffer-live-p buf))
                          (rsr/agent-sessions--nearby-session-id))))
-    (if (not (buffer-live-p buf))
-        (message "No session at point.")
+    (cond
+     (lost
+      (rsr/agent-keel-forget-lost lost)
+      (rsr/agent-sessions--refresh)
+      (when nearby-id
+        (rsr/agent-sessions--goto-session-id nearby-id)))
+     ((not (buffer-live-p buf))
+      (message "No session at point."))
+     (t
       (when (kill-buffer buf)
         ;; The terminal's kill-buffer hook refreshes the dashboard once, but
         ;; the deleted section cannot be restored and that refresh lands at
@@ -4835,7 +4863,7 @@ are untouched."
         ;; then select the adjacent surviving row by its stable session id.
         (rsr/agent-sessions--refresh)
         (when nearby-id
-          (rsr/agent-sessions--goto-session-id nearby-id))))))
+          (rsr/agent-sessions--goto-session-id nearby-id)))))))
 
 (defun rsr/agent-sessions-mark-unread (&optional unmark)
   "Mark the session at point as unread — i.e. needing attention.
@@ -5666,7 +5694,9 @@ creating one."
                               (and (buffer-live-p b)
                                    (buffer-local-value 'default-directory b))))))
                (and wp (file-equal-p wp root))))
-           (rsr/agent-sessions--live-entries)))
+           ;; A not-running row has no terminal to switch to.
+           (seq-remove (lambda (e) (plist-get e :lost))
+                       (rsr/agent-sessions--live-entries))))
          (cands
           (mapcar (lambda (entry)
                     (let* ((s (plist-get entry :session))
@@ -6023,18 +6053,20 @@ INITIAL-PROMPT is non-nil, submit it as the resumed session's first prompt."
   "Return the live buffer running the agent session SESSION-ID, or nil.
 Prefer an identity confirmed by an agent hook in `rsr/agent-sessions'.  During
 startup, before Codex's first hook, also recognize the resume identity recorded
-on its terminal buffer in `rsr/agent-session--resuming-session-id'."
+on its terminal buffer in `rsr/agent-session--resuming-session-id'.  A keel
+pane whose terminal went with the owner never counts."
   (catch 'found
     (maphash
      (lambda (_id session)
        (when (equal (plist-get session :agent-session-id) session-id)
          (let ((buf (plist-get session :buffer)))
-           (when (buffer-live-p buf)
+           (when (and (buffer-live-p buf) (not (rsr/agent-keel-gone-pane-p buf)))
              (throw 'found buf)))))
      rsr/agent-sessions)
     (maphash
      (lambda (_id buf)
        (when (and (buffer-live-p buf)
+                  (not (rsr/agent-keel-gone-pane-p buf))
                   (equal (buffer-local-value
                           'rsr/agent-session--resuming-session-id buf)
                          session-id))
@@ -6193,8 +6225,12 @@ rollout file exists."
               (null (file-expand-wildcards
                      (expand-file-name (format "*/*_%s.jsonl" sid) dir)))))))))
 
+(defvar rsr/agent-sessions--restore-prompt nil
+  "When non-nil, the first prompt `rsr/agent-sessions--restore-row' resumes with.")
+
 (defun rsr/agent-sessions--restore-row (row)
-  "Resume the session described by ROW, or jump to it if it is already open."
+  "Resume the session described by ROW, or jump to it if it is already open.
+A resumed session is given `rsr/agent-sessions--restore-prompt' when set."
   (let* ((wt (plist-get row :worktree))
          (sid (plist-get row :agent-sid))
          (type (intern (plist-get row :agent-type)))
@@ -6218,7 +6254,8 @@ rollout file exists."
                   (plist-get row :label)
                   (cons (plist-get row :label) wt))))
         (rsr/agent-sessions--restore-title
-         (rsr/agent-session-start wt type sid) row))))))
+         (rsr/agent-session-start wt type sid rsr/agent-sessions--restore-prompt)
+         row))))))
 
 ;;; The `R' picker
 
@@ -6307,13 +6344,111 @@ would scatter them."
         'filter
       (cdr (assoc choice table)))))
 
+;;; Restarting not-running rows
+
+(defun rsr/agent-sessions--lost-rows-under (section)
+  "The lost entries of the rows under SECTION, in row order."
+  (let (losts)
+    (cl-labels ((walk (s)
+                  (if (eq (oref s type) 'rsr/agent-session-row)
+                      (when-let* ((lost (rsr/agent-keel-lost-p (oref s value))))
+                        (push lost losts))
+                    (mapc #'walk (oref s children)))))
+      (walk section))
+    (nreverse losts)))
+
+(defun rsr/agent-sessions--restart-lost-rows (losts)
+  "Restart the lost terminals LOSTS, two seconds apart, then say how it went.
+One already being restarted is left alone, so nothing starts twice."
+  (let ((todo (seq-remove (lambda (l) (member (plist-get l :owner-id)
+                                              rsr/agent-keel--restarting))
+                          losts)))
+    (if (null todo)
+        (message "Already restarting %s"
+                 (mapconcat (lambda (l) (plist-get l :title)) losts ", "))
+      (let ((batch (list :left (length todo) :done 0 :failures nil))
+            (i 0))
+        (dolist (lost todo)
+          (push (plist-get lost :owner-id) rsr/agent-keel--restarting)
+          (run-at-time (* 2 i) nil #'rsr/agent-sessions--restart-lost-step lost batch)
+          (cl-incf i))))))
+
+(defun rsr/agent-sessions--restart-lost-step (lost batch)
+  "Restart LOST, one of BATCH; the last of the batch says how it went.
+BATCH is the plist (:left :done :failures) its steps share."
+  (let ((owner-id (plist-get lost :owner-id))
+        result)
+    (unwind-protect
+        (setq result (if (not (rsr/agent-keel--lost-for-owner owner-id))
+                         ;; `k' took the row while this step waited.
+                         (cons nil "removed")
+                       (condition-case err
+                           (rsr/agent-keel-restart-lost lost)
+                         (error (cons nil (error-message-string err))))))
+      (setq rsr/agent-keel--restarting (delete owner-id rsr/agent-keel--restarting))
+      (if (car result)
+          (cl-incf (plist-get batch :done))
+        (push (format "%s: %s" (plist-get lost :title)
+                      (or (cdr result) "interrupted"))
+              (plist-get batch :failures)))
+      (when (zerop (cl-decf (plist-get batch :left)))
+        (let ((failures (reverse (plist-get batch :failures))))
+          (if failures
+              (message "Restarted %d; could not restart: %s"
+                       (plist-get batch :done) (string-join failures "; "))
+            (message "Restarted %d terminal(s)" (plist-get batch :done)))))
+      (rsr/agent-sessions--refresh-if-visible))))
+
+(defun rsr/agent-sessions--take-lost-place (buf lost &optional title)
+  "Give BUF, restarted from LOST, what LOST's not-running row showed.
+TITLE, the one its session log kept, becomes an override as for a resumed
+agent; without it, LOST's title labels BUF until its program sets one.  The
+note, workflow state, links and files kept under the old terminal id move
+to BUF's."
+  (with-current-buffer buf
+    (if title
+        (setq-local rsr/agent-session-title-override title)
+      (unless rsr/agent-session-title
+        (setq-local rsr/agent-session-title (plist-get lost :title)))))
+  (let* ((new-id (buffer-local-value 'rsr/agent-session-id buf))
+         (old-id (plist-get lost :id))
+         (keys (list (list "session" new-id) (list "session" old-id))))
+    (when (and new-id old-id (not (equal new-id old-id)))
+      (rsr/agent-sessions--files-collapse keys)
+      (rsr/agent-sessions--links-collapse keys)
+      (rsr/agent-sessions--shared-paths-invalidate)
+      (let ((note (cdr (rsr/agent-sessions--note-find keys)))
+            (state (seq-some (lambda (k) (gethash k (rsr/agent-sessions--states-table)))
+                             keys)))
+        (when note (rsr/agent-sessions--note-set keys note))
+        (when state (rsr/agent-sessions--state-set keys state)))))
+  (rsr/agent-sessions--refresh-if-visible))
+
+(defun rsr/agent-sessions--restore-picked (row)
+  "Resume the picker's ROW: in place of its not-running row when it has one."
+  (if-let* ((lost (rsr/agent-keel-lost-for-agent (plist-get row :agent-sid))))
+      (rsr/agent-sessions--restart-lost-rows (list lost))
+    (rsr/agent-sessions--restore-row row)))
+
+(defun rsr/agent-sessions--section-name (section)
+  "The name a repo or folder SECTION shows."
+  (pcase (oref section type)
+    ('rsr/agent-session-repo (plist-get (oref section value) :name))
+    (_ (or (plist-get (rsr/agent-sessions--folder (oref section value)) :name)
+           "this folder"))))
+
 ;;;###autoload
 (defun rsr/agent-sessions-restore ()
-  "Resume a session that has ended, picked from the log.
-Lists every session the log knows the end of, most recently ended first.  Each
-line shows the session's workflow state, title and the start of its agent
-session id; the annotation adds its Plans and code folders, its note, and when
-and how it ended.  Sessions with nothing to resume are dimmed.
+  "Restart what is not running, or resume a session that has ended.
+On a not-running row, restart its terminal in place of the row.  On a repo
+or folder heading, restart every not-running row under it, two seconds
+apart.  Anywhere else, pick a session from the log to resume.
+
+The picker lists every session the log knows the end of, most recently
+ended first.  Each line shows the session's workflow state, title and the
+start of its agent session id; the annotation adds its Plans and code
+folders, its note, and when and how it ended.  Sessions with nothing to
+resume are dimmed.
 
 \\<rsr/agent-sessions-restore-minibuffer-map>\\[rsr/agent-sessions-restore-filter-repo] \
 narrows the list to one repo, and pressed again lists every
@@ -6321,6 +6456,22 @@ repo; the list starts unfiltered.  A session whose terminal is
 somehow still open is switched to rather than resumed twice, and one whose
 worktree has since been deleted says so instead of failing in a shell."
   (interactive)
+  (let* ((section (and (derived-mode-p 'rsr/agent-sessions-mode)
+                       (magit-current-section)))
+         (type (and section (oref section type)))
+         (lost (and (eq type 'rsr/agent-session-row)
+                    (rsr/agent-keel-lost-p (oref section value)))))
+    (cond
+     (lost (rsr/agent-sessions--restart-lost-rows (list lost)))
+     ((memq type '(rsr/agent-session-repo rsr/agent-session-folder))
+      (if-let* ((losts (rsr/agent-sessions--lost-rows-under section)))
+          (rsr/agent-sessions--restart-lost-rows losts)
+        (message "Nothing to restart under %s"
+                 (rsr/agent-sessions--section-name section))))
+     (t (rsr/agent-sessions--restore-pick)))))
+
+(defun rsr/agent-sessions--restore-pick ()
+  "Resume a session that has ended, picked from the log."
   (let ((rows (rsr/agent-sessions--log-rows "closed_at IS NOT NULL"))
         repo choice)
     (if (null rows)
@@ -6341,7 +6492,7 @@ worktree has since been deleted says so instead of failing in a shell."
                  (seq-uniq (mapcar #'rsr/agent-sessions--log-row-repo rows))
                  nil t))))
       (when choice
-        (rsr/agent-sessions--restore-row choice)))))
+        (rsr/agent-sessions--restore-picked choice)))))
 
 ;;;###autoload
 (defun rsr/agent-sessions-restore-previous ()
@@ -6731,7 +6882,8 @@ How a restored conversation is found again: the id it had when it sent a
 message is gone, but the identity it was filed under is not."
   (seq-some (lambda (entry)
               (let ((eid (plist-get entry :id)))
-                (and (equal key (rsr/agent-orchestration--mail-key
+                (and (not (plist-get entry :lost))
+                     (equal key (rsr/agent-orchestration--mail-key
                                  eid (plist-get entry :session)))
                      eid)))
             (rsr/agent-sessions--live-entries)))
@@ -7764,22 +7916,40 @@ ADDRESS may be a terminal id, raw agent session id, or `agent-session:' link."
 (defun rsr/agent-orchestration--revive-recipient
     (coordinator-id coordinator recipient message)
   "Resume RECIPIENT as COORDINATOR-ID's child and submit MESSAGE.
-Return the new terminal id."
+A recipient lost with the owner is restarted in place of its not-running
+row (`rsr/agent-keel-restart-lost').  Return the new terminal id."
   (let* ((prompt (concat "$orca (/orca) agent mail revived this session.\n\n"
                          (rsr/agent-orchestration--format-message message)))
-         (buf (save-window-excursion
-                (let ((rsr/agent-sessions--extra-terminal-env
-                       (list "EMACS_AGENT_ROLE=worker"
-                             (format "EMACS_AGENT_COORDINATOR=%s"
-                                     coordinator-id))))
-                  (rsr/agent-session-start
-                   (plist-get recipient :worktree-path)
-                   (plist-get recipient :agent-type)
-                   (plist-get recipient :agent-session-id)
-                   prompt))))
+         (env (list "EMACS_AGENT_ROLE=worker"
+                    (format "EMACS_AGENT_COORDINATOR=%s" coordinator-id)))
+         (lost (rsr/agent-keel-lost-for-agent
+                (plist-get recipient :agent-session-id)))
+         (title (or (plist-get recipient :title)
+                    (and lost (plist-get lost :title))))
+         (buf
+          (if lost
+              (let ((owner-id (plist-get lost :owner-id)))
+                (when (member owner-id rsr/agent-keel--restarting)
+                  (error "Could not revive %s: R is restarting it" title))
+                (push owner-id rsr/agent-keel--restarting)
+                (let ((result
+                       (unwind-protect
+                           (let ((rsr/agent-sessions--extra-terminal-env env))
+                             (rsr/agent-keel-restart-lost lost prompt))
+                         (setq rsr/agent-keel--restarting
+                               (delete owner-id rsr/agent-keel--restarting)))))
+                  (unless (car result)
+                    (error "Could not revive %s: %s" title (cdr result)))
+                  (rsr/agent-keel--buffer-for-owner-id (car result))))
+            (save-window-excursion
+              (let ((rsr/agent-sessions--extra-terminal-env env))
+                (rsr/agent-session-start
+                 (plist-get recipient :worktree-path)
+                 (plist-get recipient :agent-type)
+                 (plist-get recipient :agent-session-id)
+                 prompt)))))
          (id (and (buffer-live-p buf)
-                  (buffer-local-value 'rsr/agent-session-id buf)))
-         (title (plist-get recipient :title)))
+                  (buffer-local-value 'rsr/agent-session-id buf))))
     (unless id
       (error "Could not create a terminal for the revived session"))
     (rsr/agent-orchestration--mark-worker

@@ -32,13 +32,18 @@
 (declare-function rsr/agent-sessions--log-close-row "agent-sessions")
 (declare-function rsr/agent-sessions--log-supersede "agent-sessions")
 (declare-function rsr/agent-sessions--emacs-alive-p "agent-sessions")
+(declare-function rsr/agent-sessions--meta-get "agent-sessions")
+(declare-function rsr/agent-sessions--meta-set "agent-sessions")
 (declare-function rsr/agent-sessions--buffer-repo-info "agent-sessions")
 (declare-function rsr/agent-sessions--folder-hydrate "agent-sessions")
 (declare-function rsr/agent-orchestration--hydrate "agent-sessions")
-(declare-function rsr/agent-keel-restore-layout "agent-sessions-keel-layout")
 (declare-function rsr/agent-keel-save-layout "agent-sessions-keel-layout")
 (declare-function rsr/agent-keel--layout-changed "agent-sessions-keel-layout")
 (declare-function rsr/agent-keel-show "agent-sessions-keel-layout")
+(declare-function rsr/agent-keel--restore-job "agent-sessions-keel-layout")
+(declare-function rsr/agent-keel--group-dir "agent-sessions-keel-layout")
+(declare-function rsr/agent-sessions--never-saved-p "agent-sessions")
+(declare-function rsr/agent-sessions--take-lost-place "agent-sessions")
 (declare-function rsr/agent-tmux-checkout "agent-sessions-tmux")
 (declare-function rsr/agent-tmux-session-name "agent-sessions-tmux")
 (declare-function ghostel-window-size "ghostel")
@@ -57,6 +62,7 @@
 (defvar rsr/agent-sessions-db-file)
 (defvar rsr/agent-sessions--db)
 (defvar rsr/agent-sessions--tmux-window-options)
+(defvar rsr/agent-sessions--restore-prompt)
 (defvar rsr/agent-tmux-unset-environment)
 (defvar server-socket-dir)
 (defvar server-name)
@@ -383,6 +389,8 @@ dropped here, as they are scheduled."
     ;; The pid may now name another process.
     (?x (setq rsr/agent-keel--exit (string-to-number payload)
               rsr/agent-keel--pid nil)
+        (when rsr/agent-keel--id
+          (ignore-errors (rsr/agent-keel--mark-ended rsr/agent-keel--id)))
         (when ghostel--pty-out-function (ghostel-end-terminal))
         (rsr/agent-sessions--refresh-if-visible))))
 
@@ -597,14 +605,18 @@ global hook, not a buffer-local one, so that such a binding silences it."
 (add-hook 'kill-buffer-query-functions #'rsr/agent-keel--query-kill)
 
 (defun rsr/agent-keel-kill-terminal (owner-id)
-  "End the owner's terminal OWNER-ID and forget it."
+  "End the owner's terminal OWNER-ID and forget it.
+The record is marked ended first: an unreachable owner changes nothing there."
+  (ignore-errors (rsr/agent-keel--mark-ended owner-id))
   (rsr/agent-keel--call `((op . "kill") (id . ,owner-id) (forget . t))))
 
 (defun rsr/agent-keel--on-kill ()
   "End or detach the terminal of the pane being killed, from `kill-buffer-hook'.
-Runs before `rsr/agent-session--cleanup'.  An unreachable owner is ignored."
+Runs before `rsr/agent-session--cleanup'.  An unreachable owner is ignored.
+A pane whose terminal went with the owner only detaches: there is nothing
+to end, and its record stays lost, so its row stays until `k'."
   (rsr/agent-keel--on-detach)
-  (if rsr/agent-keel--detach-only
+  (if (or rsr/agent-keel--detach-only (eq rsr/agent-keel--exit 'gone))
       (progn
         (ignore-errors (rsr/agent-keel--record (current-buffer)))
         (let ((buf (current-buffer)))
@@ -660,7 +672,8 @@ CONTEXT is (SOCKET DB-FILE DB) from `rsr/agent-keel--adopt-later'."
   "The database handle `keel_terminals' was last made sure of in.")
 
 (defun rsr/agent-keel--db-ensure ()
-  "Make sure tables `keel_terminals' and `keel_layouts' exist; return the db."
+  "Make sure table `keel_terminals' is current and `keel_layouts' gone.
+Return the database."
   (let ((db (rsr/agent-sessions--db)))
     (unless (eq db rsr/agent-keel--db-ensured)
       (sqlite-execute db "CREATE TABLE IF NOT EXISTS keel_terminals (
@@ -668,10 +681,14 @@ CONTEXT is (SOCKET DB-FILE DB) from `rsr/agent-keel--adopt-later'."
   title TEXT, status TEXT, last_event TEXT, updated_at INTEGER NOT NULL)")
       (sqlite-execute db "CREATE INDEX IF NOT EXISTS keel_terminals_id
   ON keel_terminals (id)")
-      (sqlite-execute db "CREATE TABLE IF NOT EXISTS keel_layouts (
-  group_name TEXT NOT NULL, arrangement INTEGER NOT NULL,
-  current INTEGER NOT NULL DEFAULT 0, state TEXT NOT NULL,
-  updated_at INTEGER NOT NULL, PRIMARY KEY (group_name, arrangement))")
+      (dolist (col '(("ended" . "INTEGER NOT NULL DEFAULT 0")
+                     ("instance" . "TEXT")))
+        (unless (sqlite-select
+                 db "SELECT 1 FROM pragma_table_info('keel_terminals') WHERE name = ?"
+                 (list (car col)))
+          (sqlite-execute db (format "ALTER TABLE keel_terminals ADD COLUMN %s %s"
+                                     (car col) (cdr col)))))
+      (sqlite-execute db "DROP TABLE IF EXISTS keel_layouts")
       (setq rsr/agent-keel--db-ensured db))
     db))
 
@@ -684,28 +701,46 @@ INFO, an alist from the owner's `list', supplies the directory."
                           (gethash rsr/agent-session-id rsr/agent-sessions))))
         (sqlite-execute
          db "INSERT INTO keel_terminals
-               (owner_id, id, group_name, cwd, title, status, last_event, updated_at)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+               (owner_id, id, group_name, cwd, title, status, last_event, updated_at,
+                instance)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
              ON CONFLICT (owner_id) DO UPDATE SET
                id = excluded.id, group_name = excluded.group_name,
                cwd = excluded.cwd, title = excluded.title, status = excluded.status,
-               last_event = excluded.last_event, updated_at = excluded.updated_at"
+               last_event = excluded.last_event, updated_at = excluded.updated_at,
+               instance = COALESCE(excluded.instance, keel_terminals.instance)"
          (list rsr/agent-keel--id rsr/agent-session-id rsr/agent-keel--group
                (or (alist-get 'cwd info) default-directory)
                rsr/agent-session-title
                (and (plist-get session :status)
                     (format "%s" (plist-get session :status)))
                (plist-get session :last-event)
-               (truncate (float-time))))))))
+               (truncate (float-time))
+               ;; A gone pane ran under the old instance; the record keeps it.
+               (and (not (eq rsr/agent-keel--exit 'gone)) rsr/agent-keel--instance)))))))
+
+(defvar rsr/agent-keel-ended-functions nil
+  "Run with the owner id of a terminal whose record was just marked ended.")
+
+(defun rsr/agent-keel--mark-ended (owner-id)
+  "Mark OWNER-ID's record ended, then run `rsr/agent-keel-ended-functions'."
+  (sqlite-execute (rsr/agent-keel--db-ensure)
+                  "UPDATE keel_terminals SET ended = 1, updated_at = ?
+                    WHERE owner_id = ?"
+                  (list (truncate (float-time)) owner-id))
+  (run-hook-with-args 'rsr/agent-keel-ended-functions owner-id))
 
 (defun rsr/agent-keel--recorded (owner-id)
-  "The row of OWNER-ID as (:owner-id :id :group :cwd :title :status :last-event)."
+  "The row of OWNER-ID as a plist.
+Keys: :owner-id :id :group :cwd :title :status :last-event :ended :instance."
   (when-let* ((row (car (sqlite-select
                          (rsr/agent-keel--db-ensure)
-                         "SELECT owner_id, id, group_name, cwd, title, status, last_event
+                         "SELECT owner_id, id, group_name, cwd, title, status, last_event,
+                                 ended, instance
                             FROM keel_terminals WHERE owner_id = ?"
                          (list owner-id)))))
-    (cl-mapcan #'list '(:owner-id :id :group :cwd :title :status :last-event) row)))
+    (cl-mapcan #'list '(:owner-id :id :group :cwd :title :status :last-event :ended :instance)
+                row)))
 
 (defun rsr/agent-keel--owner-id-for (dashboard-id)
   "The owner id whose terminal is now the dashboard's DASHBOARD-ID, or nil."
@@ -730,16 +765,20 @@ INFO, an alist from the owner's `list', supplies the directory."
 (defun rsr/agent-keel--log-row-for (owner-id)
   "The last session-log row of the owner's terminal OWNER-ID, as a plist.
 Looked up under the dashboard id the map holds for it, else OWNER-ID itself.
-Returns (:agent-sid :agent-type :worktree :title :emacs-sid) or nil."
+Returns (:agent-sid :agent-type :worktree :title :emacs-sid :repo :label
+:close-reason :closed-at) or nil."
   (let ((dashboard-id (or (plist-get (rsr/agent-keel--recorded owner-id) :id)
                           owner-id)))
     (when-let* ((row (car (sqlite-select
                            (rsr/agent-sessions--db)
-                           "SELECT agent_sid, agent_type, worktree, title, emacs_sid
+                           "SELECT agent_sid, agent_type, worktree, title, emacs_sid,
+                                   repo, label, close_reason, closed_at
                               FROM sessions WHERE emacs_sid = ?
                              ORDER BY id DESC LIMIT 1"
                            (list dashboard-id)))))
-      (cl-mapcan #'list '(:agent-sid :agent-type :worktree :title :emacs-sid) row))))
+      (cl-mapcan #'list '(:agent-sid :agent-type :worktree :title :emacs-sid
+                          :repo :label :close-reason :closed-at)
+                 row))))
 
 (defun rsr/agent-keel--other-emacs-p (emacs-sid)
   "Non-nil when EMACS-SID was minted by another Emacs that still runs.
@@ -854,6 +893,10 @@ Terminals another running Emacs holds are left to it.  Returns the new panes."
       (rsr/agent-sessions--log-close-row rsr/agent-session--log-row "crash")
       (setq-local rsr/agent-session--log-row nil))))
 
+(defvar rsr/agent-keel--reconcile-pending nil
+  "Non-nil when startup could not reach the owner to sort the records.
+The first sync that reaches it does so instead.")
+
 (defun rsr/agent-keel--sync ()
   "Bring the panes in line with the owner's terminals; the sync timer's body.
 A changed instance id means the owner restarted: panes on terminals it no
@@ -873,7 +916,11 @@ to it.  Nothing escapes: an unreachable owner is nil."
                                                             ids)))
                                     (rsr/agent-keel--panes))))
               (mapc #'rsr/agent-keel--gone gone)
-              (message "keel restarted: %d terminal(s) gone" (length gone))))
+              (message "keel restarted: %d terminal(s) gone" (length gone)))
+            (unless rsr/agent-keel--reconcile-pending
+              (rsr/agent-keel--reconcile-records ids nil)))
+          (when rsr/agent-keel--reconcile-pending
+            (rsr/agent-keel--reconcile-at-startup ids))
           (let (orphans)
             (dolist (info terminals)
               (if-let* ((buf (rsr/agent-keel--buffer-for-owner-id (alist-get 'id info))))
@@ -892,6 +939,199 @@ to it.  Nothing escapes: an unreachable owner is nil."
           t))
     (error (message "keel: sync failed: %s" (error-message-string err))
            nil)))
+
+;;; Lost terminals
+
+;; A record not ended whose terminal the owner no longer lists was lost with
+;; an owner that went away.  It is kept in memory, read at startup and when
+;; the sync learns of a restart; the render path never asks the database.
+
+(defvar rsr/agent-keel--lost nil
+  "The terminals lost with the owner, newest record first.
+Each is a plist (:owner-id :id :group :cwd :title :instance :agent-type
+:agent-sid :worktree :repo :label :close-reason :kind); :kind is `agent'
+or `shell'.")
+
+(defun rsr/agent-keel--lost-entry (rec row)
+  "The lost entry of record REC, whose last log row is ROW."
+  (let ((reason (plist-get row :close-reason))
+        (cwd (plist-get rec :cwd)))
+    (list :owner-id (plist-get rec :owner-id)
+          :id (plist-get rec :id)
+          :group (plist-get rec :group)
+          :cwd cwd
+          :title (or (plist-get row :title) (plist-get rec :title)
+                     (and cwd (file-name-nondirectory (directory-file-name cwd))))
+          :instance (plist-get rec :instance)
+          :agent-type (plist-get row :agent-type)
+          :agent-sid (plist-get row :agent-sid)
+          :worktree (plist-get row :worktree)
+          :repo (plist-get row :repo)
+          :label (plist-get row :label)
+          :close-reason reason
+          ;; An agent that quit left a shell; one cut off is still to resume.
+          :kind (if (and (plist-get row :agent-sid)
+                         (member reason '(nil "crash" "emacs-exit")))
+                    'agent
+                  'shell))))
+
+(defun rsr/agent-keel--reconcile-records (listed-ids first-start)
+  "Sort the records not ended whose terminals the owner does not list.
+LISTED-IDS are the owner ids it lists.  At FIRST-START, or under the owner
+instance running now, the terminal ended: its record is marked so.  One
+another running Emacs holds is left to it.  The rest are lost, and
+become `rsr/agent-keel--lost'."
+  (let (lost)
+    (dolist (owner-id (mapcar #'car (sqlite-select
+                                     (rsr/agent-keel--db-ensure)
+                                     "SELECT owner_id FROM keel_terminals
+                                       WHERE ended = 0
+                                       ORDER BY updated_at DESC, rowid DESC")))
+      (unless (member owner-id listed-ids)
+        (let* ((rec (rsr/agent-keel--recorded owner-id))
+               (row (rsr/agent-keel--log-row-for owner-id))
+               (emacs-sid (plist-get row :emacs-sid)))
+          (cond ((or first-start
+                     (equal (plist-get rec :instance) rsr/agent-keel--instance))
+                 (rsr/agent-keel--mark-ended owner-id))
+                ((and emacs-sid (rsr/agent-keel--other-emacs-p emacs-sid)))
+                (t (push (rsr/agent-keel--lost-entry rec row) lost))))))
+    (setq rsr/agent-keel--lost (nreverse lost))))
+
+(defun rsr/agent-keel-lost-p (id)
+  "The lost entry whose dashboard id is ID, or nil."
+  (seq-find (lambda (l) (equal (plist-get l :id) id)) rsr/agent-keel--lost))
+
+(defun rsr/agent-keel--lost-for-owner (owner-id)
+  "The lost entry of the owner's terminal OWNER-ID, or nil."
+  (seq-find (lambda (l) (equal (plist-get l :owner-id) owner-id)) rsr/agent-keel--lost))
+
+(defun rsr/agent-keel-lost-for-agent (agent-sid)
+  "The lost agent whose agent session id is AGENT-SID, or nil."
+  (and agent-sid
+       (seq-find (lambda (l) (and (eq (plist-get l :kind) 'agent)
+                                  (equal (plist-get l :agent-sid) agent-sid)))
+                 rsr/agent-keel--lost)))
+
+(defun rsr/agent-keel-lost-entries ()
+  "A dashboard entry for each lost terminal, marked `:lost'.
+Its session has no buffer and the status `not-running'."
+  (mapcar (lambda (l)
+            (let ((wt (plist-get l :worktree)))
+              (list :id (plist-get l :id)
+                    :lost t
+                    :title (plist-get l :title)
+                    :session (list :buffer nil
+                                   :status 'not-running
+                                   :agent-type (plist-get l :agent-type)
+                                   :agent-session-id (plist-get l :agent-sid)
+                                   :repo (plist-get l :group)
+                                   :repo-root (plist-get l :repo)
+                                   :worktree (plist-get l :label)
+                                   :worktree-name
+                                   (and wt (file-name-nondirectory
+                                            (directory-file-name wt)))
+                                   :worktree-path wt
+                                   :branch nil
+                                   :updated-at nil
+                                   :last-event nil
+                                   :lost t))))
+          rsr/agent-keel--lost))
+
+(defun rsr/agent-keel-gone-pane-p (buf)
+  "Non-nil when BUF is a pane whose terminal went with the owner."
+  (and buf
+       (rsr/agent-keel-pane-p buf)
+       (eq (buffer-local-value 'rsr/agent-keel--exit buf) 'gone)))
+
+(defun rsr/agent-keel-forget-lost (lost)
+  "Forget the lost terminal LOST: its record ends and its dead pane goes.
+Nothing is sent to the owner, which no longer has the terminal."
+  (let ((owner-id (plist-get lost :owner-id)))
+    (rsr/agent-keel--mark-ended owner-id)
+    (setq rsr/agent-keel--lost
+          (seq-remove (lambda (l) (equal (plist-get l :owner-id) owner-id))
+                      rsr/agent-keel--lost))
+    (when-let* ((buf (rsr/agent-keel--buffer-for-owner-id owner-id)))
+      (rsr/agent-keel--kill-dead-pane buf))
+    (rsr/agent-sessions--refresh-if-visible)))
+
+(defun rsr/agent-keel--kill-dead-pane (buf)
+  "Kill BUF, a pane whose terminal is gone, sending nothing to the owner."
+  ;; `--on-kill' reads the dying buffer's own value.
+  (with-current-buffer buf (setq rsr/agent-keel--detach-only t))
+  (let ((rsr/agent-keel--detach-only t)
+        (kill-buffer-query-functions nil))
+    (kill-buffer buf)))
+
+(defvar rsr/agent-keel--restarting nil
+  "The owner ids of the lost terminals with a restart pending or running.")
+
+(defun rsr/agent-keel-restart-lost (lost &optional prompt)
+  "Start the lost terminal LOST again, in place of its row.
+An agent is resumed in its worktree, given PROMPT as its first prompt when
+non-nil; a shell opens in its directory, else its checkout, else its
+group's.  Either shows its old terminal's output above and takes its row's
+title and note.  Its dead pane, if one is still open, is replaced in every
+window by the new one and killed.  Windows are left as they were.
+Returns (NEW-OWNER-ID . nil), or (nil . REASON) when nothing
+was started."
+  (let* ((old (plist-get lost :owner-id))
+         (kind (plist-get lost :kind))
+         (wt (plist-get lost :worktree))
+         (row (list :agent-sid (plist-get lost :agent-sid)
+                    :agent-type (plist-get lost :agent-type)
+                    :worktree wt
+                    :title (plist-get lost :title)
+                    :label (plist-get lost :label)
+                    :repo (plist-get lost :repo))))
+    (cond
+     ((and (eq kind 'agent) (not (and wt (file-directory-p wt))))
+      (cons nil (format "worktree is gone: %s" wt)))
+     ((and (eq kind 'agent) (rsr/agent-sessions--never-saved-p row))
+      (cons nil "nothing to resume: never used"))
+     (t
+      (let* ((cwd (plist-get lost :cwd))
+             (group (plist-get lost :group))
+             ;; An agent's comes back through `--restore-row'.
+             (log-title (and (not (eq kind 'agent))
+                             (plist-get (rsr/agent-keel--log-row-for old) :title)))
+             (job (if (eq kind 'agent)
+                      (list 'agent row old)
+                    (list 'shell
+                          (list :owner-id old
+                                ;; Its own checkout before the group's: with
+                                ;; no pane of it live, the group's newest
+                                ;; record may be this very shell.
+                                :cwd (or (seq-find
+                                          (lambda (d) (and d (file-directory-p d)))
+                                          (list cwd wt (plist-get lost :repo)))
+                                         (rsr/agent-keel--group-dir group))
+                                :group group))))
+             (reason nil)
+             (new (condition-case err
+                      (let ((rsr/agent-sessions--restore-prompt prompt))
+                        (save-window-excursion (rsr/agent-keel--restore-job job)))
+                    (error (setq reason (error-message-string err))
+                           nil))))
+        (cond
+         (reason (cons nil reason))
+         ((null new) (cons nil "could not start"))
+         ;; `--restore-row' found the agent in a pane and started nothing.
+         ((equal new old) (cons nil "still has a pane"))
+         (t
+          (rsr/agent-keel--mark-ended old)
+          (setq rsr/agent-keel--lost
+                (seq-remove (lambda (l) (equal (plist-get l :owner-id) old))
+                            rsr/agent-keel--lost))
+          (when-let* ((dead (rsr/agent-keel--buffer-for-owner-id old)))
+            (when-let* ((buf (rsr/agent-keel--buffer-for-owner-id new)))
+              (dolist (w (get-buffer-window-list dead nil t))
+                (set-window-buffer w buf)))
+            (rsr/agent-keel--kill-dead-pane dead))
+          (when-let* ((buf (rsr/agent-keel--buffer-for-owner-id new)))
+            (rsr/agent-sessions--take-lost-place buf lost log-title))
+          (cons new nil))))))))
 
 (defvar rsr/agent-keel--sync-timer nil "The timer running `rsr/agent-keel--sync'.")
 
@@ -922,16 +1162,30 @@ The last chance at exit; the directories are asked of the owner first."
   (when (fboundp 'rsr/agent-keel-save-layout)
     (ignore-errors (rsr/agent-keel-save-layout))))
 
+(defun rsr/agent-keel--reconcile-at-startup (listed-ids)
+  "Sort the records against LISTED-IDS, the owner's first answer since startup.
+The first start that keeps ended records ends every older one; after it, a
+record the owner does not list was lost with an earlier owner."
+  (let* ((db (rsr/agent-keel--db-ensure))
+         (first (null (rsr/agent-sessions--meta-get db "keel_records_v2"))))
+    (rsr/agent-keel--reconcile-records listed-ids first)
+    (when first (rsr/agent-sessions--meta-set db "keel_records_v2" 1))
+    (setq rsr/agent-keel--reconcile-pending nil)))
+
 (defun rsr/agent-keel-startup ()
-  "Pick up the owner's terminals and keep the panes in line with them."
+  "Pick up the owner's terminals and keep the panes in line with them.
+The records the owner no longer lists are sorted into ended and lost."
   (rsr/agent-keel--db-ensure)
   (rsr/agent-keel-reattach)
+  (if-let* ((reply (ignore-errors (rsr/agent-keel--call '((op . "list"))))))
+      (rsr/agent-keel--reconcile-at-startup
+       (mapcar (lambda (tm) (alist-get 'id tm)) (alist-get 'terminals reply)))
+    ;; An owner not up yet (launchd races Emacs at login): the sync does it.
+    (setq rsr/agent-keel--reconcile-pending t))
   (when (fboundp 'rsr/agent-sessions-spool-replay)
     (rsr/agent-sessions-spool-replay))
-  (when (fboundp 'rsr/agent-keel-restore-layout)
-    (condition-case err
-        (rsr/agent-keel-restore-layout)
-      (error (message "keel: restoring the layout failed: %s" (error-message-string err))))
+  ;; Nothing is put on screen: the panes are there for the user to open.
+  (when (fboundp 'rsr/agent-keel--layout-changed)
     (add-hook 'window-configuration-change-hook #'rsr/agent-keel--layout-changed))
   (unless rsr/agent-keel--sync-timer
     (setq rsr/agent-keel--sync-timer
