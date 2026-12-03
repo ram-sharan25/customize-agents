@@ -1037,6 +1037,17 @@ backend, and tears everything down (panes, server, directory, database)."
                   (should (equal (plist-get (rsr/agent-keel--recorded "kfake-1") :id) id))))
             (delete-directory cwd t)))))))
 
+(ert-deftest rsr/agent-keel-reattach-empty-owner-is-not-unreachable ()
+  (rsr/agent-keel-test--with-fake-owner
+    (let ((said nil))
+      (cl-letf (((symbol-function 'message)
+                 (lambda (fmt &rest args) (push (apply #'format fmt args) said))))
+        (should-not (rsr/agent-keel-reattach))
+        (should-not (seq-find (lambda (m) (string-search "not reachable" m)) said))
+        (let ((rsr/agent-keel-socket "/nonexistent-keel-dir/none.sock"))
+          (should-not (rsr/agent-keel-reattach)))
+        (should (seq-find (lambda (m) (string-search "not reachable" m)) said))))))
+
 (ert-deftest rsr/agent-keel-reattach-skips-live-emacs ()
   (rsr/agent-keel-test--with-ghostel
     (rsr/agent-keel-test--with-fake-owner

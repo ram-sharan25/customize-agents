@@ -736,10 +736,12 @@ to it."
   "Give a pane to each of the owner's terminals that has none.
 Terminals another running Emacs holds are left to it.  Returns the new panes."
   (interactive)
-  (let ((terminals (rsr/agent-keel-list)))
-    (if (not terminals)
+  ;; Not `rsr/agent-keel-list': an empty owner must not read as unreachable.
+  (let ((reply (ignore-errors (rsr/agent-keel--call '((op . "list"))))))
+    (if (not reply)
         (progn (message "keel: owner not reachable") nil)
-      (let ((made (rsr/agent-keel--take-up terminals t)))
+      (setq rsr/agent-keel--instance (alist-get 'instance reply))
+      (let ((made (rsr/agent-keel--take-up (alist-get 'terminals reply) t)))
         (when (called-interactively-p 'interactive)
           (message "Reattached %d keel terminal(s)" (length made)))
         made))))
