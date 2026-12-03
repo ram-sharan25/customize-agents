@@ -226,7 +226,9 @@ note — all read through the same `--session-note-keys` lookups the dashboard
 uses, with a stand-in session holding just the agent id. The id is not
 decoration: the picker looks the choice up by the line's text, and before it
 was there two sessions with the same label and title collapsed into one line,
-leaving the other unreachable. A session with nothing to resume is dimmed, not
+leaving the other unreachable. Under keel, `R` on a not-running row, a folder
+heading or a repository heading restarts rows without the picker (see "The
+dashboard is ephemeral" above). A session with nothing to resume is dimmed, not
 hidden, so the list still accounts for everything the log knows. The list is
 unfiltered; `C-c C-r` inside it narrows to one repo and widens again, an opt-in
 lens rather than a default that hides sessions. The table declares an identity
