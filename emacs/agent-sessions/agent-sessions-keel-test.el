@@ -732,5 +732,80 @@ backend, and tears everything down (panes, server, directory, database)."
                        '((1))))
         (remhash id rsr/agent-session-id->buffer)))))
 
+;;; Kill, detach and the ended terminal
+
+(defun rsr/agent-keel-test--kills ()
+  "The `kill' requests the fake received, oldest first."
+  (seq-filter (lambda (r) (equal (alist-get 'op r) "kill"))
+              rsr/agent-keel-test--requests))
+
+(defun rsr/agent-keel-test--closed (id)
+  "The (closed_at close_reason) row of the session ID."
+  (car (sqlite-select (rsr/agent-sessions--db)
+                      "SELECT closed_at, close_reason FROM sessions WHERE emacs_sid = ?"
+                      (list id))))
+
+(ert-deftest rsr/agent-keel-kill-ends-and-forgets ()
+  (rsr/agent-keel-test--with-ghostel
+    (rsr/agent-keel-test--with-fake-owner
+      (cl-letf (((symbol-function 'process-attributes) #'ignore))
+        (let* ((buf (rsr/agent-keel-test--open (rsr/agent-keel-test--repo dir)))
+               (id (buffer-local-value 'rsr/agent-session-id buf)))
+          (cl-letf (((symbol-function 'yes-or-no-p) (lambda (&rest _) t)))
+            (kill-buffer buf))
+          (let ((kills (rsr/agent-keel-test--kills)))
+            (should (= 1 (length kills)))
+            (should (equal (alist-get 'id (car kills)) id))
+            (should (eq (alist-get 'forget (car kills)) t)))
+          (should (equal (cadr (rsr/agent-keel-test--closed id)) "killed")))))))
+
+(ert-deftest rsr/agent-keel-detach-keeps-terminal-and-identity ()
+  (rsr/agent-keel-test--with-ghostel
+    (rsr/agent-keel-test--with-fake-owner
+      (cl-letf (((symbol-function 'process-attributes) #'ignore))
+        (let* ((buf (rsr/agent-keel-test--open (rsr/agent-keel-test--repo dir)))
+               (id (buffer-local-value 'rsr/agent-session-id buf)))
+          (puthash id '(:status running :agent-session-id "sid-1") rsr/agent-sessions)
+          (cl-letf (((symbol-function 'yes-or-no-p) (lambda (&rest _) nil)))
+            (kill-buffer buf))
+          (should-not (buffer-live-p buf))
+          (should (null (rsr/agent-keel-test--kills)))
+          (should (rsr/agent-keel-test--wait
+                   (lambda () (null (rsr/agent-keel-test--viewers-of id)))))
+          (should (null (car (rsr/agent-keel-test--closed id))))
+          (should-not (gethash id rsr/agent-sessions))
+          (should-not (gethash id rsr/agent-session-id->buffer))
+          (should (equal (plist-get (rsr/agent-keel--recorded id) :id) id)))))))
+
+(ert-deftest rsr/agent-keel-programmatic-kill-ends ()
+  (rsr/agent-keel-test--with-ghostel
+    (rsr/agent-keel-test--with-fake-owner
+      (cl-letf (((symbol-function 'process-attributes) #'ignore))
+        (let* ((buf (rsr/agent-keel-test--open (rsr/agent-keel-test--repo dir)))
+               (id (buffer-local-value 'rsr/agent-session-id buf)))
+          (let ((kill-buffer-query-functions nil)) (kill-buffer buf))
+          (let ((kills (rsr/agent-keel-test--kills)))
+            (should (= 1 (length kills)))
+            (should (eq (alist-get 'forget (car kills)) t)))
+          (should (equal (cadr (rsr/agent-keel-test--closed id)) "killed")))))))
+
+(ert-deftest rsr/agent-keel-ended-pane-forgets-on-kill ()
+  (rsr/agent-keel-test--with-ghostel
+    (rsr/agent-keel-test--with-fake-owner
+      (cl-letf (((symbol-function 'process-attributes) #'ignore))
+        (let* ((buf (rsr/agent-keel-test--open (rsr/agent-keel-test--repo dir)))
+               (id (buffer-local-value 'rsr/agent-session-id buf)))
+          (rsr/agent-keel-test--push id ?x "0")
+          (should (rsr/agent-keel-test--wait
+                   (lambda () (buffer-local-value 'rsr/agent-keel--exit buf))))
+          (should (string-search "exited 0"
+                                 (with-current-buffer buf (rsr/agent-keel--mode-line))))
+          (cl-letf (((symbol-function 'yes-or-no-p)
+                     (lambda (&rest _) (error "asked"))))
+            (kill-buffer buf))
+          (let ((kills (rsr/agent-keel-test--kills)))
+            (should (= 1 (length kills)))
+            (should (eq (alist-get 'forget (car kills)) t))))))))
+
 (provide 'agent-sessions-keel-test)
 ;;; agent-sessions-keel-test.el ends here

@@ -396,7 +396,9 @@ Its agent still carries that id in `EMACS_AGENT_SESSION_ID', so hooks and
 See `rsr/agent-sessions-tmux-reattach'.")
 
 (defun rsr/agent-session--cleanup ()
-  (when rsr/agent-session-id
+  ;; A keel pane detached on purpose keeps its log row open and its identity
+  ;; for the next adoption.
+  (when (and rsr/agent-session-id (not (bound-and-true-p rsr/agent-keel--detach-only)))
     (when (eq rsr/agent-sessions--last-focused-buffer (current-buffer))
       (setq rsr/agent-sessions--last-focused-buffer nil))
     (rsr/agent-sessions--log-close-buffer)

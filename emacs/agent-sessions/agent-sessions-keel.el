@@ -205,9 +205,10 @@ into last wins instead."
 
 (defun rsr/agent-keel--mode-line ()
   "Group, directory and title of this pane, for its mode line."
-  (format " %s · %s · %s" (or rsr/agent-keel--group "")
+  (format " %s · %s · %s%s" (or rsr/agent-keel--group "")
           (abbreviate-file-name default-directory)
-          (or rsr/agent-session-title "")))
+          (or rsr/agent-session-title "")
+          (if rsr/agent-keel--exit (format " · exited %d" rsr/agent-keel--exit) "")))
 
 (defun rsr/agent-keel-attach (owner-id &optional size buffer-name)
   "Attach a new pane to the owner's terminal OWNER-ID and return its buffer.
@@ -427,8 +428,37 @@ Returns the pane."
   (pop-to-buffer buf rsr/agent-tmux-other-window-action))
 
 (defun rsr/agent-keel--query-kill ()
-  "Whether this pane may be killed."
+  "Ask whether killing this pane also ends its terminal; always allow the kill.
+Runs before any `kill-buffer-hook', so the answer, kept in
+`rsr/agent-keel--detach-only', is what the hooks act on.  An ended terminal
+and a programmatic kill (query functions bound to nil) never ask.  It is on the
+global hook, not a buffer-local one, so that such a binding silences it."
+  (unless (or (not (rsr/agent-keel-pane-p (current-buffer)))
+              rsr/agent-keel--exit rsr/agent-keel--detach-only
+              (yes-or-no-p
+               (format "End terminal %s and its program too? (n keeps it running under keel and only detaches this pane) "
+                       rsr/agent-keel--id)))
+    (setq rsr/agent-keel--detach-only t))
   t)
+
+;; Global on purpose: see the docstring.
+(add-hook 'kill-buffer-query-functions #'rsr/agent-keel--query-kill)
+
+(defun rsr/agent-keel-kill-terminal (owner-id)
+  "End the owner's terminal OWNER-ID and forget it."
+  (rsr/agent-keel--call `((op . "kill") (id . ,owner-id) (forget . t))))
+
+(defun rsr/agent-keel--on-kill ()
+  "End or detach the terminal of the pane being killed, from `kill-buffer-hook'.
+Runs before `rsr/agent-session--cleanup'.  An unreachable owner is ignored."
+  (rsr/agent-keel--on-detach)
+  (if rsr/agent-keel--detach-only
+      (when rsr/agent-session-id
+        (remhash rsr/agent-session-id rsr/agent-session-id->buffer)
+        (remhash rsr/agent-session-id rsr/agent-sessions)
+        (rsr/agent-sessions--refresh-if-visible))
+    ;; Ended or still running, the terminal goes with its pane.
+    (ignore-errors (rsr/agent-keel-kill-terminal rsr/agent-keel--id))))
 
 (defun rsr/agent-keel--register (buf id &optional previous-id)
   "Make pane BUF the dashboard's terminal ID, also known as PREVIOUS-ID."
@@ -441,7 +471,7 @@ Returns the pane."
       (setq-local rsr/agent-session--previous-id previous-id)
       (puthash previous-id buf rsr/agent-session-id->buffer))
     (add-hook 'kill-buffer-hook #'rsr/agent-session--cleanup nil t)
-    (add-hook 'kill-buffer-query-functions #'rsr/agent-keel--query-kill nil t)))
+    (add-hook 'kill-buffer-hook #'rsr/agent-keel--on-kill nil t)))
 
 ;; The table maps the owner's ids to the dashboard's: a pane opened again
 ;; after a restart is a new dashboard id on the same owner terminal.
