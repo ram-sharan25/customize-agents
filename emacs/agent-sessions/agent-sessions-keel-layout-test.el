@@ -314,6 +314,31 @@
         (rsr/agent-keel-choose))
       (should (eq (window-buffer right) (car (rsr/agent-keel--repo-terminals "g1")))))))
 
+(ert-deftest rsr/agent-keel-gone-pane-is-not-counted ()
+  ;; After an owner restart a dead pane stays a live buffer, marked gone.
+  (rsr/agent-keel-layout-test--with
+    (let ((a (rsr/agent-keel-layout-test--pane "ta" "g1"))
+          (b (rsr/agent-keel-layout-test--pane "tb" "g1"))
+          (z (rsr/agent-keel-layout-test--pane "tz" "g9"))
+          (said nil) (cands nil))
+      (rsr/agent-keel--note-used z)
+      (with-current-buffer b (setq-local rsr/agent-keel--exit 'gone))
+      (with-current-buffer z (setq-local rsr/agent-keel--exit 'gone))
+      (should (equal (list a) (rsr/agent-keel--stops "g1")))
+      (should (equal '("g1") (rsr/agent-keel--groups)))
+      (should-not (rsr/agent-keel--last-used-in "g9"))
+      (set-window-buffer (selected-window) a)
+      (cl-letf (((symbol-function 'message)
+                 (lambda (fmt &rest args) (setq said (apply #'format fmt args)))))
+        (should-not (rsr/agent-keel-layout-test--next 1)))
+      (should (string-search "No other terminal" said))
+      (should (eq (window-buffer (selected-window)) a))
+      (cl-letf (((symbol-function 'completing-read)
+                 (lambda (_p coll &rest _) (setq cands (all-completions "" coll)) "repository g1")))
+        (rsr/agent-keel-choose))
+      (should (equal 2 (length cands)))
+      (should-not (seq-find (lambda (c) (string-search "[g9]" c)) cands)))))
+
 (ert-deftest rsr/agent-keel-terminal-shows-the-last-used-or-opens-a-shell ()
   (rsr/agent-keel-layout-test--with
     ;; `default-directory' is buffer-local and showing a pane changes the

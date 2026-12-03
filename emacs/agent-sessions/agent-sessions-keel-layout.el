@@ -199,10 +199,15 @@ DISPLAY as for `rsr/agent-keel-show'."
   (let ((display-buffer-overriding-action rsr/agent-keel--here-action))
     (rsr/agent-keel-show buf)))
 
+(defun rsr/agent-keel--live-panes ()
+  "The panes whose terminal is running: a pane a restarted owner lost is not."
+  (seq-remove (lambda (b) (eq (buffer-local-value 'rsr/agent-keel--exit b) 'gone))
+              (rsr/agent-keel--panes)))
+
 (defun rsr/agent-keel--group-panes (group)
   "The live panes of GROUP."
   (seq-filter (lambda (b) (equal (buffer-local-value 'rsr/agent-keel--group b) group))
-              (rsr/agent-keel--panes)))
+              (rsr/agent-keel--live-panes)))
 
 (defun rsr/agent-keel--repo-terminals (group)
   "The live panes of GROUP, in the dashboard's order.
@@ -227,8 +232,7 @@ with no row there follows, oldest first."
 (defun rsr/agent-keel--last-used-in (group)
   "The pane of GROUP used last, else its first; nil when it has none."
   (let ((buf (gethash group rsr/agent-keel--last-used)))
-    (if (and (buffer-live-p buf) (rsr/agent-keel-pane-p buf)
-             (equal (buffer-local-value 'rsr/agent-keel--group buf) group))
+    (if (memq buf (rsr/agent-keel--group-panes group))
         buf
       (car (rsr/agent-keel--repo-terminals group)))))
 
@@ -690,14 +694,14 @@ stop is the repository's only one."
   "The repositories that have a live pane, sorted."
   (sort (delete-dups (delq nil (mapcar (lambda (pane)
                                          (buffer-local-value 'rsr/agent-keel--group pane))
-                                       (rsr/agent-keel--panes))))
+                                       (rsr/agent-keel--live-panes))))
         #'string<))
 
 (defun rsr/agent-keel-choose ()
   "Pick a repository or a terminal and show it in this window.
 A repository shows the terminal of it used last."
   (interactive)
-  (let* ((panes (rsr/agent-keel--panes))
+  (let* ((panes (rsr/agent-keel--live-panes))
          (terminals (mapcar (lambda (b)
                               (cons (format "terminal %s [%s]"
                                             (or (buffer-local-value 'rsr/agent-session-title b)
