@@ -602,7 +602,8 @@ on screen to take its place; a pane alone keeps its window."
 The shell comes first: if it cannot be opened, no window is split."
   (let* ((group rsr/agent-keel--group)
          (cwd (rsr/agent-keel--pane-cwd))
-         (buf (rsr/agent-keel--open-shell cwd group))
+         (buf (or (rsr/agent-keel--open-shell cwd group)
+                  (user-error "keel: no shell opened in %s" cwd)))
          (set (or (rsr/agent-keel--set-id-of rsr/agent-keel--id)
                   (let ((new (rsr/agent-keel--set-new)))
                     (rsr/agent-keel--set-join rsr/agent-keel--id new)

@@ -450,7 +450,12 @@
                    (lambda (&rest _) (signal 'rsr/agent-keel-error '("unreachable")))))
           (should-error (with-current-buffer a (rsr/agent-keel-split-below))
                         :type 'rsr/agent-keel-error))
-        (should (= before (length (window-list nil 'nomini))))))))
+        (should (= before (length (window-list nil 'nomini))))
+        ;; A shell that comes back as nothing writes no set row either.
+        (cl-letf (((symbol-function 'rsr/agent-keel--open-shell) #'ignore))
+          (should-error (with-current-buffer a (rsr/agent-keel-split-below)) :type 'user-error))
+        (should (= before (length (window-list nil 'nomini))))
+        (should-not (sqlite-select (rsr/agent-keel--sets-db) "SELECT * FROM keel_set_members"))))))
 
 (ert-deftest rsr/agent-keel-send-prefix-sends-control-b ()
   (rsr/agent-keel-layout-test--with
