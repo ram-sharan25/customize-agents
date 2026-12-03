@@ -917,26 +917,18 @@ A is the pane \"ta\"; b is made from it by C-b \"."
 
 (ert-deftest rsr/agent-keel-set-survives-an-emacs-restart ()
   (rsr/agent-keel-layout-test--with
-    ;; The picture, but with b on a terminal of the fake's own ("tb") joined
-    ;; as C-b " joins it: in batch, detaching a pane the fake started and
-    ;; then attaching another kills Emacs with SIGPIPE (also before Task 4).
-    (let* ((a (rsr/agent-keel-layout-test--pane "ta" "g1"))
-           (b (rsr/agent-keel-layout-test--pane "tb" "g1"))
-           (bid "tb")
-           (set (let ((set (rsr/agent-keel--set-new)))
-                  (rsr/agent-keel--set-join "ta" set)
-                  (rsr/agent-keel--set-join "tb" set)
-                  set)))
-      (let ((right (split-window-right)))
-        (set-window-buffer right a)
-        (set-window-buffer (let ((window-combination-limit t)) (split-window-below nil right)) b)
-        (puthash set (window-parent (get-buffer-window b)) rsr/agent-keel--set-places))
+    (let* ((left (rsr/agent-keel-layout-test--picture))
+           (a (rsr/agent-keel-layout-test--a))
+           (b (rsr/agent-keel-layout-test--b))
+           (bid (buffer-local-value 'rsr/agent-keel--id b))
+           (set (rsr/agent-keel-set-of a)))
       (should (rsr/agent-keel-save-layout))
       (let ((rsr/agent-keel--detach-only t)
             (kill-buffer-query-functions nil))
         (kill-buffer a)
         (kill-buffer b))
       (rsr/agent-keel-test--cancel-timers)
+      (select-window left)
       (delete-other-windows)
       ;; A new Emacs remembers no place.
       (clrhash rsr/agent-keel--set-places)

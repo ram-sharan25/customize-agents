@@ -78,9 +78,18 @@
   "The payload of an `s' frame: JSON [COLS,ROWS]."
   (format "[%d,%d]" cols rows))
 
+(defun rsr/agent-keel-test--write (proc string)
+  "Write STRING to PROC unless its client has already closed its end.
+A request can wait unread in the listen queue while the pane that sent it is
+killed; read the EOF first, or the write raises SIGPIPE and ends the batch
+run (the real owner gets EPIPE)."
+  (accept-process-output proc 0 nil t)
+  (when (process-live-p proc)
+    (process-send-string proc string)))
+
 (defun rsr/agent-keel-test--send (proc obj)
   "Send OBJ to PROC as one JSON line."
-  (process-send-string
+  (rsr/agent-keel-test--write
    proc (concat (encode-coding-string (json-encode obj) 'utf-8) "\n")))
 
 (defun rsr/agent-keel-test--ok (&rest extra)
@@ -97,11 +106,7 @@
                    (encode-coding-string payload 'utf-8)
                  payload)))
     (dolist (p (rsr/agent-keel-test--viewers-of id))
-      ;; A pane that just closed its end: read the EOF first, or the write
-      ;; raises SIGPIPE and ends the batch run (the real owner gets EPIPE).
-      (accept-process-output p 0 nil t)
-      (when (process-live-p p)
-        (process-send-string p (rsr/agent-keel-test--frame type bytes))))))
+      (rsr/agent-keel-test--write p (rsr/agent-keel-test--frame type bytes)))))
 
 (defun rsr/agent-keel-test--wait (predicate &optional seconds)
   "Run `accept-process-output' until PREDICATE is non-nil or SECONDS pass."
@@ -142,16 +147,16 @@ Nothing happens when it is ended or the size is the same."
        proc (cons '(ok . t) (rsr/agent-keel-test--info tm)))
       (process-put proc :keel-viewer id)
       (push (cons id proc) rsr/agent-keel-test--viewers)
-      (process-send-string
+      (rsr/agent-keel-test--write
        proc (rsr/agent-keel-test--frame
              ?s (rsr/agent-keel-test--size-payload (alist-get 'cols tm)
                                                    (alist-get 'rows tm))))
       (dolist (f (alist-get id rsr/agent-keel-test--replay nil nil #'equal))
-        (process-send-string
+        (rsr/agent-keel-test--write
          proc (rsr/agent-keel-test--frame (car f) (cdr f))))
-      (process-send-string proc (rsr/agent-keel-test--frame ?r ""))
+      (rsr/agent-keel-test--write proc (rsr/agent-keel-test--frame ?r ""))
       (when-let* ((status (alist-get 'exit tm)))
-        (process-send-string
+        (rsr/agent-keel-test--write
          proc (rsr/agent-keel-test--frame ?x (number-to-string status)))))))
 
 (defun rsr/agent-keel-test--bad-keys (op req)
