@@ -21,9 +21,10 @@ One heading per criterion of =requirements.org= (AC1 to AC29). A script is run w
 - Result: PASS on 2026-12-03 (Task 20, owner at d1636a2).
 
 * AC4. Full-screen program kept
-- Script: not yet (added by a later task, or by hand).
-- Where: to be filled in by the task that adds it.
-- Result:
+- Script: =tests/keel/ac04-fullscreen-kept.sh=
+- Where: terminal Emacs (private tmux server =keel-test-tmux-<run>=), test owner, test Emacs =keel-test-<run>=.
+- Terminal Emacs. vim in a shell pane after two printed lines; the pane's buffer is killed answering "n"; the re-adopted pane shows the same 46 lines (vim's screen, compared whole); vim still takes keys; =:q!= returns to the shell with the lines printed before vim above it and the shell answers.
+- Result: PASS on 2026-12-03 (Task 29, owner at f1f3604).
 
 * AC5. Several viewers
 - Script: not yet (added by a later task, or by hand).
@@ -43,19 +44,22 @@ One heading per criterion of =requirements.org= (AC1 to AC29). A script is run w
 - Result: PASS on 2026-12-03 (Task 20, owner at d1636a2).
 
 * AC8. The cap
-- Script: not yet (added by a later task, or by hand).
-- Where: to be filled in by the task that adds it.
-- Result:
+- Script: =tests/keel/ac08-cap.sh=
+- Where: terminal Emacs (private tmux server =keel-test-tmux-<run>=), test owner, test Emacs =keel-test-<run>=. A real Claude in =$KEEL_PROJECT= (the user's account), in a shell pane that stays attached as the reference.
+- Run once by hand: =AC8_MINUTES=30 bash tests/keel/ac08-cap.sh= (=AC8_MINUTES=2= for a short check). A prompt for an essay is sent every 2 minutes (the text, then Enter apart: the composer drops an Enter that comes with a paste); every 30 s =ps= and =stat= are sampled into =soak.csv=. At the end: replay at most =KEEL_TAIL_MAX= + 4096, file at most =KEEL_FILE_MAX= + =KEEL_TAIL_MAX=, owner memory grown by under 32 MiB from the second sample; a pane attached at the end shows the same last 20 lines as the reference pane; application cursor keys set at the start of a 7.5 MB flood are still on in a pane attached afterwards (an Up key from it reaches =cat -v= as =^[OA=). Not the Task 14 =scripts/soak.sh claude=: that starts Claude in a fresh directory (an entry in =~/.claude.json= per run). Claude draws in the alternate screen, which the owner keeps as a screen and not as bytes: the file stayed at 1355 bytes over the run, so the caps are not reached by Claude itself; the flood and the mode check reach them.
+- Result: PASS on 2026-12-03 (Task 29, owner at f1f3604), 30 minutes: owner RSS 2032 -> 1536 KiB (-496), file 1355 bytes, replay 1202 bytes, late pane equal to the reference pane, application cursor keys carried across a 7.48 MB flood. Caveat: the file did not grow at all, so the run shows the bounds hold, but not that Claude was streaming for the 30 minutes (the prompts' Enter was sent apart; an earlier probe showed the composer taking the text; whether each essay ran was not observed). The flood is what reaches the cap.
 
 * AC9. Reboot replay of a full-screen program
-- Script: not yet (added by a later task, or by hand).
-- Where: to be filled in by the task that adds it.
-- Result:
+- Script: =tests/keel/ac09-reboot-fullscreen.sh=
+- Where: terminal Emacs (private tmux server =keel-test-tmux-<run>=), test owner, test Emacs =keel-test-<run>=.
+- Terminal Emacs. vim open in a shell pane with two lines printed before it; its terminal is killed (file kept); =rsr/agent-keel-open= with that terminal as the seed starts a new one: the pane is not on the alternate screen (=ghostel-alt-screen-p= nil), the new shell answers, and the two old lines are above it.
+- Result: PASS on 2026-12-03 (Task 29, owner at f1f3604).
 
 * AC10. Starts at login
-- Script: not yet (added by a later task, or by hand).
-- Where: to be filled in by the task that adds it.
-- Result:
+- Script: =tests/keel/ac10-dashboard-gone.sh=
+- Where: terminal Emacs (private tmux server =keel-test-tmux-<run>=), test owner, test Emacs =keel-test-<run>=. The owner runs as the launchd job =dev.stillness.keel-test= (=scripts/test-owner.sh start --launchd=; the only job loaded; booted out by the trap).
+- Terminal Emacs. =launchctl list= shows the job; =kickstart -k=; the owner is back at once (the poll saw it at 0 s) with a new instance id and an empty list; the next =rsr/agent-keel--sync= marks both panes gone and *Messages* holds only =keel restarted: 2 terminal(s) gone=. The owner half (new instance id) is also =scripts/ac10-launchd.sh= in the keel repository. The login start itself is the user's gate (O19).
+- Result: PASS on 2026-12-03 (Task 29, owner at f1f3604).
 
 * AC11. Stable id and facts
 - Script: not yet (added by a later task, or by hand).
@@ -68,14 +72,16 @@ One heading per criterion of =requirements.org= (AC1 to AC29). A script is run w
 - Result:
 
 * AC13. Portable protocol
-- Script: not yet (added by a later task, or by hand).
-- Where: to be filled in by the task that adds it.
-- Result:
+- Script: =tests/keel/ac13-two-panes.sh=
+- Where: test owner only (no Emacs).
+- The owner's CLI, a client that is not Emacs, does start, list, write, attach (=--replay-only=), resize and kill (with and without =--forget=). Two viewers of different sizes: each resizes the terminal and types =stty size=; the lines read =30 100=, =20 60=, and =30 100= again after the first types again: the size of the last one to type wins. The CLI stands for "a client that is not Emacs"; the spike's =ctl.py= was not used.
+- Result: PASS on 2026-12-03 (Task 29, owner at f1f3604).
 
 * AC14. Nothing else in the owner
-- Script: not yet (added by a later task, or by hand).
-- Where: to be filled in by the task that adds it.
-- Result:
+- Script: =tests/keel/ac14-nothing-else.sh=
+- Where: no process started: reads files.
+- The =op= values of =docs/PROTOCOL.md= are exactly the six; no struct, and no JSON field, named for layout, keys, mail, hooks, agents, sessions, panes or windows in =src/=; none of vt100, alacritty_terminal, termwiz, vte, ghostty in =Cargo.lock= (read instead of =cargo tree=: no cargo is run in the owner's repository; the lock file lists every crate =cargo tree= would, dev dependencies included); E18: exactly two =make-network-process= in the adapter's four files, both in =agent-sessions-keel.el= (=rsr/agent-keel--call= and =rsr/agent-keel--connect=), and the only keel tables are =keel_terminals= and =keel_layouts=.
+- Result: PASS on 2026-12-03 (Task 29, owner at f1f3604).
 
 * AC15. New backend
 - Script: =tests/keel/ac15-new-backend.sh=
@@ -99,39 +105,46 @@ One heading per criterion of =requirements.org= (AC1 to AC29). A script is run w
 - Result: PASS on 2026-12-03 (Task 24, owner at f1f3604).
 
 * AC19. Emacs restart
-- Script: not yet (added by a later task, or by hand).
-- Where: to be filled in by the task that adds it.
-- Result:
+- Script: =tests/keel/ac19-emacs-restart.sh=
+- Where: terminal Emacs (private tmux server =keel-test-tmux-<run>=), test owner, test Emacs =keel-test-<run>=.
+- Terminal Emacs, a clean quit and a new Emacs. Three terminals in two groups: two by the dashboard's function, one by =C-b %= with a pane selected. A title, a note, a folder and a mail go on the terminal that was given an agent identity by the hook script's entry point (a bare shell has no agent session id to file them under, and its title is not kept in the log). After the restart: the rows are there under new dashboard ids, the title, note, folder and mail are back, the two panes of the group are in two windows as before, and the shells show what they printed. Two things differ and the script allows them: the new Emacs shows its own start window (closed before the comparison), and the restored windows are 79 and 81 columns wide for 80 and 80, so a long prompt line wraps differently; the comparison is on what the shells printed, not on the prompt lines.
+- Result: PASS on 2026-12-03 (Task 29, owner at f1f3604).
 
 * AC20. Reboot
-- Script: not yet (added by a later task, or by hand).
-- Where: to be filled in by the task that adds it.
-- Result:
+- Script: =tests/keel/ac20-reboot.sh=
+- Where: terminal Emacs (private tmux server =keel-test-tmux-<run>=), test owner, test Emacs =keel-test-<run>=.
+- Terminal Emacs. Owner stopped and started empty (terminals ended without =--forget=, files kept), a new Emacs, =rsr/agent-keel-restore-previous= with the confirmations bound. Checked: the offer names the agent and 2 shells; the layout is back (two panes); the shell that had =cd /tmp= starts in =/tmp= and answers; the agent's pane has =claude --resume <id>= typed (the command runs a real =claude= with =CLAUDE_CONFIG_DIR= set to a scratch directory: no account, nothing of =~/.claude=). Not met: the shells' old output is not in the restored panes. The owner's replay of each new terminal has the old lines (counted with =strings=), and the pane's buffer holds only the screen with the new prompt at its top; the old lines are gone from it, scrollback included. The same happens with a seeded terminal adopted by =rsr/agent-keel--sync= (no restore involved). My reading, not confirmed: the new zsh redraws its multi-line prompt with cursor-up and erase-below, assuming it started at the top of an empty screen, and so overwrites the seed's lines. With vim's terminal as the seed (AC9) the old lines stay. Also seen: the exit record writes the pane's =default-directory=, which the sync (every 60 s) updates; a shell that =cd='d less than a minute before the quit is recorded in its old directory (the script runs the sync first, as the timer would have).
+- Result: FAIL on 2026-12-03 (Task 29, owner at f1f3604): the shells' old output is not shown above the fresh prompt (everything else in the criterion passes). A defect for the owner's =history= seed or the adapter's attach, not fixed here.
 
 * AC21. Replay without side effects
-- Script: not yet (added by a later task, or by hand).
-- Where: to be filled in by the task that adds it.
-- Result:
+- Script: =tests/keel/ac21-replay-side-effects.sh=
+- Where: terminal Emacs (private tmux server =keel-test-tmux-<run>=), test owner, test Emacs =keel-test-<run>=. It saves the user's clipboard first and puts it back in an =EXIT= trap.
+- Terminal Emacs. A terminal printed an OSC 777 notification and an OSC 52 clipboard write, then sleeps; =ghostel-enable-osc52= is on in the test Emacs and the kill ring is set to a known string (the terminal Emacs has no system clipboard: OSC 52 lands in the kill ring; =pbpaste= is checked as well and is unchanged). Notification: =ghostel-notification-functions= is nil in every pane, set by the adapter, so no notification fires, live or replayed; reported as a NOTE. OSC 52: the replayed write reaches the kill ring (=hi= replaces the known string) after the pane's =r= frame, because ghostel runs the OSC 52 handler after the write returns (an advice on =ghostel--osc52-handle= saw the pane's buffer with =rsr/agent-keel--replaying= nil and =ghostel-enable-osc52= back at its default), by which time the adapter has restored the setting it had switched off for the replay.
+- Result: FAIL on 2026-12-03 (Task 29, owner at f1f3604): a replayed clipboard write reaches the kill ring (and, in a graphical Emacs, the system clipboard through =gui-set-selection=). A defect in the adapter (=rsr/agent-keel--connect=, the =r= frame in =rsr/agent-keel--handle=), not fixed here. The notification half passes by the nil setting.
 
 * AC22. Keys
-- Script: not yet (added by a later task, or by hand).
-- Where: to be filled in by the task that adds it.
-- Result:
+- Script: =tests/keel/ac22-keys.sh=
+- Where: terminal Emacs (private tmux server =keel-test-tmux-<run>=), test owner, test Emacs =keel-test-<run>=.
+- Terminal Emacs. The eight =C-b= keys are looked up with =key-binding= in a pane; =C-b %= and =C-b "= each start a terminal in the pane's directory with a window and a dashboard row; =C-b s= lists the group and the terminals; =C-b f= lists groups and the projects under a scratch root, and picking a project with no group starts a shell there; =C-x 3=, =C-x 2=, =C-x 1= split and join the windows (the keys' bindings in a pane are the window commands); =C-b C-b= sends a literal =C-b= (=cat -v= shows =^Bxyz=); a binding added with =define-key= on =rsr/agent-keel-prefix-map= runs from =C-b z=. The keys are called, not typed: Task 31's graphical pass types them.
+- Result: PASS on 2026-12-03 (Task 29, owner at f1f3604).
 
 * AC23. Side by side
-- Script: not yet (added by a later task, or by hand).
-- Where: to be filled in by the task that adds it.
-- Result:
+- Script: =tests/keel/ac23-side-by-side.sh=
+- Where: terminal Emacs (private tmux server =keel-test-tmux-<run>=), test owner, test Emacs =keel-test-<run>=.
+- Terminal Emacs. Panes of two groups in two windows by =rsr/agent-sessions-jump= and =rsr/agent-sessions-jump-other-window= (the ace pick stubbed); the private tmux server has only the test Emacs's session; the user's tmux, read only, has no =~view-= session; =kill-ring-save= over each pane's buffer copies its own text and none of the other's. The mouse selection is for Task 31's graphical pass.
+- Result: PASS on 2026-12-03 (Task 29, owner at f1f3604).
 
 * AC24. Switching
-- Script: not yet (added by a later task, or by hand).
-- Where: to be filled in by the task that adds it.
-- Result:
+- Script: =tests/keel/ac24-switching.sh=
+- Where: terminal Emacs (private tmux server =keel-test-tmux-<run>=), test owner, test Emacs =keel-test-<run>=.
+- Terminal Emacs. Code window, dashboard and area in a row. RET on a row of the first group shows its pane in the area; =C-b c= adds an arrangement, =C-b p= and =C-b n= cycle between the two; RET on a row of the second group shows its pane; the chooser back to the first group shows its second arrangement as it was left; the code window and the dashboard are unchanged after every step. With no pane on screen RET puts a pane in the most recently used window other than the dashboard's, not in one chosen with ace-window (the script makes the area's window that one).
+- Result: PASS on 2026-12-03 (Task 29, owner at f1f3604).
 
 * AC25. Pi and Antigravity
-- Script: not yet (added by a later task, or by hand).
-- Where: to be filled in by the task that adds it.
-- Result:
+- Script: =tests/keel/ac25-pi-agy.sh=
+- Where: terminal Emacs (private tmux server =keel-test-tmux-<run>=), test owner, test Emacs =keel-test-<run>=. Real conversations on the user's account, in =$KEEL_PROJECT=; Pi's extension and agy's hooks are the user's installed ones.
+- Terminal Emacs. =pi=: hooks reach the row (type =pi=, status stopped), a prompt makes it running, then needs-attention; the pane's buffer is killed answering "n"; the sync's adoption shows the screen again; a second prompt makes the row run again. =agy= stops at "Yes, I trust this folder" for =$KEEL_PROJECT=: the script does not answer it (a trust grant is the user's, in the agent's own configuration) and records =agy= as UNCHECKED; trust the folder once by hand in agy, then =AC25_ONLY=agy bash tests/keel/ac25-pi-agy.sh=. Codex is not installed: =AC25 codex: UNCHECKED (not installed)=. The script needs =LC_ALL=C= for =pane_text='s =sed= on the agents' non-ASCII screens.
+- Result: Pi PASS on 2026-12-03 (Task 29, owner at f1f3604); agy UNCHECKED (asks for the folder trust); codex UNCHECKED (not installed).
 
 * AC26. Coexistence
 - Script: not yet (added by a later task, or by hand).

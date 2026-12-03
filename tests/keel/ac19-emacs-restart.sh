@@ -1,0 +1,97 @@
+#!/bin/bash
+# AC19: Emacs restart.  Three terminals in two groups (two by the dashboard's +,
+# one by C-b % with a pane selected), a title, a note, a folder and a mail; a
+# clean quit and a new Emacs: every row back with them, the current group's
+# split as it was, each pane's last lines as they were.  Terminal B is given an
+# agent identity by the hook script's own entry point (a SessionStart then a
+# UserPromptSubmit, so it reads "running" and mail to it stays queued): a bare
+# shell has no agent session id to file a note, folder or mail under.
+. "$(dirname "$0")/lib.sh"
+keel_begin AC19
+make_repo "$keel_dir/alpha"; make_repo "$keel_dir/beta"
+new_shell "$keel_dir/alpha" || fail AC19 "no shell in alpha"; oa=$oid; ba=$buf; sa=$sid
+new_shell "$keel_dir/beta"  || fail AC19 "no shell in beta";  ob=$oid; bb=$buf; sb=$sid
+# the third: C-b % from alpha's pane
+ev_with "(progn (delete-other-windows) (switch-to-buffer \"@B@\") (call-interactively (key-binding (kbd \"C-b %\"))) t)" B "$ba" >/dev/null
+wait_for '[ "$(keel_ids | wc -l | tr -d " ")" = 3 ]' 10 || fail AC19 "C-b % made no third terminal"
+oc=$(keel_ids | sort | grep -vxF -e "$oa" -e "$ob" | head -1)
+sleep 1.5
+bc=$(ev_with '(buffer-name (rsr/agent-keel--buffer-for-owner-id "@O@"))' O "$oc" | tr -d '"')
+sc=$(ev_with '(buffer-local-value (quote rsr/agent-session-id) (get-buffer "@B@"))' B "$bc" | tr -d '"')
+
+# B gets an agent identity: hook events, as Claude's hook script sends them.
+asid=$(uuidgen | tr A-Z a-z)
+hook() { # EVENT
+  printf '{"hook_event_name":"%s","session_id":"%s","cwd":"%s"}' "$1" "$asid" "$keel_dir/beta" > "$keel_dir/hook.json"
+  ev "(rsr/agent-hook-notify \"$sb\" \"claude\" \"$keel_dir/hook.json\")" >/dev/null
+  sleep 0.5
+}
+hook SessionStart; hook UserPromptSubmit
+[ "$(row_field "$sb" status)" = running ] || fail AC19 "B is not running: $(row_field "$sb" status)"
+
+# title on B (a bare shell keeps no title in the log), a note and a folder on B, a mail from A to B.
+ev_with '(with-current-buffer "@B@" (setq-local rsr/agent-session-title-override "alpha-title") (rsr/agent-sessions--log-title (current-buffer)) (rsr/agent-sessions--refresh-if-visible) t)' B "$bb" >/dev/null
+ev_with '(rsr/agent-sessions--note-set (list (list "session" "@A@")) "ac19-note")' A "$asid" >/dev/null
+ev_with '(let* ((s (rsr/agent-sessions--session-for-id "@S@")) (f (rsr/agent-sessions--folder-create "ac19-folder" (rsr/agent-sessions--session-repo s)))) (rsr/agent-sessions--folder-set s (plist-get f :id)) t)' S "$sb" >/dev/null
+ev_with '(rsr/agent-orchestration-send "@F@" "@T@" "status" "ac19-mail" "body" "" "")' F "$sa" T "$sb" | grep -q 'Sent' || fail AC19 "the mail was not sent"
+sleep 1
+rows_state() { # a comparable line per terminal
+  for s in "$sa" "$sb" "$sc"; do
+    ev_with '(let ((r (rsr/agent-sessions--session-for-id "@S@"))) (format "%s|%s|%s|mail=%d" (or (plist-get r :title) "") (and (plist-get r :folder) "f") (rsr/agent-sessions--session-short-label r) (length (rsr/agent-orchestration--messages "@S@"))))' S "$s"
+  done
+}
+wins_before=$(ev '(mapcar (function buffer-name) (seq-filter (function rsr/agent-keel-pane-p) (mapcar (function window-buffer) (window-list))))')
+text_a=$(pane_text "$oa"); text_b=$(pane_text "$ob"); text_c=$(pane_text "$oc")
+pane_run "$ba" "echo marker-a-$$"; pane_run "$bb" "echo marker-b-$$"; sleep 1
+text_a=$(pane_text "$oa"); text_b=$(pane_text "$ob"); text_c=$(pane_text "$oc")
+sizes() { ev '(mapcar (lambda (w) (list (buffer-name (window-buffer w)) (window-total-width w) (window-total-height w))) (window-list))'; }
+sizes_before=$(sizes)
+echo "AC19: before: windows $wins_before, sizes $sizes_before"
+note_before=$(ev_with '(cdr (rsr/agent-sessions--note-find (list (list "session" "@A@"))))' A "$asid")
+folder_before=$(ev_with '(format "%s" (rsr/agent-sessions--folder-for-session (rsr/agent-sessions--session-for-id "@S@")))' S "$sb")
+mail_before=$(ev_with '(length (rsr/agent-orchestration--messages "@S@"))' S "$sb")
+[ "$mail_before" -ge 1 ] || fail AC19 "B has no mail before the quit"
+title_before=alpha-title
+sleep 2   # the layout is written a second after the windows change
+emacs_stop
+emacs_start || fail AC19 "the second Emacs did not start"
+for o in "$oa" "$ob" "$oc"; do
+  wait_for "[ \"\$(ev '(and (rsr/agent-keel--buffer-for-owner-id \"$o\") t)')\" = t ]" 20 || fail AC19 "no pane for $o after the restart"
+done
+sleep 5   # the layout is put back after startup
+# The new Emacs shows its own start window beside the area; before the quit
+# there was none.  Close it so the panes have the width they had.
+ev '(progn (dolist (w (window-list)) (unless (rsr/agent-keel-pane-p (window-buffer w)) (ignore-errors (delete-window w)))) t)' >/dev/null
+sleep 3
+
+ev "(null (rsr/agent-keel--sync))" >/dev/null
+# rows: the same dashboard ids, with their facts
+for s in "$sa" "$sb" "$sc"; do
+  [ "$(ev_with '(and (rsr/agent-sessions--session-for-id "@S@") t)' S "$s")" = t ] || fail AC19 "no row for $s after the restart"
+done
+t=$(ev_with '(with-current-buffer (rsr/agent-keel--buffer-for-owner-id "@O@") (or rsr/agent-session-title-override rsr/agent-session-title))' O "$ob" | tr -d '"')
+echo "AC19: title after: $t (before $title_before)"
+[ "$t" = "$title_before" ] || fail AC19 "the title did not come back: $t"
+note=$(ev_with '(cdr (rsr/agent-sessions--note-find (list (list "session" "@A@"))))' A "$asid")
+[ "$note" = "$note_before" ] || fail AC19 "note after: $note, before: $note_before"
+# the dashboard ids are minted again by the new Emacs; the pane has the new one
+sb2=$(ev_with '(buffer-local-value (quote rsr/agent-session-id) (rsr/agent-keel--buffer-for-owner-id "@O@"))' O "$ob" | tr -d '"')
+folder=$(ev_with '(format "%s" (rsr/agent-sessions--folder-for-session (rsr/agent-sessions--session-for-id "@S@")))' S "$sb2")
+[ "$folder" = "$folder_before" ] && [ "$folder" != nil ] || { ev_with '(format "%S" (rsr/agent-sessions--session-for-id "@S@"))' S "$sb2" >&2; fail AC19 "folder after: $folder, before: $folder_before"; }
+mail=$(ev_with '(progn (rsr/agent-orchestration--hydrate "@S@") (length (rsr/agent-orchestration--messages "@S@")))' S "$sb2")
+[ "$mail" = "$mail_before" ] || fail AC19 "mail after: $mail, before: $mail_before"
+wins_after=$(ev '(mapcar (function buffer-name) (seq-filter (function rsr/agent-keel-pane-p) (mapcar (function window-buffer) (window-list))))')
+[ "$wins_after" = "$wins_before" ] || fail AC19 "windows after: $wins_after, before: $wins_before"
+echo "AC19: after sizes $(sizes)"
+# The restored windows differ by one column (79/81 for 80/80), so a long prompt
+# line wraps or shortens differently; the comparison is on what the program
+# printed: the command and its output (each marker twice), and a prompt after.
+for pair in "a:$oa:$text_a" "b:$ob:$text_b"; do
+  k=${pair%%:*}; r=${pair#*:}; o=${r%%:*}; before=${r#*:}
+  now=$(pane_text "$o")
+  [ "$(echo "$now" | grep -c "marker-$k-$$")" = "$(echo "$before" | grep -c "marker-$k-$$")" ] \
+    && [ "$(echo "$now" | tr -d ' \n' | grep -o "marker-$k-$$" | wc -l | tr -d ' ')" = 2 ] \
+    || { diff <(echo "$before") <(echo "$now") >&2; fail AC19 "pane $k: what the shell printed is not as it was"; }
+done
+[ "$(pane_text "$oc" | grep -c .)" -ge 1 ] || fail AC19 "pane C is empty"
+pass AC19

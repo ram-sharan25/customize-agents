@@ -304,3 +304,27 @@ pane_count() {
             (while (string-match \"$2\" s p) (setq n (1+ n) p (match-end 0)))
             n)))" | tr -d '"'
 }
+
+# --- helpers added with the Task 29 scripts ----------------------------------
+
+# detach_pane OID: kill the pane's buffer answering "n" (the terminal keeps
+# running), then wait for the adoption that follows at once; sets $buf to the
+# new pane's buffer.
+detach_pane() {
+  ev "(let ((b (rsr/agent-keel--buffer-for-owner-id \"$1\")))
+        (cl-letf (((symbol-function 'yes-or-no-p) (lambda (&rest _) nil))) (kill-buffer b)) t)" >/dev/null
+  wait_for "[ \"\$(ev '(and (rsr/agent-keel--buffer-for-owner-id \"$1\") t)')\" = t ]" 10 || return 1
+  buf=$(ev "(buffer-name (rsr/agent-keel--buffer-for-owner-id \"$1\"))" | tr -d '"')
+  sleep 1
+}
+
+# pane_all OID: the whole text of the pane's buffer (squeezed like pane_text).
+pane_all() {
+  ev "(let ((b (rsr/agent-keel--buffer-for-owner-id \"$1\")))
+        (rsr/agent-keel-sync-screen b)
+        (with-current-buffer b
+          (mapconcat (lambda (l) (replace-regexp-in-string \"  +\" \" \" (string-trim-right l)))
+                     (split-string (buffer-substring-no-properties (point-min) (point-max)) \"\\n\") \"\\n\")))" \
+    | sed -e 's/\\n/\
+/g' -e 's/\\"/"/g' -e 's/^"//' -e 's/"$//'
+}
