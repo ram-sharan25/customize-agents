@@ -1,33 +1,81 @@
 #!/bin/bash
 # AC22: the keys.  C-b % and C-b " split and open a new terminal in the same
-# directory, each with a dashboard row; C-b s the chooser; C-b f the group and
-# project list (a project with no group opens a shell in that repository);
-# C-x 2, 3, 1; C-b C-b sends a literal C-b; a user binding added to the prefix
-# map works.  The keys are called through `key-binding' with the pane current,
+# directory, each with a dashboard row; C-b c, n and p make and cycle the
+# terminals of one repository; C-b s the chooser (repositories and terminals);
+# C-b f the sessionizer, from Magit's repositories and Projectile's known
+# projects, never a disk search (AC9); C-x 2, 3, 1; C-b C-b sends a literal
+# C-b; a user binding added to the prefix map works.  The keys are called through `key-binding' with the pane current,
 # so the pane's own keymap is what is looked up.  Task 31 types them in a
 # graphical Emacs.
 . "$(dirname "$0")/lib.sh"
 keel_begin AC22
 make_repo "$keel_dir/alpha"
 new_shell "$keel_dir/alpha" || fail AC22 "no shell"; o1=$oid; b1=$buf; s1=$sid
+mkdir -p "$keel_dir/beta"; make_repo "$keel_dir/beta"
+new_shell "$keel_dir/beta" || fail AC22 "no shell in beta"; bb=$buf
 
 # key BUF SEQ: run the command SEQ is bound to, in the pane BUF, selected.
 key() { ev_with "(progn (select-window (or (get-buffer-window \"@B@\" t) (progn (switch-to-buffer \"@B@\") (selected-window))))
                    (call-interactively (key-binding (kbd \"@K@\"))) t)" B "$1" K "$(elisp_str "$2")" >/dev/null; }
 bound() { ev_with "(with-current-buffer \"@B@\" (format \"%s\" (key-binding (kbd \"@K@\"))))" B "$b1" K "$(elisp_str "$1")" | tr -d '"'; }
 for kb in "C-b %:rsr/agent-keel-split-right" 'C-b ":rsr/agent-keel-split-below' "C-b s:rsr/agent-keel-choose" \
-          "C-b f:rsr/agent-keel-sessionizer" "C-b C-b:rsr/agent-keel-send-prefix" "C-b c:rsr/agent-keel-new-arrangement" \
-          "C-b n:rsr/agent-keel-next-arrangement" "C-b p:rsr/agent-keel-previous-arrangement"; do
+          "C-b f:rsr/agent-keel-sessionizer" "C-b C-b:rsr/agent-keel-send-prefix" "C-b c:rsr/agent-keel-new-terminal" \
+          "C-b n:rsr/agent-keel-next-terminal" "C-b p:rsr/agent-keel-previous-terminal" "C-b x:rsr/agent-keel-kill-pane"; do
   [ "$(bound "${kb%%:*}")" = "${kb#*:}" ] || fail AC22 "${kb%%:*} is bound to $(bound "${kb%%:*}")"
 done
-echo "AC22: the eight C-b keys are bound"
+echo "AC22: the nine C-b keys are bound"
+
+# --- C-b c, n, p: the terminals of the repository -----------------------------
+# Three terminals of alpha (A, T2, T3) and one of beta.  The window-wise
+# checks run with the splits above gone: A beside notes.txt.
+new_shell "$keel_dir/alpha" || fail AC22 "no shell T2"; b2t=$buf
+new_shell "$keel_dir/alpha" || fail AC22 "no shell T3"; b3t=$buf
+echo notes > "$keel_dir/notes.txt"
+notes_rec() { win_record | awk 'index($0, "notes.txt ") == 1'; }
+ev "(progn (select-window (window-main-window))
+           (delete-other-windows (window-main-window))
+           (find-file \"$keel_dir/notes.txt\")
+           (set-window-buffer (split-window (selected-window) nil 'right) (get-buffer \"$b1\"))
+           t)" >/dev/null
+[ "$(shown_panes)" = "$b1" ] || fail AC22 "A is not alone on screen: [$(shown_panes)]"
+notes0=$(notes_rec); [ -n "$notes0" ] || { win_record >&2; fail AC22 "no notes window"; }
+cur=$b1
+for want in "$b2t" "$b3t" "$b1"; do
+  pane_key "$cur" "C-b n"; sleep 0.5
+  [ "$(shown_panes)" = "$want" ] || fail AC22 "C-b n from $cur shows [$(shown_panes)], wanted $want"
+  [ "$(notes_rec)" = "$notes0" ] || fail AC22 "C-b n changed the notes window"
+  [ "$(shown_panes)" != "$bb" ] || fail AC22 "C-b n showed the beta pane"
+  cur=$want
+done
+echo "AC22: C-b n went T2, T3, A and never beta"
+# T2 already in a third window: C-b n from A jumps there.
+ev "(progn (set-window-buffer (split-window (get-buffer-window \"$b1\" t) nil 'below) (get-buffer \"$b2t\")) t)" >/dev/null
+rec0=$(win_record)
+pane_key "$b1" "C-b n"; sleep 0.5
+[ "$(ev '(buffer-name (window-buffer (selected-window)))' | tr -d '"')" = "$b2t" ] || fail AC22 "C-b n did not jump to T2's window"
+[ "$(win_record)" = "$rec0" ] || fail AC22 "C-b n to a shown terminal changed the windows"
+# C-b c: a new shell of alpha, in A's window, with a row.
+ev "(progn (delete-other-windows (window-main-window)) (set-window-buffer (selected-window) (get-buffer \"$b1\")) t)" >/dev/null
+before=$(keel_ids | sort)
+pane_key "$b1" "C-b c"
+wait_for "[ \"\$(keel_ids | wc -l | tr -d ' ')\" -gt $(echo "$before" | grep -c .) ]" 10 || fail AC22 "C-b c started no terminal"
+sleep 1
+oc=$(comm -13 <(echo "$before") <(keel_ids | sort) | head -1)
+cwdc=$(keel list | awk -v id="$oc" '$1==id{for(i=1;i<=NF;i++) if($i=="--"){print $(i-1)}}')
+case "$cwdc" in *"/alpha"|*"/alpha/") ;; *) fail AC22 "C-b c: the new terminal's cwd is $cwdc, wanted alpha" ;; esac
+bc=$(ev_with '(buffer-name (rsr/agent-keel--buffer-for-owner-id "@O@"))' O "$oc" | tr -d '"')
+[ "$(shown_panes)" = "$bc" ] || fail AC22 "C-b c: the new shell is not in A's window: [$(shown_panes)]"
+sc=$(ev_with '(buffer-local-value (quote rsr/agent-session-id) (get-buffer "@B@"))' B "$bc" | tr -d '"')
+[ "$(ev_with '(and (rsr/agent-sessions--session-for-id "@S@") t)' S "$sc")" = t ] || fail AC22 "C-b c: no dashboard row"
+echo "AC22: C-b c made $oc under alpha"
 
 ev "(progn (delete-other-windows) (switch-to-buffer \"$b1\") t)" >/dev/null
 # C-b %: a new terminal, a row, the same directory, a window beside.
-before=$(keel_ids | sort | wc -l | tr -d ' ')
+ids0=$(keel_ids | sort)
+before=$(echo "$ids0" | wc -l | tr -d ' ')
 key "$b1" "C-b %"
 wait_for "[ \"\$(keel_ids | wc -l | tr -d ' ')\" -gt $before ]" 10 || fail AC22 "C-b % started no terminal"
-o2=$(comm -13 <(printf '%s\n' "$o1") <(keel_ids | sort) | head -1)
+o2=$(comm -13 <(echo "$ids0") <(keel_ids | sort) | head -1)
 sleep 1
 [ "$(ev '(length (window-list))')" = 2 ] || fail AC22 "C-b % left $(ev '(length (window-list))') windows"
 s2=$(ev_with '(buffer-local-value (quote rsr/agent-session-id) (rsr/agent-keel--buffer-for-owner-id "@O@"))' O "$o2" | tr -d '"')
@@ -35,12 +83,13 @@ s2=$(ev_with '(buffer-local-value (quote rsr/agent-session-id) (rsr/agent-keel--
 cwd2=$(keel list | awk -v id="$o2" '$1==id{for(i=1;i<=NF;i++) if($i=="--"){print $(i-1)}}')
 case "$cwd2" in *"/alpha"|*"/alpha/") ;; *) fail AC22 "C-b %: the new terminal's cwd is $cwd2, wanted alpha" ;; esac
 # C-b ": below
-before=$(keel_ids | wc -l | tr -d ' ')
+ids1=$(keel_ids | sort)
+before=$(echo "$ids1" | wc -l | tr -d ' ')
 key "$b1" 'C-b "'
 wait_for "[ \"\$(keel_ids | wc -l | tr -d ' ')\" -gt $before ]" 10 || fail AC22 'C-b " started no terminal'
 sleep 1
 [ "$(ev '(length (window-list))')" = 3 ] || fail AC22 "C-b \" left $(ev '(length (window-list))') windows"
-o3=$(keel_ids | sort | grep -vxF -e "$o1" -e "$o2" | head -1)
+o3=$(comm -13 <(echo "$ids1") <(keel_ids | sort) | head -1)
 s3=$(ev_with '(buffer-local-value (quote rsr/agent-session-id) (rsr/agent-keel--buffer-for-owner-id "@O@"))' O "$o3" | tr -d '"')
 [ "$(ev_with '(and (rsr/agent-sessions--session-for-id "@S@") t)' S "$s3")" = t ] || fail AC22 'C-b ": no dashboard row for the new terminal'
 echo "AC22: C-b % and C-b \" made $o2 and $o3 with rows"
@@ -55,23 +104,57 @@ ev '(progn (delete-other-windows) t)' >/dev/null; [ "$(ev '(length (window-list)
 
 # C-b s: the chooser, with completing-read bound to take a terminal.
 cands=$(ev_with "(progn (switch-to-buffer \"@B@\") (let (seen) (cl-letf (((symbol-function (quote completing-read)) (lambda (_p coll &rest _) (setq seen (all-completions \"\" coll)) (car (last seen))))) (call-interactively (key-binding (kbd \"C-b s\")))) (format \"%S\" seen)))" B "$b1")
-echo "$cands" | grep -q 'group alpha' || fail AC22 "the chooser lacks the group alpha: $cands"
+echo "$cands" | grep -q 'repository alpha' || fail AC22 "the chooser lacks repository alpha: $cands"
+echo "$cands" | grep -q 'repository beta' || fail AC22 "the chooser lacks repository beta: $cands"
 echo "$cands" | grep -q 'terminal ' || fail AC22 "the chooser lists no terminal: $cands"
+echo "$cands" | grep -q 'group' && fail AC22 "the chooser still lists a group: $cands"
 
-# C-b f: groups and the Git projects under the roots; pick a project with no group.
-mkdir -p "$keel_dir/roots"; make_repo "$keel_dir/roots/newproj"
-before=$(keel_ids | wc -l | tr -d ' ')
-cands=$(ev_with "(let ((rsr/agent-keel-project-roots (list \"@R@\")) seen)
-   (switch-to-buffer \"@B@\")
-   (cl-letf (((symbol-function (quote completing-read)) (lambda (_p coll &rest _) (setq seen (all-completions \"\" coll)) (seq-find (lambda (c) (string-match-p \"project .*newproj\" c)) seen))))
+# --- AC9: C-b f, from Magit's and Projectile's lists --------------------------
+# sess_cands PICK-REGEXP: C-b f with completing-read capturing the candidates
+# and answering the first one matching PICK-REGEXP; prints the candidates.
+sess_cands() {
+  ev_with "(let (seen) (switch-to-buffer \"@B@\")
+   (cl-letf (((symbol-function (quote completing-read)) (lambda (_p coll &rest _) (setq seen (all-completions \"\" coll)) (seq-find (lambda (c) (string-match-p \"@P@\" c)) seen))))
      (call-interactively (key-binding (kbd \"C-b f\"))))
-   (format \"%S\" seen))" R "$keel_dir/roots" B "$b1")
-echo "$cands" | grep -q 'group alpha' || fail AC22 "C-b f lacks the group alpha: $cands"
-echo "$cands" | grep -q 'project .*newproj' || fail AC22 "C-b f lacks the project newproj: $cands"
-wait_for "[ \"\$(keel_ids | wc -l | tr -d ' ')\" -gt $before ]" 10 || fail AC22 "picking a project started no shell"
-new=$(keel_ids | sort | tail -1)
-keel list | grep -q "newproj" || fail AC22 "no terminal in newproj: $(keel list)"
-echo "AC22: C-b f opened a shell in newproj"
+   (format \"%S\" seen))" B "$b1" P "$1"
+}
+[ "$(ev "(featurep 'projectile)")" = nil ] || fail AC22 "Projectile is loaded before the Projectile step"
+mkdir -p "$keel_dir/roots"; make_repo "$keel_dir/roots/newproj"
+ev "(progn (setq magit-repository-directories (quote ((\"$keel_dir/roots\" . 1)))) t)" >/dev/null
+before=$(keel_ids | wc -l | tr -d ' ')
+ev "(with-current-buffer \"*Messages*\" (goto-char (point-max)) (point))" >/dev/null
+cands=$(sess_cands "NOMATCH-AT-ALL")
+echo "$cands" | grep -q 'repository alpha' || fail AC22 "C-b f lacks repository alpha: $cands"
+echo "$cands" | grep -q 'project .*roots/newproj' || fail AC22 "C-b f lacks the project newproj: $cands"
+[ "$(ev "(with-current-buffer \"*Messages*\" (and (string-match-p \"error\" (buffer-string)) t))")" = nil ] || fail AC22 "an error is in *Messages* after C-b f"
+echo "AC22: C-b f lists alpha and newproj with Projectile not loaded"
+
+mkdir -p "$keel_dir/elsewhere"; make_repo "$keel_dir/elsewhere/other"
+printf '("%s/elsewhere/other/")\n' "$keel_dir" > "$keel_dir/projectile-bookmarks.eld"
+ev "(progn (require 'projectile) (projectile-load-known-projects) t)" >/dev/null
+cands=$(sess_cands "project .*elsewhere/other")
+echo "$cands" | grep -q 'project .*roots/newproj' || fail AC22 "C-b f lost newproj after Projectile loaded: $cands"
+echo "$cands" | grep -q 'project .*elsewhere/other' || fail AC22 "C-b f lacks the Projectile project other: $cands"
+[ "$(ev "(seq-some (lambda (p) (string-match-p \"find\" (process-name p))) (process-list))")" = nil ] || fail AC22 "a find process exists"
+grep -q '"find"' "$KEEL_WORKTREE/emacs/agent-sessions/agent-sessions-keel-layout.el" && fail AC22 "the layout file still names \"find\""
+wait_for "keel list | grep -q 'elsewhere/other'" 10 || fail AC22 "picking other started no shell there: $(keel list)"
+oo=$(keel list | awk '/elsewhere\/other/{print $1; exit}')
+bo=$(ev_with '(buffer-name (rsr/agent-keel--buffer-for-owner-id "@O@"))' O "$oo" | tr -d '"')
+so=$(ev_with '(buffer-local-value (quote rsr/agent-session-id) (get-buffer "@B@"))' B "$bo" | tr -d '"')
+[ "$(ev_with '(and (rsr/agent-sessions--session-for-id "@S@") t)' S "$so")" = t ] || fail AC22 "the shell in other has no row"
+echo "AC22: C-b f saw Projectile's project, ran no find, and opened a shell in other"
+
+# Speed: 81 repositories under Magit's directory and 91 known projects.
+mkdir -p "$keel_dir/many"
+for i in $(seq 1 81); do make_repo "$keel_dir/many/r$i"; done
+mkdir -p "$keel_dir/pk"
+kp=""; for i in $(seq 1 91); do mkdir -p "$keel_dir/pk/p$i"; kp="$kp \"$keel_dir/pk/p$i/\""; done
+ev "(progn (setq magit-repository-directories (quote ((\"$keel_dir/many\" . 1)))
+                 projectile-known-projects (list $kp))
+           t)" >/dev/null
+secs=$(ev '(car (benchmark-run 1 (rsr/agent-keel--sessionizer-candidates)))')
+awk -v s="$secs" 'BEGIN{exit !(s+0 < 0.1)}' || fail AC22 "the candidates took $secs seconds, wanted under 0.1"
+echo "AC22: 172 sources in $secs seconds"
 
 # C-b C-b: a literal C-b reaches the program (cat -v shows ^B).
 pane_run "$b1" "cat -v"
