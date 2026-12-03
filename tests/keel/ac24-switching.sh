@@ -77,17 +77,26 @@ for pair in "$ba:$hA" "$bs:$hS"; do
 done
 [ "$(notes_rec)" = "$notes0" ] || fail AC24 "AC1: reopening the set changed the notes window"
 
-# RET on B while B is showing elsewhere: o puts B beside, RET selects it.
-pick_split "$ba"; dash_key "$sb" o; sleep 0.5
+# RET on B while B is showing elsewhere: o puts B beside the notes, outside
+# the set's place (a window put inside the place while the set is whole is
+# saved with it, the hand-placed-window rule); RET selects it.
+pick_split notes.txt; dash_key "$sb" o; sleep 0.5
 [ "$(shown "$bb")" = t ] || fail AC24 "AC1: o did not show B"
 n1=$(wcount)
 pick_window "$bb"; ret "$sb"
 [ "$(selected_buf)" = "$bb" ] || fail AC24 "AC1: RET on B selected $(selected_buf), wanted $bb"
 [ "$(wcount)" = "$n1" ] || fail AC24 "AC1: window count $n1 became $(wcount)"
+[ "$(sorted_panes)" = "$(sorted_of "$ba" "$bs" "$bb")" ] || fail AC24 "AC1: o moved the set: [$(shown_panes)]"
+ev_with '(progn (delete-window (get-buffer-window "@B@" t)) t)' B "$bb" >/dev/null
 
 # --- AC8: the group as a label --------------------------------------------
-layout; open_right "$sa"     # the set of A and S, in the right-hand place
+# The set of A and S is used last in alpha, then hidden by B in the right-hand
+# place: a terminal on screen would only be jumped to.
+layout; open_right "$sa"
 ev_with '(progn (select-window (get-buffer-window "@A@" t)) (select-window keel-test-notes) t)' A "$ba" >/dev/null
+pick_window "$ba"; ret "$sb"
+[ "$(shown_panes)" = "$bb" ] || fail AC24 "AC8: B did not replace the set: [$(shown_panes)]"
+rec_b=$(rec_of "$bb")
 ev '(progn (defvar keel-test-cands nil)
            (defun keel-test-capture (_p coll &rest _) (setq keel-test-cands (all-completions "" coll)))
            (advice-add (quote completing-read) :before (function keel-test-capture)) t)' >/dev/null
@@ -95,9 +104,10 @@ stub_read "repository alpha"
 ev '(progn (select-window keel-test-notes) (rsr/agent-keel-choose) t)' >/dev/null; sleep 0.5
 unstub_read
 ev '(advice-remove (quote completing-read) (function keel-test-capture))' >/dev/null
-shows=$(ev '(buffer-name (window-buffer keel-test-notes))' | tr -d '"')
-[ "$shows" = "$ba" ] || fail AC24 "AC8: the notes window shows $shows, wanted $ba"
-[ "$(shown "$bs")" = t ] || fail AC24 "AC8: the set's other pane S is not shown"
+# the set comes back in the window the chooser was used from; B stays
+[ "$(sorted_panes)" = "$(sorted_of "$ba" "$bs" "$bb")" ] || fail AC24 "AC8: the chooser shows [$(shown_panes)], wanted A, S and B"
+[ "$(shown notes.txt)" = nil ] || fail AC24 "AC8: the set did not go into the notes window"
+[ "$(rec_of "$bb")" = "$rec_b" ] || fail AC24 "AC8: the chooser moved B's window"
 cands=$(ev '(mapconcat (function identity) keel-test-cands "\n")' | sed -e 's/^"//' -e 's/"$//')
 echo "AC24: chooser candidates: $cands"
 echo "$cands" | grep -q 'repository alpha' || fail AC24 "AC8: no repository alpha in the chooser"
