@@ -890,6 +890,10 @@ Terminals another running Emacs holds are left to it.  Returns the new panes."
       (rsr/agent-sessions--log-close-row rsr/agent-session--log-row "crash")
       (setq-local rsr/agent-session--log-row nil))))
 
+(defvar rsr/agent-keel--reconcile-pending nil
+  "Non-nil when startup could not reach the owner to sort the records.
+The first sync that reaches it does so instead.")
+
 (defun rsr/agent-keel--sync ()
   "Bring the panes in line with the owner's terminals; the sync timer's body.
 A changed instance id means the owner restarted: panes on terminals it no
@@ -910,7 +914,10 @@ to it.  Nothing escapes: an unreachable owner is nil."
                                     (rsr/agent-keel--panes))))
               (mapc #'rsr/agent-keel--gone gone)
               (message "keel restarted: %d terminal(s) gone" (length gone)))
-            (rsr/agent-keel--reconcile-records ids nil))
+            (unless rsr/agent-keel--reconcile-pending
+              (rsr/agent-keel--reconcile-records ids nil)))
+          (when rsr/agent-keel--reconcile-pending
+            (rsr/agent-keel--reconcile-at-startup ids))
           (let (orphans)
             (dolist (info terminals)
               (if-let* ((buf (rsr/agent-keel--buffer-for-owner-id (alist-get 'id info))))
@@ -1151,20 +1158,26 @@ The last chance at exit; the directories are asked of the owner first."
   (when (fboundp 'rsr/agent-keel-save-layout)
     (ignore-errors (rsr/agent-keel-save-layout))))
 
+(defun rsr/agent-keel--reconcile-at-startup (listed-ids)
+  "Sort the records against LISTED-IDS, the owner's first answer since startup.
+The first start that keeps ended records ends every older one; after it, a
+record the owner does not list was lost with an earlier owner."
+  (let* ((db (rsr/agent-keel--db-ensure))
+         (first (null (rsr/agent-sessions--meta-get db "keel_records_v2"))))
+    (rsr/agent-keel--reconcile-records listed-ids first)
+    (when first (rsr/agent-sessions--meta-set db "keel_records_v2" 1))
+    (setq rsr/agent-keel--reconcile-pending nil)))
+
 (defun rsr/agent-keel-startup ()
   "Pick up the owner's terminals and keep the panes in line with them.
 The records the owner no longer lists are sorted into ended and lost."
-  (let ((db (rsr/agent-keel--db-ensure)))
-    (rsr/agent-keel-reattach)
-    ;; The first start that keeps ended records ends every older one; after
-    ;; it, a record the owner does not list was lost with an earlier owner.
-    (let ((first (null (rsr/agent-sessions--meta-get db "keel_records_v2")))
-          (reply (ignore-errors (rsr/agent-keel--call '((op . "list"))))))
-      (when reply
-        (rsr/agent-keel--reconcile-records
-         (mapcar (lambda (tm) (alist-get 'id tm)) (alist-get 'terminals reply))
-         first)
-        (when first (rsr/agent-sessions--meta-set db "keel_records_v2" 1)))))
+  (rsr/agent-keel--db-ensure)
+  (rsr/agent-keel-reattach)
+  (if-let* ((reply (ignore-errors (rsr/agent-keel--call '((op . "list"))))))
+      (rsr/agent-keel--reconcile-at-startup
+       (mapcar (lambda (tm) (alist-get 'id tm)) (alist-get 'terminals reply)))
+    ;; An owner not up yet (launchd races Emacs at login): the sync does it.
+    (setq rsr/agent-keel--reconcile-pending t))
   (when (fboundp 'rsr/agent-sessions-spool-replay)
     (rsr/agent-sessions-spool-replay))
   ;; Nothing is put on screen: the panes are there for the user to open.

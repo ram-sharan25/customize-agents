@@ -316,6 +316,7 @@ backend, and tears everything down (panes, server, directory, database)."
           (rsr/agent-sessions-terminal 'keel)
           (rsr/agent-keel--instance nil)
           (rsr/agent-keel--lost nil)
+          (rsr/agent-keel--reconcile-pending nil)
           (rsr/agent-keel--restarting nil)
           (rsr/agent-keel-test--terminals nil)
           (rsr/agent-keel-test--requests nil)
@@ -1778,6 +1779,44 @@ backend, and tears everything down (panes, server, directory, database)."
           (should (rsr/agent-keel--buffer-for-owner-id "o-live"))
           (should-not (rsr/agent-keel--lost-for-owner "o-other"))
           (should (eql (plist-get (rsr/agent-keel--recorded "o-other") :ended) 0)))))))
+
+(ert-deftest rsr/agent-keel-first-sync-finds-the-lost-terminals-startup-could-not ()
+  ;; The owner was not up yet when Emacs started.
+  (rsr/agent-keel-test--with-ghostel
+    (rsr/agent-keel-test--with-fake-owner
+      (cl-letf (((symbol-function 'process-attributes) #'ignore))
+        (rsr/agent-keel-test--startup-isolated
+          (rsr/agent-keel-test--records-v2)
+          (rsr/agent-keel-test--keel-row "o-lost" "fake-0" "g1" "/private/tmp")
+          (cl-letf (((symbol-function 'rsr/agent-keel--call)
+                     (lambda (&rest _) (error "keel: the owner is not reachable"))))
+            (rsr/agent-keel-startup))
+          (should-not rsr/agent-keel--lost)
+          (rsr/agent-keel--sync)
+          (should (equal (mapcar (lambda (l) (plist-get l :owner-id)) rsr/agent-keel--lost)
+                         '("o-lost")))
+          ;; Once only: a later sync under the same owner changes nothing.
+          (setq rsr/agent-keel--lost nil)
+          (rsr/agent-keel--sync)
+          (should-not rsr/agent-keel--lost))))))
+
+(ert-deftest rsr/agent-keel-first-sync-ends-old-records-at-a-first-start ()
+  (rsr/agent-keel-test--with-ghostel
+    (rsr/agent-keel-test--with-fake-owner
+      (cl-letf (((symbol-function 'process-attributes) #'ignore))
+        (rsr/agent-keel-test--startup-isolated
+          (rsr/agent-keel-test--keel-row "o-a" "fake-0")
+          (cl-letf (((symbol-function 'rsr/agent-keel--call)
+                     (lambda (&rest _) (error "keel: the owner is not reachable"))))
+            (rsr/agent-keel-startup))
+          (should-not (rsr/agent-sessions--meta-get (rsr/agent-keel--db-ensure)
+                                                    "keel_records_v2"))
+          (rsr/agent-keel--sync)
+          (should (eql (plist-get (rsr/agent-keel--recorded "o-a") :ended) 1))
+          (should-not rsr/agent-keel--lost)
+          (should (equal (rsr/agent-sessions--meta-get (rsr/agent-keel--db-ensure)
+                                                       "keel_records_v2")
+                         "1")))))))
 
 (ert-deftest rsr/agent-keel-startup-puts-nothing-on-screen ()
   (rsr/agent-keel-test--with-ghostel
