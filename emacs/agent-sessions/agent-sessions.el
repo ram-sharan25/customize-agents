@@ -1337,7 +1337,8 @@ closed counts as dead (`rsr/agent-sessions--sync-tmux')."
                                     (buffer-local-value 'rsr/agent-session-title buf)))
                     entries))))
      rsr/agent-session-id->buffer)
-    (nreverse entries)))
+    ;; The terminals lost with the owner: not-running rows, from memory.
+    (append (nreverse entries) (rsr/agent-keel-lost-entries))))
 
 (defun rsr/agent-sessions--sync-tmux ()
   "Bring tmux proxies up to date; return those whose windows have closed.
@@ -1492,6 +1493,10 @@ an agent reading its inbox must not fail because the database is busy."
   '((t :inherit shadow))
   "Face for the `stopped' status glyph.")
 
+(defface rsr/agent-session-status-not-running
+  '((t :inherit shadow))
+  "Face for the `not-running' status glyph.")
+
 (defface rsr/agent-session-status
   '((t :inherit font-lock-type-face))
   "Face for any other status glyph.")
@@ -1583,6 +1588,7 @@ unopened file or link), whose color must hold across the whole line."
     ('running 'rsr/agent-session-status-running)
     ('idle 'rsr/agent-session-status-idle)
     ('stopped 'rsr/agent-session-status-stopped)
+    ('not-running 'rsr/agent-session-status-not-running)
     (_ 'rsr/agent-session-status)))
 
 (defun rsr/agent-sessions--status-glyph (status)
@@ -1595,6 +1601,7 @@ window; the needs-attention and error row faces still span the whole line."
     ('stopped "○")
     ('needs-attention "●")
     ('error "✖")
+    ('not-running "◌")
     (_ " ")))
 
 (defun rsr/agent-sessions--detail (string)
@@ -1644,7 +1651,10 @@ indentation conveys the relationship."
          (face (rsr/agent-sessions--face-for status))
          (marker (propertize (concat (rsr/agent-sessions--status-glyph status) " ")
                              'font-lock-face (rsr/agent-sessions--status-face status)))
-         (title (rsr/agent-sessions--row-title (plist-get entry :title)))
+         (title (let ((title (rsr/agent-sessions--row-title (plist-get entry :title))))
+                  (if (eq status 'not-running)
+                      (propertize title 'font-lock-face 'shadow)
+                    title)))
          (branched-from (plist-get session :branched-from))
          (indent (make-string (* 2 (or depth 0)) ?\s))
          ;; A child row draws `└' in its last indent step, so the tie to the
@@ -4162,8 +4172,10 @@ reordering still find the group."
           (magit-insert-heading
             "  "
             (rsr/agent-sessions--icon 'folder)
+            ;; A not-running row is listed but not counted.
             (propertize (format "%s (%d)" (plist-get folder :name)
-                                (length members))
+                                (length (seq-remove (lambda (e) (plist-get e :lost))
+                                                    members)))
                         'font-lock-face 'magit-section-heading)
             (if-let ((label (rsr/agent-sessions--shared-at-label members)))
                 (propertize (concat "  " label)
@@ -4509,9 +4521,11 @@ replace; see `rsr/agent-sessions--display-buffer-ace-if-several'."
         ('rsr/agent-session-row
          (let* ((session (rsr/agent-sessions--session-for-id (oref section value)))
                 (buf (and session (plist-get session :buffer))))
-           (if (buffer-live-p buf)
-               (rsr/agent-sessions--show-terminal buf)
-             (message "No session at point."))))
+           (cond ((rsr/agent-keel-lost-p (oref section value))
+                  (message "Not running: R restarts it, k removes it"))
+                 ((buffer-live-p buf)
+                  (rsr/agent-sessions--show-terminal buf))
+                 (t (message "No session at point.")))))
         ('rsr/agent-session-repo
          (let* ((value (oref section value))
                 (dir (plist-get value :root)))
@@ -4827,13 +4841,24 @@ are untouched."
        (_ (rsr/agent-sessions--kill-session))))))
 
 (defun rsr/agent-sessions--kill-session ()
-  "Kill the session at point and move to a neighboring session row."
-  (let* ((session (rsr/agent-sessions--session-at-point))
+  "Kill the session at point and move to a neighboring session row.
+A not-running row is forgotten: its record ends and its row goes."
+  (let* ((section (magit-current-section))
+         (lost (and section (eq (oref section type) 'rsr/agent-session-row)
+                    (rsr/agent-keel-lost-p (oref section value))))
+         (session (rsr/agent-sessions--session-at-point))
          (buf (and session (plist-get session :buffer)))
-         (nearby-id (and (buffer-live-p buf)
+         (nearby-id (and (or lost (buffer-live-p buf))
                          (rsr/agent-sessions--nearby-session-id))))
-    (if (not (buffer-live-p buf))
-        (message "No session at point.")
+    (cond
+     (lost
+      (rsr/agent-keel-forget-lost lost)
+      (rsr/agent-sessions--refresh)
+      (when nearby-id
+        (rsr/agent-sessions--goto-session-id nearby-id)))
+     ((not (buffer-live-p buf))
+      (message "No session at point."))
+     (t
       (when (kill-buffer buf)
         ;; The terminal's kill-buffer hook refreshes the dashboard once, but
         ;; the deleted section cannot be restored and that refresh lands at
@@ -4841,7 +4866,7 @@ are untouched."
         ;; then select the adjacent surviving row by its stable session id.
         (rsr/agent-sessions--refresh)
         (when nearby-id
-          (rsr/agent-sessions--goto-session-id nearby-id))))))
+          (rsr/agent-sessions--goto-session-id nearby-id)))))))
 
 (defun rsr/agent-sessions-mark-unread (&optional unmark)
   "Mark the session at point as unread — i.e. needing attention.
@@ -5672,7 +5697,9 @@ creating one."
                               (and (buffer-live-p b)
                                    (buffer-local-value 'default-directory b))))))
                (and wp (file-equal-p wp root))))
-           (rsr/agent-sessions--live-entries)))
+           ;; A not-running row has no terminal to switch to.
+           (seq-remove (lambda (e) (plist-get e :lost))
+                       (rsr/agent-sessions--live-entries))))
          (cands
           (mapcar (lambda (entry)
                     (let* ((s (plist-get entry :session))
@@ -6739,7 +6766,8 @@ How a restored conversation is found again: the id it had when it sent a
 message is gone, but the identity it was filed under is not."
   (seq-some (lambda (entry)
               (let ((eid (plist-get entry :id)))
-                (and (equal key (rsr/agent-orchestration--mail-key
+                (and (not (plist-get entry :lost))
+                     (equal key (rsr/agent-orchestration--mail-key
                                  eid (plist-get entry :session)))
                      eid)))
             (rsr/agent-sessions--live-entries)))

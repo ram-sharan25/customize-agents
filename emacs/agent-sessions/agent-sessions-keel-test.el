@@ -1887,5 +1887,190 @@ backend, and tears everything down (panes, server, directory, database)."
       (should-not (rsr/agent-keel-lost-for-agent "o-s"))
       (should-not (rsr/agent-keel-lost-for-agent nil)))))
 
+;;; Not-running rows
+
+(defun rsr/agent-keel-test--dashboard-text ()
+  "Render the dashboard; return its text."
+  (with-current-buffer (get-buffer-create rsr/agent-sessions-buffer-name)
+    (unless (derived-mode-p 'rsr/agent-sessions-mode) (rsr/agent-sessions-mode))
+    (rsr/agent-sessions--refresh)
+    (buffer-substring-no-properties (point-min) (point-max))))
+
+(defmacro rsr/agent-keel-test--with-dashboard (&rest body)
+  "Run BODY, then kill the dashboard buffer."
+  (declare (indent 0) (debug t))
+  `(unwind-protect (progn ,@body)
+     (when-let* ((b (get-buffer rsr/agent-sessions-buffer-name)))
+       (kill-buffer b))))
+
+(defun rsr/agent-keel-test--row-sections ()
+  "The `rsr/agent-session-row' sections of the dashboard, in order."
+  (with-current-buffer rsr/agent-sessions-buffer-name
+    (let (rows)
+      (save-excursion
+        (goto-char (point-min))
+        (while (not (eobp))
+          (let ((s (magit-current-section)))
+            (when (and s (eq (oref s type) 'rsr/agent-session-row)
+                       (= (point) (oref s start)))
+              (push s rows)))
+          (forward-line 1)))
+      (nreverse rows))))
+
+(defun rsr/agent-keel-test--goto-row (id)
+  "Put point in the dashboard on the row of ID."
+  (set-buffer rsr/agent-sessions-buffer-name)
+  (goto-char (oref (seq-find (lambda (s) (equal (oref s value) id))
+                             (rsr/agent-keel-test--row-sections))
+                   start)))
+
+(defun rsr/agent-keel-test--lost-agent (repo)
+  "Record a lost agent \"o-lost\" titled \"work\" in REPO; return its entry.
+As the startup test makes one: a record under an older owner instance and a
+log row closed by a crash.  The owner must have been listed already."
+  (rsr/agent-keel-test--keel-row "o-lost" "fake-0" "myrepo" repo)
+  (sqlite-execute (rsr/agent-sessions--db)
+                  "INSERT INTO sessions (emacs_sid, agent_sid, agent_type, worktree,
+                     repo, label, title, opened_at, closed_at, close_reason)
+                   VALUES ('o-lost', 'sid-lost', 'claude', ?, ?, 'main', 'work', ?, ?,
+                           'crash')"
+                  (list repo repo (rsr/agent-sessions--now) (rsr/agent-sessions--now)))
+  (rsr/agent-keel--reconcile-records
+   (mapcar (lambda (tm) (alist-get 'id tm)) rsr/agent-keel-test--terminals) nil)
+  (should (= 1 (length rsr/agent-keel--lost)))
+  (car rsr/agent-keel--lost))
+
+(ert-deftest rsr/agent-keel-lost-terminal-is-a-not-running-row ()
+  (rsr/agent-keel-test--with-ghostel
+    (rsr/agent-keel-test--with-fake-owner
+      (cl-letf (((symbol-function 'process-attributes) #'ignore))
+        (rsr/agent-keel-test--with-dashboard
+          (let* ((repo (rsr/agent-keel-test--repo dir))
+                 (_live (rsr/agent-keel-test--open repo))
+                 (lost (rsr/agent-keel-test--lost-agent repo))
+                 (text (rsr/agent-keel-test--dashboard-text))
+                 (lines (seq-filter (lambda (l) (and (string-search "◌" l)
+                                                     (string-search "work" l)))
+                                    (split-string text "\n"))))
+            (should (= 1 (length lines)))
+            (should (= 2 (length (rsr/agent-keel-test--row-sections))))
+            (rsr/agent-keel-test--goto-row (plist-get lost :id))
+            (should (search-forward "◌" (line-end-position) t))
+            ;; The row's own face is layered under the glyph's (`--dress').
+            (should (memq 'rsr/agent-session-status-not-running
+                          (ensure-list (get-text-property (match-beginning 0)
+                                                          'font-lock-face))))))))))
+
+(ert-deftest rsr/agent-keel-gone-pane-is-not-a-row ()
+  (rsr/agent-keel-test--with-ghostel
+    (rsr/agent-keel-test--with-fake-owner
+      (cl-letf (((symbol-function 'process-attributes) #'ignore))
+        (rsr/agent-keel-test--with-dashboard
+          (let* ((buf (rsr/agent-keel-test--open (rsr/agent-keel-test--repo dir)))
+                 (id (buffer-local-value 'rsr/agent-session-id buf)))
+            (rsr/agent-keel-test--shown-beside-scratch buf)
+            (rsr/agent-keel-test--restart-owner)
+            (should (buffer-live-p buf))
+            (rsr/agent-keel-test--dashboard-text)
+            (let ((rows (seq-filter (lambda (s) (equal (oref s value) id))
+                                    (rsr/agent-keel-test--row-sections))))
+              (should (= 1 (length rows)))
+              (with-current-buffer rsr/agent-sessions-buffer-name
+                (should (eq (alist-get (marker-position (oref (car rows) start))
+                                       rsr/agent-sessions--row-status)
+                            'not-running))))))))))
+
+(ert-deftest rsr/agent-keel-not-running-rows-are-not-counted ()
+  (rsr/agent-keel-test--with-ghostel
+    (rsr/agent-keel-test--with-fake-owner
+      (cl-letf (((symbol-function 'process-attributes) #'ignore))
+        (rsr/agent-keel-test--with-dashboard
+          (let* ((repo (rsr/agent-keel-test--repo dir))
+                 (live (rsr/agent-keel-test--open repo))
+                 (live-id (buffer-local-value 'rsr/agent-session-id live))
+                 (lost (rsr/agent-keel-test--lost-agent repo))
+                 (lost-id (plist-get lost :id))
+                 (folder (plist-get (rsr/agent-sessions--folder-create
+                                     "task" (rsr/agent-sessions--canonical-path repo))
+                                    :id))
+                 (entry (seq-find (lambda (e) (equal (plist-get e :id) lost-id))
+                                  (rsr/agent-sessions--live-entries))))
+            (should entry)
+            (rsr/agent-sessions--folder-set
+             (list :agent-session-id "sid-lost" :repo-root repo) folder)
+            (with-current-buffer live
+              (setq-local rsr/agent-session--folder-id folder)
+              (setq-local rsr/agent-session--marked-unread t))
+            (let ((text (rsr/agent-keel-test--dashboard-text)))
+              (should (string-search "task (1)" text))
+              (should-not (string-search "task (2)" text)))
+            (should-not (rsr/agent-sessions--attention-p 'not-running))
+            ;; From the live row, the next row needing attention is not the lost one.
+            (rsr/agent-keel-test--goto-row live-id)
+            (let ((start (point)))
+              (rsr/agent-sessions-next-attention)
+              (should-not (equal (oref (magit-current-section) value) lost-id))
+              (goto-char (point-min))
+              (rsr/agent-sessions-next-attention)
+              (should (= (point) start)))
+            (should-not (rsr/agent-orchestration--live-id-for-key
+                         (rsr/agent-orchestration--mail-key
+                          lost-id (plist-get entry :session))))
+            ;; The other readers of the entries take the lost row in their stride.
+            (let ((offered nil)
+                  (default-directory repo))
+              (cl-letf (((symbol-function 'project-current) #'ignore)
+                        ((symbol-function 'rsr/agent-sessions--show-terminal) #'ignore)
+                        ((symbol-function 'completing-read)
+                         (lambda (_prompt coll &rest _)
+                           (setq offered coll)
+                           (car coll))))
+                (rsr/agent-session-switch-or-new))
+              (should (= 1 (length offered)))
+              (should (string-prefix-p (buffer-name live) (car offered))))
+            (should-not (seq-find (lambda (e) (plist-get e :lost))
+                                  (rsr/agent-sessions--prompt-entries nil)))))))))
+
+(ert-deftest rsr/agent-keel-ret-on-a-not-running-row-opens-nothing ()
+  (rsr/agent-keel-test--with-ghostel
+    (rsr/agent-keel-test--with-fake-owner
+      (cl-letf (((symbol-function 'process-attributes) #'ignore))
+        (rsr/agent-keel-test--with-dashboard
+          (let* ((repo (rsr/agent-keel-test--repo dir))
+                 (_live (rsr/agent-keel-test--open repo))
+                 (lost (rsr/agent-keel-test--lost-agent repo))
+                 (messages nil))
+            (rsr/agent-keel-test--dashboard-text)
+            (delete-other-windows)
+            (switch-to-buffer rsr/agent-sessions-buffer-name)
+            (rsr/agent-keel-test--goto-row (plist-get lost :id))
+            (let ((before (rsr/agent-keel-test--windows)))
+              ;; `current-message' is nil in batch; the message is caught instead.
+              (cl-letf* ((orig (symbol-function 'message))
+                         ((symbol-function 'message)
+                          (lambda (fmt &rest args)
+                            (when fmt (push (apply #'format fmt args) messages))
+                            (apply orig fmt args))))
+                (rsr/agent-sessions-jump))
+              (should (equal (rsr/agent-keel-test--windows) before))
+              (should (seq-find (lambda (m) (string-search "Not running" m))
+                                messages)))))))))
+
+(ert-deftest rsr/agent-keel-k-on-a-not-running-row-removes-it ()
+  (rsr/agent-keel-test--with-ghostel
+    (rsr/agent-keel-test--with-fake-owner
+      (cl-letf (((symbol-function 'process-attributes) #'ignore))
+        (rsr/agent-keel-test--with-dashboard
+          (let* ((repo (rsr/agent-keel-test--repo dir))
+                 (_live (rsr/agent-keel-test--open repo))
+                 (_lost (rsr/agent-keel-test--lost-agent repo)))
+            (should (string-search "work" (rsr/agent-keel-test--dashboard-text)))
+            (rsr/agent-keel-test--goto-row "o-lost")
+            (rsr/agent-sessions-kill)
+            (should-not (string-search "work" (rsr/agent-keel-test--dashboard-text)))
+            (should-not rsr/agent-keel--lost)
+            (should (eql (plist-get (rsr/agent-keel--recorded "o-lost") :ended) 1))
+            (should-not (rsr/agent-keel-test--kills))))))))
+
 (provide 'agent-sessions-keel-test)
 ;;; agent-sessions-keel-test.el ends here

@@ -998,6 +998,31 @@ become `rsr/agent-keel--lost'."
                                   (equal (plist-get l :agent-sid) agent-sid)))
                  rsr/agent-keel--lost)))
 
+(defun rsr/agent-keel-lost-entries ()
+  "A dashboard entry for each lost terminal, marked `:lost'.
+Its session has no buffer and the status `not-running'."
+  (mapcar (lambda (l)
+            (let ((wt (plist-get l :worktree)))
+              (list :id (plist-get l :id)
+                    :lost t
+                    :title (plist-get l :title)
+                    :session (list :buffer nil
+                                   :status 'not-running
+                                   :agent-type (plist-get l :agent-type)
+                                   :agent-session-id (plist-get l :agent-sid)
+                                   :repo (plist-get l :group)
+                                   :repo-root (plist-get l :repo)
+                                   :worktree (plist-get l :label)
+                                   :worktree-name
+                                   (and wt (file-name-nondirectory
+                                            (directory-file-name wt)))
+                                   :worktree-path wt
+                                   :branch nil
+                                   :updated-at nil
+                                   :last-event nil
+                                   :lost t))))
+          rsr/agent-keel--lost))
+
 (defun rsr/agent-keel-gone-pane-p (buf)
   "Non-nil when BUF is a pane whose terminal went with the owner."
   (and buf
