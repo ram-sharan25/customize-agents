@@ -6396,6 +6396,31 @@ BATCH is the plist (:left :done :failures) its steps share."
             (message "Restarted %d terminal(s)" (plist-get batch :done)))))
       (rsr/agent-sessions--refresh-if-visible))))
 
+(defun rsr/agent-sessions--take-lost-place (buf lost &optional title)
+  "Give BUF, restarted from LOST, what LOST's not-running row showed.
+TITLE, the one its session log kept, becomes an override as for a resumed
+agent; without it, LOST's title labels BUF until its program sets one.  The
+note, workflow state, links and files kept under the old terminal id move
+to BUF's."
+  (with-current-buffer buf
+    (if title
+        (setq-local rsr/agent-session-title-override title)
+      (unless rsr/agent-session-title
+        (setq-local rsr/agent-session-title (plist-get lost :title)))))
+  (let* ((new-id (buffer-local-value 'rsr/agent-session-id buf))
+         (old-id (plist-get lost :id))
+         (keys (list (list "session" new-id) (list "session" old-id))))
+    (when (and new-id old-id (not (equal new-id old-id)))
+      (rsr/agent-sessions--files-collapse keys)
+      (rsr/agent-sessions--links-collapse keys)
+      (rsr/agent-sessions--shared-paths-invalidate)
+      (let ((note (cdr (rsr/agent-sessions--note-find keys)))
+            (state (seq-some (lambda (k) (gethash k (rsr/agent-sessions--states-table)))
+                             keys)))
+        (when note (rsr/agent-sessions--note-set keys note))
+        (when state (rsr/agent-sessions--state-set keys state)))))
+  (rsr/agent-sessions--refresh-if-visible))
+
 (defun rsr/agent-sessions--restore-picked (row)
   "Resume the picker's ROW: in place of its not-running row when it has one."
   (if-let* ((lost (rsr/agent-keel-lost-for-agent (plist-get row :agent-sid))))

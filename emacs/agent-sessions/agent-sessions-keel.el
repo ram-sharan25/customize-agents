@@ -43,6 +43,7 @@
 (declare-function rsr/agent-keel--restore-job "agent-sessions-keel-layout")
 (declare-function rsr/agent-keel--group-dir "agent-sessions-keel-layout")
 (declare-function rsr/agent-sessions--never-saved-p "agent-sessions")
+(declare-function rsr/agent-sessions--take-lost-place "agent-sessions")
 (declare-function rsr/agent-tmux-checkout "agent-sessions-tmux")
 (declare-function rsr/agent-tmux-session-name "agent-sessions-tmux")
 (declare-function ghostel-window-size "ghostel")
@@ -1060,10 +1061,9 @@ Nothing is sent to the owner, which no longer has the terminal."
   "Start the lost terminal LOST again, in place of its row.
 An agent is resumed in its worktree, given PROMPT as its first prompt when
 non-nil; a shell opens in its directory, else its checkout, else its
-group's.  Either shows
-its old terminal's output above.  Its dead pane, if one is still open, is
-replaced in every window by the new one and killed.  Windows are left as
-they were.  Returns (NEW-OWNER-ID . nil), or (nil . REASON) when nothing
+group's.  Either shows its old terminal's output above and takes its row's
+title and note.  Its dead pane, if one is still open, is replaced in every
+window by the new one and killed.  Windows are left as they were.  Returns (NEW-OWNER-ID . nil), or (nil . REASON) when nothing
 was started."
   (let* ((old (plist-get lost :owner-id))
          (kind (plist-get lost :kind))
@@ -1082,6 +1082,9 @@ was started."
      (t
       (let* ((cwd (plist-get lost :cwd))
              (group (plist-get lost :group))
+             ;; An agent's comes back through `--restore-row'.
+             (log-title (and (not (eq kind 'agent))
+                             (plist-get (rsr/agent-keel--log-row-for old) :title)))
              (job (if (eq kind 'agent)
                       (list 'agent row old)
                     (list 'shell
@@ -1115,6 +1118,8 @@ was started."
               (dolist (w (get-buffer-window-list dead nil t))
                 (set-window-buffer w buf)))
             (rsr/agent-keel--kill-dead-pane dead))
+          (when-let* ((buf (rsr/agent-keel--buffer-for-owner-id new)))
+            (rsr/agent-sessions--take-lost-place buf lost log-title))
           (cons new nil))))))))
 
 (defvar rsr/agent-keel--sync-timer nil "The timer running `rsr/agent-keel--sync'.")

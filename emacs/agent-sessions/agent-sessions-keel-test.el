@@ -2220,6 +2220,47 @@ row, closed by a crash.  `rsr/agent-keel-test--reconcile' makes it lost."
               (should (equal (file-name-as-directory (alist-get 'cwd start))
                              (file-name-as-directory repo))))))))))
 
+(ert-deftest rsr/agent-keel-r-gives-a-restarted-shell-its-rows-title-and-note ()
+  (rsr/agent-keel-test--with-ghostel
+    (rsr/agent-keel-test--with-fake-owner
+      (cl-letf (((symbol-function 'process-attributes) #'ignore))
+        (rsr/agent-keel-test--with-dashboard
+          (let ((rsr/agent-sessions--notes nil)
+                (rsr/agent-sessions--states nil)
+                (rsr/agent-sessions--shared-files nil)
+                (rsr/agent-sessions--shared-links nil))
+            (rsr/agent-keel-list)
+            (rsr/agent-keel-test--lost-terminal "o-s" "/private/tmp"
+              :title "dev-server" :worktree "/private/tmp" :repo "/private/tmp")
+            (rsr/agent-keel-test--lost-terminal "o-t" "/private/tmp")
+            (sqlite-execute (rsr/agent-sessions--db)
+                            "UPDATE keel_terminals SET title = 'zsh' WHERE owner_id = 'o-t'")
+            (rsr/agent-sessions--note-set '(("session" "o-s")) "keep me")
+            (rsr/agent-keel-test--reconcile)
+            (rsr/agent-keel-test--dashboard-text)
+            (dolist (old '("o-s" "o-t"))
+              (rsr/agent-keel-test--goto-row old)
+              (rsr/agent-sessions-restore)
+              (rsr/agent-keel-test--run-restart-timers))
+            (cl-flet ((pane-of (old)
+                        (rsr/agent-keel--buffer-for-owner-id
+                         (alist-get 'id (car (rsr/agent-keel-test--started old))))))
+              ;; The log's title is the user's, kept as an override.
+              (let* ((buf (pane-of "o-s"))
+                     ;; A plain shell has no registry entry.
+                     (session (list :buffer buf)))
+                (should (equal (rsr/agent-sessions--session-title session) "dev-server"))
+                (should (equal (buffer-local-value 'rsr/agent-session-title-override buf)
+                               "dev-server"))
+                (should (equal (cdr (rsr/agent-sessions--note-find
+                                     (rsr/agent-sessions--session-note-keys session)))
+                               "keep me"))
+                (should-not (gethash '("session" "o-s") (rsr/agent-sessions--notes-table))))
+              ;; The terminal's own title only labels it until the shell sets one.
+              (let ((buf (pane-of "o-t")))
+                (should (equal (buffer-local-value 'rsr/agent-session-title buf) "zsh"))
+                (should-not (buffer-local-value 'rsr/agent-session-title-override buf))))))))))
+
 (ert-deftest rsr/agent-keel-r-restarts-an-agent-row ()
   (rsr/agent-keel-test--with-ghostel
     (rsr/agent-keel-test--with-fake-owner
