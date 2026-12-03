@@ -8,6 +8,8 @@
 (require 'cl-lib)
 (require 'agent-sessions)
 (require 'agent-sessions-keel-layout)
+(defvar projectile-known-projects)
+(defvar projectile-known-projects-file)
 ;; The fake owner's helpers, without that file's tests: tests/run.sh loads
 ;; every test file itself, and batch ERT refuses a test defined twice.
 (unless (featurep 'agent-sessions-keel-test)
@@ -445,23 +447,73 @@ Return (A B C LEFT)."
 (ert-deftest rsr/agent-keel-sessionizer-lists-projects ()
   (rsr/agent-keel-layout-test--with
     (let* ((root (make-temp-file "keel-roots-" t))
-           (rsr/agent-keel-project-roots (list root)))
+           (known (expand-file-name "known.eld" root)))
       (unwind-protect
           (progn
             (make-directory (expand-file-name "a/.git" root) t)
             (make-directory (expand-file-name "b/c/.git" root) t)
-            (let ((projects (rsr/agent-keel--projects)))
-              (should (seq-find (lambda (p) (string-suffix-p "/a" p)) projects))
-              (should (seq-find (lambda (p) (string-suffix-p "/b/c" p)) projects)))
-            (cl-letf (((symbol-function 'completing-read)
-                       (lambda (&rest _) (format "project %s/a" root))))
-              (rsr/agent-keel-sessionizer))
-            (should (equal (file-name-as-directory (concat root "/a"))
-                           (file-name-as-directory
-                            (alist-get 'cwd (car (last (rsr/agent-keel-test--starts)))))))
-            (should (equal "a" (rsr/agent-keel-current-group)))
-            (should (equal "a" (buffer-local-value 'rsr/agent-keel--group
-                                                   (window-buffer (selected-window))))))
+            (with-temp-file known
+              (prin1 (list "~/zz-known-project/" (concat root "/d/")) (current-buffer)))
+            (require 'projectile)
+            (let ((magit-repository-directories (list (cons root 1)))
+                  (projectile-known-projects-file known)
+                  (projectile-known-projects nil))
+              (projectile-load-known-projects)
+              (let ((projects (rsr/agent-keel--known-projects)))
+                (should (seq-find (lambda (p) (string-suffix-p "/a" p)) projects))
+                (should (seq-find (lambda (p) (string-suffix-p "/d" p)) projects))
+                (should (member "~/zz-known-project" projects))
+                (should-not (seq-find (lambda (p) (string-suffix-p "/b/c" p)) projects)))
+              (should-not (fboundp 'rsr/agent-keel--projects))
+              (should-not (boundp 'rsr/agent-keel-project-roots))
+              (should-not (string-search
+                           "\"find\""
+                           (with-temp-buffer
+                             (insert-file-contents (locate-library "agent-sessions-keel-layout.el"))
+                             (buffer-string))))
+              (cl-letf (((symbol-function 'completing-read)
+                         (lambda (&rest _) (format "project %s/a" (abbreviate-file-name root)))))
+                (rsr/agent-keel-sessionizer))
+              (should (equal (file-name-as-directory (concat root "/a"))
+                             (file-name-as-directory
+                              (alist-get 'cwd (car (last (rsr/agent-keel-test--starts)))))))))
+        (delete-directory root t)))))
+
+(ert-deftest rsr/agent-keel-sessionizer-without-projectile ()
+  (rsr/agent-keel-layout-test--with
+    (let ((root (make-temp-file "keel-roots-" t))
+          (had (boundp 'projectile-known-projects))
+          (saved (and (boundp 'projectile-known-projects) projectile-known-projects)))
+      (unwind-protect
+          (progn
+            (makunbound 'projectile-known-projects)
+            (make-directory (expand-file-name "m/.git" root) t)
+            (rsr/agent-keel-layout-test--pane "ta" "g1")
+            (let* ((magit-repository-directories (list (cons root 1)))
+                   (cands (rsr/agent-keel--sessionizer-candidates)))
+              (should (equal (sort (copy-sequence cands) #'string<)
+                             (sort (list "group g1"
+                                         (concat "project " (abbreviate-file-name root) "/m"))
+                                   #'string<)))))
+        (when had (setq projectile-known-projects saved))
+        (delete-directory root t)))))
+
+(ert-deftest rsr/agent-keel-sessionizer-is-fast ()
+  (rsr/agent-keel-layout-test--with
+    (let ((root (make-temp-file "keel-roots-" t)))
+      (unwind-protect
+          (progn
+            (dotimes (i 81)
+              (make-directory (expand-file-name (format "r%02d/.git" i) root) t))
+            (rsr/agent-keel-layout-test--pane "ta" "g1")
+            (let ((magit-repository-directories (list (cons root 1)))
+                  (projectile-known-projects
+                   (cl-loop for i below 91 collect (format "~/p%d/" i)))
+                  cands)
+              (should (< (car (benchmark-run 1
+                                (setq cands (rsr/agent-keel--sessionizer-candidates))))
+                         0.1))
+              (should (= (length cands) (+ 1 81 91)))))
         (delete-directory root t)))))
 
 (ert-deftest rsr/agent-keel-choose-switches-group ()

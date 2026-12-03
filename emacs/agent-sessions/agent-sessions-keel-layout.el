@@ -37,6 +37,8 @@
 (declare-function rsr/agent-sessions--buffer-for-agent-session "agent-sessions")
 (declare-function ghostel "ghostel")
 (declare-function ghostel-send-key "ghostel")
+(declare-function magit-list-repos "magit-repos")
+(defvar projectile-known-projects)
 (defvar rsr/agent-sessions-terminal)
 (defvar rsr/agent-sessions--tmux-window-options)
 (defvar rsr/agent-tmux-other-window-action)
@@ -780,25 +782,29 @@ The shell comes first: if it cannot be opened, no window is split."
            (rsr/agent-keel--enter-group (substring pick (length "group "))))
           ((cdr (assoc pick terminals)) (rsr/agent-keel-show (cdr (assoc pick terminals)))))))
 
-(defcustom rsr/agent-keel-project-roots
-  (let ((env (getenv "TMUX_SESSIONIZER_ROOTS")))
-    (if env (split-string env ":" t)
-      '("~/Workspace" "~/.config" "~/.emacs.d" "~/used-car-finder")))
-  "Directories searched for git checkouts by `rsr/agent-keel-sessionizer'."
-  :type '(repeat directory)
-  :group 'rsr/agent-sessions)
+(defun rsr/agent-keel--abbreviate-projects (dirs)
+  "DIRS as abbreviated names without a trailing slash."
+  (mapcar (lambda (d) (directory-file-name (abbreviate-file-name d))) dirs))
 
-(defun rsr/agent-keel--projects ()
-  "Checkouts under `rsr/agent-keel-project-roots', as `~/...' paths."
-  (let ((out nil))
-    (dolist (root rsr/agent-keel-project-roots)
-      (let ((dir (expand-file-name root)))
-        (when (file-directory-p dir)
-          (dolist (git (ignore-errors
-                         (process-lines "find" dir "-maxdepth" "7" "-name" ".git"
-                                        "-prune" "-print")))
-            (push (abbreviate-file-name (string-remove-suffix "/.git" git)) out)))))
-    (nreverse (delete-dups out))))
+(defun rsr/agent-keel--magit-projects ()
+  "Repositories Magit lists, abbreviated; nil when Magit is absent."
+  (when (require 'magit-repos nil t)
+    (rsr/agent-keel--abbreviate-projects (magit-list-repos))))
+
+(defun rsr/agent-keel--projectile-projects ()
+  "Projects Projectile already knows, abbreviated; never loads Projectile."
+  (and (boundp 'projectile-known-projects)
+       (rsr/agent-keel--abbreviate-projects projectile-known-projects)))
+
+(defun rsr/agent-keel--known-projects ()
+  "Magit's projects, then Projectile's, without duplicates."
+  (delete-dups (append (rsr/agent-keel--magit-projects)
+                       (rsr/agent-keel--projectile-projects))))
+
+(defun rsr/agent-keel--sessionizer-candidates ()
+  "The sessionizer's choices: every group, then every known project."
+  (append (mapcar (lambda (g) (concat "group " g)) (rsr/agent-keel--groups))
+          (mapcar (lambda (p) (concat "project " p)) (rsr/agent-keel--known-projects))))
 
 (defun rsr/agent-keel--group-has-panes-p (group)
   "Non-nil when GROUP has a pane or an arrangement."
@@ -816,8 +822,7 @@ The shell comes first: if it cannot be opened, no window is split."
 (defun rsr/agent-keel-sessionizer ()
   "Pick a group or a project checkout and show it, opening a shell if needed."
   (interactive)
-  (let* ((cands (append (mapcar (lambda (g) (concat "group " g)) (rsr/agent-keel--groups))
-                        (mapcar (lambda (p) (concat "project " p)) (rsr/agent-keel--projects))))
+  (let* ((cands (rsr/agent-keel--sessionizer-candidates))
          (pick (completing-read "Group or project: " cands nil t)))
     (cond ((string-prefix-p "group " pick)
            (rsr/agent-keel--enter-group (substring pick (length "group "))))
