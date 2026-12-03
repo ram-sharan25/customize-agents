@@ -60,7 +60,9 @@ sqlite3 "$db" "INSERT INTO keel_terminals (owner_id, id, group_name, cwd, title,
                VALUES ('lostb-owner', 'lostb', 'beta', '$keel_dir/beta', 'lostb', 'stopped', $now, 'old', 0);
                INSERT INTO sessions (emacs_sid, agent_type, worktree, opened_at)
                VALUES ('lostb', NULL, '$keel_dir/beta', $now);" || fail AC31 "could not insert the not-running row"
-ev "(rsr/agent-keel--reconcile-records (mapcar (lambda (tm) (alist-get 'id tm)) (rsr/agent-keel-list)) nil)" >/dev/null
+# the reconcile fills the lost list but draws nothing; the refresh shows the row
+ev "(progn (rsr/agent-keel--reconcile-records (mapcar (lambda (tm) (alist-get 'id tm)) (rsr/agent-keel-list)) nil)
+           (rsr/agent-sessions--refresh-if-visible) t)" >/dev/null
 alive=$(keel_alive)
 dash_key lostb R || fail AC31 "no row lostb on the dashboard"
 wait_for "[ \"\$(keel_alive)\" -gt $alive ]" 10 || fail AC31 "R on lostb started nothing: $(keel list)"
