@@ -60,7 +60,13 @@ for o in "$oa" "$ob" "$oc"; do
 done
 sleep 5   # the layout is put back after startup
 # The new Emacs shows its own start window beside the area; before the quit
-# there was none.  Close it so the panes have the width they had.
+# there was none.  The arrangement is put back in proportion into the rest
+# (two halves: widths within a column of each other).  Closing the start
+# window then lets Emacs share its columns out between the two (79/81 for
+# 80/80): Emacs's `delete-window', not the restore.
+echo "AC19: restored beside the start window: $(sizes)"
+[ "$(ev '(let ((ws (seq-filter (lambda (w) (rsr/agent-keel-pane-p (window-buffer w))) (window-list)))) (and (= (length ws) 2) (<= (abs (- (window-total-width (car ws)) (window-total-width (cadr ws)))) 1)))')" = t ] \
+  || fail AC19 "the arrangement was not put back as two halves of the area: $(sizes)"
 ev '(progn (dolist (w (window-list)) (unless (rsr/agent-keel-pane-p (window-buffer w)) (ignore-errors (delete-window w)))) t)' >/dev/null
 sleep 3
 
@@ -83,7 +89,8 @@ mail=$(ev_with '(progn (rsr/agent-orchestration--hydrate "@S@") (length (rsr/age
 wins_after=$(ev '(mapcar (function buffer-name) (seq-filter (function rsr/agent-keel-pane-p) (mapcar (function window-buffer) (window-list))))')
 [ "$wins_after" = "$wins_before" ] || fail AC19 "windows after: $wins_after, before: $wins_before"
 echo "AC19: after sizes $(sizes)"
-# The restored windows differ by one column (79/81 for 80/80), so a long prompt
+# The windows differ by one column after the start window closes (79/81 for
+# 80/80, see above), so a long prompt
 # line wraps or shortens differently; the comparison is on what the program
 # printed: the command and its output (each marker twice), and a prompt after.
 for pair in "a:$oa:$text_a" "b:$ob:$text_b"; do
@@ -94,4 +101,14 @@ for pair in "a:$oa:$text_a" "b:$ob:$text_b"; do
     || { diff <(echo "$before") <(echo "$now") >&2; fail AC19 "pane $k: what the shell printed is not as it was"; }
 done
 [ "$(pane_text "$oc" | grep -c .)" -ge 1 ] || fail AC19 "pane C is empty"
+# Whatever the widths, each pane's terminal has its window's size: the window
+# as the adapter computes it, the owner's size and the pty's (`stty size').
+for o in "$oa" "$oc"; do
+  b=$(ev_with '(buffer-name (rsr/agent-keel--buffer-for-owner-id "@O@"))' O "$o" | tr -d '"')
+  win=$(win_size "$b"); owner="$(keel_rows "$o") $(keel_cols "$o")"
+  pane_run "$b" "stty size"
+  wait_for "pane_text $o | grep -qx '$owner'" 10 || { pane_text "$o" >&2; fail AC19 "pane $o: stty size is not the owner's size $owner"; }
+  [ "$win" = "$owner" ] || fail AC19 "pane $o: window $win, owner $owner"
+  echo "AC19: pane $o: window = owner = stty = $owner"
+done
 pass AC19
