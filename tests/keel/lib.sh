@@ -411,6 +411,19 @@ pane_key() {
                   (call-interactively (key-binding (kbd \"@K@\"))) t)" B "$1" K "$(elisp_str "$2")" >/dev/null
 }
 
+# main_only: one window in the main area, selected; side windows stay.  The
+# main window is an internal window once the main area is split, so selecting
+# it fails, and delete-other-windows on it deletes only the side windows.
+main_only() {
+  ev '(let ((w (seq-find (lambda (w) (not (window-parameter w (quote window-side))))
+                         (window-list nil (quote nomini)))))
+        (select-window w)
+        (dolist (o (window-list nil (quote nomini)))
+          (unless (or (eq o w) (not (window-live-p o)) (window-parameter o (quote window-side)))
+            (delete-window o)))
+        t)' >/dev/null
+}
+
 # win_record: one line per window: the buffer's name and the window's edges,
 # from the frame's first window, so a change of selection is no change.
 win_record() {

@@ -192,7 +192,8 @@ msg_has "Nothing to restart" || fail AC20 "R on the heading again does not say \
 [ "$(keel_alive)" = 3 ] || fail AC20 "the second R on the heading started something: $(keel list)"
 
 # RET on A: A and C in two windows, in the old places
-ev "(progn (select-window (window-main-window)) (delete-other-windows (window-main-window)) (switch-to-buffer \"*scratch*\") (display-buffer-in-side-window (get-buffer \"*Agent Sessions*\") '((side . left) (slot . 0))) t)" >/dev/null
+main_only
+ev "(progn (switch-to-buffer \"*scratch*\") (display-buffer-in-side-window (get-buffer \"*Agent Sessions*\") '((side . left) (slot . 0))) t)" >/dev/null
 pick_window '*scratch*'
 ba2=$(buf_of "$na"); bc2=$(buf_of "$nc")
 dash_key "$(row_id "$ba2")" RET; sleep 1

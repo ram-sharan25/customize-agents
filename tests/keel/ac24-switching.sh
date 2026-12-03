@@ -24,9 +24,8 @@ rec_of() { win_record | awk -v n="$1" 'index($0, n " ") == 1'; }
 selected_buf() { ev '(buffer-name (window-buffer (selected-window)))' | tr -d '"'; }
 # layout: notes left, *scratch* right, the dashboard in its side window.
 layout() {
-  ev "(progn (select-window (window-main-window))
-             (delete-other-windows (window-main-window))
-             (find-file \"$keel_dir/notes.txt\")
+  main_only
+  ev "(progn (find-file \"$keel_dir/notes.txt\")
              (let ((right (split-window (selected-window) nil 'right)))
                (set-window-buffer right (get-buffer \"*scratch*\"))
                (setq keel-test-notes (selected-window)))
@@ -39,9 +38,8 @@ open_right() { pick_window '*scratch*'; ret "$1"; }
 notes_rec() { rec_of notes.txt; }
 
 # --- AC2: one place --------------------------------------------------------
-ev "(progn (select-window (window-main-window))
-           (delete-other-windows (window-main-window))
-           (find-file \"$keel_dir/notes.txt\")
+main_only
+ev "(progn (find-file \"$keel_dir/notes.txt\")
            (display-buffer-in-side-window (get-buffer \"$DASH\") '((side . left) (slot . 0)))
            t)" >/dev/null
 n0=$(wcount)

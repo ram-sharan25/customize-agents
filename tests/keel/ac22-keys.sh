@@ -32,9 +32,8 @@ new_shell "$keel_dir/alpha" || fail AC22 "no shell T2"; b2t=$buf
 new_shell "$keel_dir/alpha" || fail AC22 "no shell T3"; b3t=$buf
 echo notes > "$keel_dir/notes.txt"
 notes_rec() { win_record | awk 'index($0, "notes.txt ") == 1'; }
-ev "(progn (select-window (window-main-window))
-           (delete-other-windows (window-main-window))
-           (find-file \"$keel_dir/notes.txt\")
+main_only
+ev "(progn (find-file \"$keel_dir/notes.txt\")
            (set-window-buffer (split-window (selected-window) nil 'right) (get-buffer \"$b1\"))
            t)" >/dev/null
 [ "$(shown_panes)" = "$b1" ] || fail AC22 "A is not alone on screen: [$(shown_panes)]"
@@ -55,7 +54,8 @@ pane_key "$b1" "C-b n"; sleep 0.5
 [ "$(ev '(buffer-name (window-buffer (selected-window)))' | tr -d '"')" = "$b2t" ] || fail AC22 "C-b n did not jump to T2's window"
 [ "$(win_record)" = "$rec0" ] || fail AC22 "C-b n to a shown terminal changed the windows"
 # C-b c: a new shell of alpha, in A's window, with a row.
-ev "(progn (delete-other-windows (window-main-window)) (set-window-buffer (selected-window) (get-buffer \"$b1\")) t)" >/dev/null
+main_only
+ev "(progn (set-window-buffer (selected-window) (get-buffer \"$b1\")) t)" >/dev/null
 before=$(keel_ids | sort)
 pane_key "$b1" "C-b c"
 wait_for "[ \"\$(keel_ids | wc -l | tr -d ' ')\" -gt $(echo "$before" | grep -c .) ]" 10 || fail AC22 "C-b c started no terminal"

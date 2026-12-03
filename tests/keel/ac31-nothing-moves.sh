@@ -13,8 +13,8 @@ make_repo "$keel_dir/alpha"; make_repo "$keel_dir/beta"
 new_shell "$keel_dir/alpha" || fail AC31 "no shell in alpha"; oa=$oid; ba=$buf; sa=$sid
 split_below "$ba" || fail AC31 "no second shell in alpha"; os=$oid; bs=$buf; ss=$sid
 [ "$(set_of "$ba")" = "$(set_of "$bs")" ] && [ "$(set_of "$ba")" != nil ] || fail AC31 "A and S are not a set"
-ev "(progn (select-window (window-main-window)) (delete-other-windows (window-main-window))
-           (switch-to-buffer (find-file-noselect \"$keel_dir/notes.txt\"))
+main_only
+ev "(progn (switch-to-buffer (find-file-noselect \"$keel_dir/notes.txt\"))
            (display-buffer-in-side-window (get-buffer \"*Agent Sessions*\") '((side . left) (slot . 0))) t)" >/dev/null
 pick_window notes.txt; dash_key "$sa" RET; sleep 0.5
 [ "$(shown "$ba")" = t ] && [ "$(shown "$bs")" = t ] || fail AC31 "A and S are not both on screen: $(shown_panes)"

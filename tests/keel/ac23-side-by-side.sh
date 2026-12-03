@@ -43,7 +43,8 @@ echo "$copied" | grep -q AAAA && fail AC23 "the copy from pane B holds pane A's 
 
 # `o' on a set member makes room for the whole set.
 [ "$(set_of "$ba")" = nil ] && [ "$(set_of "$bb")" = nil ] || fail AC23 "A or B is in a set: $(set_of "$ba") $(set_of "$bb")"
-ev '(progn (select-window (window-main-window)) (delete-other-windows (window-main-window)) (switch-to-buffer "*scratch*")
+main_only
+ev '(progn (switch-to-buffer "*scratch*")
            (display-buffer-in-side-window (get-buffer "*Agent Sessions*") (quote ((side . left) (slot . 0)))) t)' >/dev/null
 pick_window '*scratch*'; dash_key "$sa" RET; sleep 0.5
 split_below "$ba"; os=$oid; bs=$buf

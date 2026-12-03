@@ -36,7 +36,8 @@ rows_state() { # a comparable line per terminal
     ev_with '(let ((r (rsr/agent-sessions--session-for-id "@S@"))) (format "%s|%s|%s|mail=%d" (or (plist-get r :title) "") (and (plist-get r :folder) "f") (rsr/agent-sessions--session-short-label r) (length (rsr/agent-orchestration--messages "@S@"))))' S "$s"
   done
 }
-ev "(progn (select-window (window-main-window)) (delete-other-windows (window-main-window)) (switch-to-buffer (get-buffer \"$ba\")) t)" >/dev/null
+main_only
+ev "(progn (switch-to-buffer (get-buffer \"$ba\")) t)" >/dev/null
 sleep 1
 wins_before=$(shown_panes)
 text_a=$(pane_text "$oa"); text_b=$(pane_text "$ob"); text_c=$(pane_text "$oc")
@@ -72,7 +73,8 @@ for s in "$sa2" "$sc2"; do
 done
 # RET on A's row: A and C in two windows as left; B is no set.
 pick_window '*scratch*'
-ev "(progn (select-window (window-main-window)) (delete-other-windows (window-main-window)) (switch-to-buffer \"*scratch*\") (display-buffer-in-side-window (get-buffer \"*Agent Sessions*\") '((side . left) (slot . 0))) t)" >/dev/null
+main_only
+ev "(progn (switch-to-buffer \"*scratch*\") (display-buffer-in-side-window (get-buffer \"*Agent Sessions*\") '((side . left) (slot . 0))) t)" >/dev/null
 dash_key "$sa2" RET; sleep 1
 [ "$(sorted_panes)" = "$(sorted_of "$ba" "$bc")" ] || fail AC19 "RET on A shows [$(shown_panes)], wanted A and C"
 [ "$(ev '(let ((ws (seq-filter (lambda (w) (rsr/agent-keel-pane-p (window-buffer w))) (window-list nil (quote nomini))))) (and (= (length ws) 2) (<= (abs (- (window-total-width (car ws)) (window-total-width (cadr ws)))) 1)))')" = t ] \

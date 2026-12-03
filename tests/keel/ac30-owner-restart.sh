@@ -66,8 +66,8 @@ wait_for "pane_text \"$ba\" | grep -q last-a-$$ && pane_text \"$bs\" | grep -q l
   || { for b in "$ba" "$bs" "$bl" "$bb"; do pane_text "$b" >&2; done; fail AC30 "the shells did not print"; }
 
 # --- on screen: notes.txt, then A and S beside it, then B ----------------------
-ev "(progn (select-window (window-main-window)) (delete-other-windows (window-main-window))
-           (switch-to-buffer (find-file-noselect \"$keel_dir/notes.txt\"))
+main_only
+ev "(progn (switch-to-buffer (find-file-noselect \"$keel_dir/notes.txt\"))
            (display-buffer-in-side-window (get-buffer \"*Agent Sessions*\") '((side . left) (slot . 0))) t)" >/dev/null
 pick_window notes.txt; dash_key "$sa" RET; sleep 0.5
 pick_split "$ba"; dash_key "$sb" o; sleep 0.5
