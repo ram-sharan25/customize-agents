@@ -348,6 +348,13 @@ nil when the owner cannot be reached."
 (defvar rsr/agent-keel--seed nil
   "An old owner id whose file seeds the next terminal opened (Task 28).")
 
+(defun rsr/agent-keel--group-of-session (session)
+  "The group of SESSION's buffer when it is a pane, else nil."
+  (when-let* ((buf (plist-get session :buffer))
+              ((buffer-live-p buf))
+              ((rsr/agent-keel-pane-p buf)))
+    (buffer-local-value 'rsr/agent-keel--group buf)))
+
 (defun rsr/agent-keel-group-of (dir)
   "The dashboard group a terminal in DIR belongs to.
 The repository's name when DIR is in a checkout, else DIR's last component."

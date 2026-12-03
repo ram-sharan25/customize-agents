@@ -965,5 +965,74 @@ backend, and tears everything down (panes, server, directory, database)."
             (should (equal (plist-get rec :title) "t")))
           (should (equal (buffer-local-value 'default-directory buf) "/private/tmp/")))))))
 
+;;; Spawning and launching
+
+(defun rsr/agent-keel-test--env-of (start)
+  "START's `env' as an alist with string keys."
+  (mapcar (lambda (kv) (cons (symbol-name (car kv)) (cdr kv)))
+          (alist-get 'env start)))
+
+(ert-deftest rsr/agent-keel-launch-spawn-opens-under-keel ()
+  (rsr/agent-keel-test--with-ghostel
+    (rsr/agent-keel-test--with-fake-owner
+      (cl-letf (((symbol-function 'process-attributes) #'ignore))
+        (let* ((repo (rsr/agent-keel-test--repo dir))
+               (parent (rsr/agent-keel-test--open repo))
+               (parent-id (buffer-local-value 'rsr/agent-session-id parent))
+               (owner-parent (buffer-local-value 'rsr/agent-keel--id parent))
+               (before (window-buffer (selected-window)))
+               result child child-id)
+          (with-current-buffer parent (setq rsr/agent-keel--group "repo"))
+          (setq result
+                (rsr/agent-sessions-launch-spawn
+                 parent-id "" repo "review-plan" "" "review-plan: x" "claude -n x"
+                 "LAUNCH_SKILL=review-plan\nEXPLORE_SLUG=x" t "brief" ""))
+          (should (string-match "\\`Opened \\(\\S-+\\) \\(\\S-+\\)\\'" result))
+          (setq child-id (match-string 2 result))
+          (setq child (gethash child-id rsr/agent-session-id->buffer))
+          (should (rsr/agent-keel-pane-p child))
+          (should (equal (match-string 1 result)
+                         (buffer-local-value 'rsr/agent-keel--id child)))
+          (let* ((start (car (last (rsr/agent-keel-test--starts))))
+                 (env (rsr/agent-keel-test--env-of start)))
+            (should-not (equal (alist-get 'id start) owner-parent))
+            (should (equal (cdr (assoc "LAUNCH_SKILL" env)) "review-plan"))
+            (should (equal (cdr (assoc "EXPLORE_SLUG" env)) "x"))
+            (should (equal (cdr (assoc "EMACS_AGENT_PARENT" env)) parent-id)))
+          (let ((oid (buffer-local-value 'rsr/agent-keel--id child)))
+            (should (rsr/agent-keel-test--wait
+                     (lambda () (= 2 (length (rsr/agent-keel-test--input-frames oid))))))
+            (should (equal (rsr/agent-keel-test--input-frames oid)
+                           '("claude -n x" "\r"))))
+          (should (equal (buffer-local-value 'rsr/agent-keel--group child) "repo"))
+          (should (eq (window-buffer (selected-window)) before)))))))
+
+(ert-deftest rsr/agent-keel-orchestration-spawn-is-hidden ()
+  (rsr/agent-keel-test--with-ghostel
+    (rsr/agent-keel-test--with-fake-owner
+      (cl-letf (((symbol-function 'process-attributes) #'ignore)
+                ((symbol-function 'rsr/agent-orchestration--ensure-trusted) #'ignore)
+                ((symbol-function 'rsr/agent-orchestration--write-brief)
+                 (lambda (&rest _) "/tmp/keel-test-brief.md")))
+        (let* ((repo (rsr/agent-keel-test--repo dir))
+               (coordinator (rsr/agent-keel-test--open repo))
+               (coordinator-id (buffer-local-value 'rsr/agent-session-id coordinator))
+               (config (current-window-configuration))
+               (before (window-buffer (selected-window)))
+               (result (rsr/agent-orchestration-spawn
+                        coordinator-id "claude" repo "do the thing" "" "")))
+          (should (string-prefix-p "Spawned" result))
+          (string-match "\\`Spawned \\(\\S-+\\)" result)
+          (let* ((worker (gethash (match-string 1 result) rsr/agent-session-id->buffer))
+                 (env (rsr/agent-keel-test--env-of
+                       (car (last (rsr/agent-keel-test--starts))))))
+            (should (rsr/agent-keel-pane-p worker))
+            (should (equal (cdr (assoc "EMACS_AGENT_ROLE" env)) "worker"))
+            (should (equal (cdr (assoc "EMACS_AGENT_COORDINATOR" env)) coordinator-id))
+            (should (equal (buffer-local-value 'rsr/agent-orchestration-coordinator worker)
+                           coordinator-id)))
+          (should (eq (window-buffer (selected-window)) before))
+          (should (compare-window-configurations config (current-window-configuration))))))))
+
 (provide 'agent-sessions-keel-test)
 ;;; agent-sessions-keel-test.el ends here

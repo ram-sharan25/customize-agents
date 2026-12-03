@@ -7535,7 +7535,13 @@ text because emacsclient's printed value is the script's only channel back."
       "Refusing to open a session with an empty command")
      (t
       (let ((buf (save-window-excursion
-                   (let ((rsr/agent-sessions-terminal 'tmux)
+                   (let ((rsr/agent-sessions-terminal
+                          (if (eq rsr/agent-sessions-terminal 'keel) 'keel 'tmux))
+                         (rsr/agent-keel--group-override
+                          (and (eq rsr/agent-sessions-terminal 'keel)
+                               (or session
+                                   (and parent (rsr/agent-keel--group-of-session parent))
+                                   (and opener (rsr/agent-keel--group-of-session opener)))))
                          (rsr/agent-tmux--target (if session (cons session cwd)
                                                    rsr/agent-tmux--target))
                          (rsr/agent-sessions--tmux-window-options
@@ -7576,7 +7582,10 @@ text because emacsclient's printed value is the script's only channel back."
             (rsr/agent-sessions--terminal-send buf command)
             (rsr/agent-sessions--refresh-if-visible)
             (format "Opened %s %s"
-                    (buffer-local-value 'rsr/agent-tmux-window buf) child-id)))))))))
+                    (if (rsr/agent-keel-pane-p buf)
+                        (buffer-local-value 'rsr/agent-keel--id buf)
+                      (buffer-local-value 'rsr/agent-tmux-window buf))
+                    child-id)))))))))
 
 ;;;; Exploration children (called from skills/explore-session/scripts/open-window.sh)
 
