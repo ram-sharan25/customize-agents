@@ -185,7 +185,9 @@ wait_for '[ "$(keel_alive)" = 3 ]' 6 || fail AC20 "R on the project heading did 
 nb=$(alive_ids | grep -vxF -e "$nc" -e "$na" | head -1)
 wait_for "pane_all $nb | tr -d ' \n' | grep -q claude--resume$asid" 15 \
   || { pane_all "$nb" >&2; fail AC20 "B's pane has no claude --resume $asid typed"; }
-[[ "$(heading_line ac20-folder)" == *"(1)"* ]] || fail AC20 "the folder heading does not read (1): $(heading_line ac20-folder)"
+# the restarted row joins its folder a moment after its pane opens
+wait_for '[[ "$(heading_line ac20-folder)" == *"(1)"* ]]' 15 \
+  || fail AC20 "the folder heading does not read (1): $(heading_line ac20-folder)"
 msg_mark
 dash_heading_key "${KEEL_PROJECT##*/}" R || fail AC20 "no heading for the project repository (second R)"
 msg_has "Nothing to restart" || fail AC20 "R on the heading again does not say \"Nothing to restart\""
