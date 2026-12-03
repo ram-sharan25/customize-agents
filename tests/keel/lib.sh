@@ -62,27 +62,28 @@ keel_cols()  { keel list | awk -v id="$1" 'NR>1 && $1==id{for(i=2;i<=NF;i++) if(
 keel_rows()  { keel list | awk -v id="$1" 'NR>1 && $1==id{for(i=2;i<=NF;i++) if($i ~ /^[0-9]+x[0-9]+$/){split($i,a,"x"); print a[2]; exit}}'; }
 
 owner_start() {
-  # test-owner.sh would run cargo in the keel repository if its sources were
-  # newer than the binary; this harness never builds there.  With a binary older
-  # than the sources it starts the owner the way test-owner.sh does, from that
-  # binary, and says so.
-  [ -x "$KEEL_SRC/target/release/keel" ] || {
-    echo "owner_start: $KEEL_SRC/target/release/keel is missing; ask for a build" >&2
+  # The owner runs from KEEL_BIN, as the CLI does, and this harness never
+  # builds: test-owner.sh would run `cargo build --release` in the keel
+  # repository when its sources are newer than the binary, and that binary is
+  # the one the user's own owner runs from.  Point KEEL_BIN at a build in
+  # another target directory to test an owner change.
+  [ -x "$KEEL_BIN" ] || {
+    echo "owner_start: $KEEL_BIN is missing; ask for a build" >&2
     return 1
   }
-  if [ -n "$(find "$KEEL_SRC/src" "$KEEL_SRC/Cargo.toml" -newer "$KEEL_SRC/target/release/keel" -print -quit)" ]; then
+  if [ "$KEEL_BIN" = "$KEEL_SRC/target/release/keel" ] &&
+     [ -n "$(find "$KEEL_SRC/src" "$KEEL_SRC/Cargo.toml" -newer "$KEEL_BIN" -print -quit)" ]; then
     echo "owner_start: NOTE the binary is older than its sources; using it as it is" >&2
-    scrub sh -c 'echo $$ > "$1"; shift; exec "$@"' _ "$keel_dir/owner.pid" \
-      "$KEEL_SRC/target/release/keel" serve --socket "$keel_dir/sock" --state-dir "$keel_dir/state" \
-      >"$keel_dir/owner.log" 2>&1 </dev/null &
-    local _
-    for _ in $(seq 50); do
-      keel list >/dev/null 2>&1 && return 0
-      sleep 0.1
-    done
-    return 1
   fi
-  bash "$KEEL_SRC/scripts/test-owner.sh" start "$keel_dir"
+  scrub sh -c 'echo $$ > "$1"; shift; exec "$@"' _ "$keel_dir/owner.pid" \
+    "$KEEL_BIN" serve --socket "$keel_dir/sock" --state-dir "$keel_dir/state" \
+    >"$keel_dir/owner.log" 2>&1 </dev/null &
+  local _
+  for _ in $(seq 50); do
+    keel list >/dev/null 2>&1 && return 0
+    sleep 0.1
+  done
+  return 1
 }
 
 owner_stop() {
