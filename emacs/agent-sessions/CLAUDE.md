@@ -157,6 +157,18 @@ is gone:
   it; it is the only way `R` and `rsr/agent-sessions-restore-previous` can offer
   it back. What would break the rule is letting it populate rows.
 
+A live row still comes only from a live buffer, and a buffer whose terminal is
+gone makes no live row. A not-running row is the one other kind: it comes from
+`keel_terminals`, read into memory (`rsr/agent-keel--lost`) at startup and when
+the sync sees the owner restarted,
+never by the render path querying the database. Its glyph `◌` and its face say it is not running, and `RET` opens
+nothing. `R` on a not-running row restarts it through
+`rsr/agent-keel--restore-job`; on a folder heading or a repository heading it
+restarts every not-running row under it, two seconds apart; elsewhere it is the
+picker, and picking a session that already has a row is the same act. A shell
+whose directory is gone restarts in its checkout, `k` on a row whose restart is
+pending cancels it, and `C-x k` on a dead pane keeps its row.
+
 One store, not three files, because the log forced the issue: it is
 append-heavy, queried by recency, and unbounded, so the old rewrite-the-file
 approach didn't fit it — and once a database existed, a second and third
@@ -550,7 +562,7 @@ change, so `C-c i l` may go one agent further back.
 ## The keel backend — terminals owned outside Emacs
 
 Files: `agent-sessions-keel.el` (the pane, the socket, adoption),
-`agent-sessions-keel-layout.el` (groups, the area, arrangements),
+`agent-sessions-keel-layout.el` (split sets, the C-b keys, the chooser and the sessionizer),
 `agent-sessions-keel-move.el` (tmux <-> keel), `agent-sessions-spool.el` (held
 events). The owner is the separate `keel` program; its protocol is in its own
 `docs/PROTOCOL.md`. `tests/keel/leanness.sh` counts what this backend added.
@@ -589,14 +601,27 @@ an alias and its workers' `rsr/agent-orchestration-coordinator` is rewritten,
 or `emacs-agent list` would lose them. `rsr/agent-keel-move-all-from-tmux`
 moves only agents at rest (not running, no turn open), a few seconds apart.
 
-**A group lives in one area, and only the area is rearranged.** A group (the
-repository) owns the largest window subtree whose windows all show its panes.
-Switching groups saves that subtree as the old group's arrangement and puts the
-new group's into it; no window outside it is touched, so the dashboard and
-magit stay where they are. `o` shows a pane as a *loose* window beside the
-area: it may sit in the subtree but is never recorded, and a switch moves it
-out instead of covering it. Use `--area-windows`, not `--subtree-windows`,
-wherever "the area's windows" is meant.
+**A split set is the only thing kept together; a group is a label.** The one
+unit the dashboard keeps side by side is a split set, made by `C-b %` or
+`C-b "`. It is kept in `keel_set_members` and `keel_sets`, by owner id, so it
+follows the terminal through an owner or Emacs restart and never lives on a
+window or a buffer. Its place is one rule, in order: the remembered place while
+that window lives; else the window of the one member that is on screen; else
+the window the user is in; and when members are on screen in windows that are
+not one place (plain Emacs scattered them), no place, and nothing is
+rearranged. The layout is saved when the windows change, but only while every
+member is on screen, and is put back into the window a member is opened in.
+Another terminal opened into a member's window takes the whole place. `C-x 0`
+never breaks a set: it closes a window, not a membership.
+
+A group is a label: the headings, the mode line, where a new shell starts, the
+reach of `C-b n` / `C-b p` (terminals of the repository, in the dashboard's row
+order) and the chooser. It owns no window, and nothing is saved per group.
+
+`window-combination-limit` is forced to `t` in the splits and the puts. A set
+put into a split in the same direction as its parent would otherwise be flattened
+into the parent's window combination, and the place would then include a window
+that is not the set's.
 
 **Held events are files, written whole, replayed in order.** While Emacs is
 down the hook scripts and `emacs-agent` write the payload to `<spool>/tmp/`
@@ -727,7 +752,8 @@ prompt. The message is persisted and marked read because launch itself delivered
 it, and the send result names the replacement terminal id. Revival also installs
 the sender as the new terminal's coordinator and parent, including the worker
 environment, so the dashboard nests the revived session under the agent that
-brought it back. A bare terminal has no agent-session key and therefore remains
+brought it back. The revived terminal takes the place of its not-running row.
+A bare terminal has no agent-session key and therefore remains
 unaddressable after death.
 
 **Waiting polls from the shell, not from Emacs.** An emacsclient call runs on
