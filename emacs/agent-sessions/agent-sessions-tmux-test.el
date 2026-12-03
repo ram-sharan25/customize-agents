@@ -195,6 +195,54 @@ proxy BODY leaves behind."
        (list :worktree repo :agent-sid "s2" :agent-type "claude" :label "main")))
     (should (equal (nreverse seen) (list (cons "study" dir) nil)))))
 
+;;; Agents that moved
+
+(ert-deftest rsr/agent-tmux-hook-follows-agent-into-another-worktree ()
+  "A window opened in one checkout whose shell `cd's into another before
+starting the agent: its hooks must reach the row, and the row must move."
+  (let* ((opened (make-temp-file "tmux-test-opened-" t))
+         (moved (make-temp-file "tmux-test-moved-" t))
+         (payload-file (make-temp-file "agent-hook-payload-"))
+         (rsr/agent-session-id->buffer (make-hash-table :test 'equal))
+         (rsr/agent-sessions (make-hash-table :test 'equal))
+         (rsr/agent-session-notify-on-attention nil))
+    (rsr/agent-tmux-test--with-fake
+        (lambda (args)
+          (and (equal (car args) "display-message")
+               (member "#{pane_current_path}" args)
+               moved))
+      (let ((proxy (rsr/agent-tmux-make-proxy " *proxy*" "repo" "@7" opened)))
+        (with-current-buffer proxy (setq-local rsr/agent-session-id "term"))
+        (puthash "term" proxy rsr/agent-session-id->buffer)
+        (puthash "term" (list :buffer proxy :agent-type "claude"
+                              :agent-session-id "old-sid"
+                              :last-event "SessionEnd" :status 'stopped)
+                 rsr/agent-sessions)
+        (with-temp-file payload-file
+          (insert (json-serialize
+                   (let ((payload (make-hash-table :test 'equal)))
+                     (puthash "hook_event_name" "SessionStart" payload)
+                     (puthash "session_id" "new-sid" payload)
+                     (puthash "cwd" moved payload)
+                     payload))))
+        (cl-letf (((symbol-function 'rsr/agent-sessions--foreground-command)
+                   (lambda (_) "claude"))
+                  ((symbol-function 'rsr/agent-session--repo-info)
+                   (lambda (dir) (list :repo "repo" :worktree-path dir)))
+                  ((symbol-function 'rsr/agent-sessions--detect-parent) #'ignore)
+                  ((symbol-function 'rsr/agent-sessions--log-update) #'ignore)
+                  ((symbol-function 'rsr/agent-orchestration--hydrate) #'ignore)
+                  ((symbol-function 'rsr/agent-orchestration-deliver) #'ignore))
+          (rsr/agent-hook-notify "term" "claude" payload-file))
+        (let ((session (gethash "term" rsr/agent-sessions)))
+          (should (equal (plist-get session :agent-session-id) "new-sid"))
+          (should (equal (plist-get session :worktree-path)
+                         (file-name-as-directory moved))))
+        (should (equal (buffer-local-value 'default-directory proxy)
+                       (file-name-as-directory moved)))))
+    (delete-directory opened t)
+    (delete-directory moved t)))
+
 ;;; Screen text
 
 (ert-deftest rsr/agent-tmux-faint-text-marks-faint-runs ()

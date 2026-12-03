@@ -664,6 +664,15 @@ captured screen; \\[rsr/agent-tmux-show-proxy] shows the live window."
     (add-hook 'kill-buffer-hook #'rsr/agent-tmux--kill-window-on-kill nil t)
     (current-buffer)))
 
+(defun rsr/agent-tmux-pane-path (window)
+  "The directory WINDOW's foreground process runs in, or nil.
+tmux's pane_current_path: the agent's own directory, wherever the window
+was opened."
+  (when-let ((path (rsr/agent-tmux--output "display-message" "-p" "-t" window
+                                           "#{pane_current_path}")))
+    (unless (string-empty-p path)
+      (file-name-as-directory path))))
+
 (defun rsr/agent-tmux-proxy-p (&optional buffer)
   "Non-nil when BUFFER (default current) is a tmux proxy."
   (eq (buffer-local-value 'major-mode (or buffer (current-buffer)))

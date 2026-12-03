@@ -648,6 +648,29 @@ dashboard for good; its own resume menu brings it back."
                 (equal agent-type
                        (rsr/agent-sessions--foreground-command buf))))))
 
+(defun rsr/agent-sessions--follow-agent-dir (buf canonical-cwd)
+  "Non-nil when CANONICAL-CWD, a hook's `cwd', is where BUF's agent runs.
+A terminal's directory is the one it was opened in, but a tmux window's shell
+can `cd' elsewhere before starting an agent (into a worktree split off the
+checkout it opened in, say).  So when CANONICAL-CWD differs from a proxy's
+directory, ask tmux where the window's agent actually runs, and on a match
+move the proxy there: its repo, worktree and `@' label then follow the agent,
+and so does the directory a later resume starts in.  The tmux call is made only
+on a mismatch, so an ordinary hook still costs none."
+  (let ((dir (ignore-errors
+               (rsr/agent-sessions--canonical-path
+                (buffer-local-value 'default-directory buf)))))
+    (or (equal canonical-cwd dir)
+        (and (rsr/agent-tmux-proxy-p buf)
+             (when-let ((pane (rsr/agent-tmux-pane-path
+                               (buffer-local-value 'rsr/agent-tmux-window buf))))
+               (and (equal canonical-cwd
+                           (ignore-errors
+                             (rsr/agent-sessions--canonical-path pane)))
+                    (with-current-buffer buf
+                      (setq default-directory pane)
+                      t)))))))
+
 (defun rsr/agent-sessions--hook-buffer (transport-id agent-type payload)
   "Resolve a hook PAYLOAD to its terminal buffer.
 TRANSPORT-ID is the `EMACS_AGENT_SESSION_ID' inherited by the hook process.
@@ -686,11 +709,8 @@ directory matches PAYLOAD's `cwd'; return nil rather than guess if ambiguous."
                         (rsr/agent-sessions--taken-over-p
                          existing agent-type direct))
                     (or (null canonical-cwd)
-                        (equal canonical-cwd
-                               (ignore-errors
-                                 (rsr/agent-sessions--canonical-path
-                                  (buffer-local-value 'default-directory
-                                                      direct)))))
+                        (rsr/agent-sessions--follow-agent-dir
+                         direct canonical-cwd))
                     direct)))
         (and canonical-cwd
              (let (candidates)
