@@ -253,8 +253,17 @@ On a pane that is one already, the terminal is replaced by an empty one and
 the pane's own variables are kept."
   (ghostel-make-terminal
    buf :size size
-   :send (lambda (bytes) (rsr/agent-keel--frame rsr/agent-keel--proc ?i bytes))
+   :send #'rsr/agent-keel--send-input
    :resize #'rsr/agent-keel--resize))
+
+(defun rsr/agent-keel--send-input (bytes)
+  "Send BYTES, which ghostel wrote for the current pane, as an input frame.
+A focus report (mode 1004) is dropped, as tmux drops it with `focus-events'
+off: the program always believes it is focused, as under tmux.  Otherwise
+an agent the user looked at and left is told it is unfocused, and how it
+then takes typed or delivered input differs from tmux."
+  (unless (member bytes '("\e[I" "\e[O"))
+    (rsr/agent-keel--frame rsr/agent-keel--proc ?i bytes)))
 
 (defun rsr/agent-keel--connect (buf owner-id)
   "Open an attach connection from pane BUF to the owner's terminal OWNER-ID.

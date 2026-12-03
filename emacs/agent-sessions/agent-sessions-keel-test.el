@@ -517,6 +517,33 @@ backend, and tears everything down (panes, server, directory, database)."
         (with-current-buffer buf (should-not ghostel--pty-out-function))
         (should (string-search "bye" (rsr/agent-keel-test--text buf)))))))
 
+;; tmux (focus-events off, its default) never reports focus to a pane, so
+;; a program there always believes it is focused.  A keel pane must not tell
+;; it otherwise, on a window change or on a switch to another app.
+(ert-deftest rsr/agent-keel-focus-reports-never-reach-the-program ()
+  (rsr/agent-keel-test--with-ghostel
+    (rsr/agent-keel-test--with-fake-owner
+      (save-window-excursion
+        (delete-other-windows)
+        (let* ((buf (rsr/agent-keel-test--attached "t1" '((?o . "\e[?1004h"))))
+               (focus t))
+          (cl-letf (((symbol-function 'frame-focus-state) (lambda (&rest _) focus)))
+            ;; Shown and selected, then another window selected.
+            (set-window-buffer (selected-window) buf)
+            (ghostel--focus-change)
+            (select-window (split-window-right))
+            (ghostel--focus-change)
+            ;; Back to the pane, then the user switches to another app.
+            (select-window (get-buffer-window buf))
+            (ghostel--focus-change)
+            (setq focus nil)
+            (ghostel--focus-change))
+          ;; Typing still goes through.
+          (with-current-buffer buf (ghostel-send-string "x"))
+          (should (rsr/agent-keel-test--wait
+                   (lambda () (member "x" (rsr/agent-keel-test--input-frames "t1")))))
+          (should (equal (rsr/agent-keel-test--input-frames "t1") '("x"))))))))
+
 (defun rsr/agent-keel-test--last-size (id)
   "The last (COLS . ROWS) the fake received for ID."
   (when-let* ((s (car (last (seq-filter (lambda (x) (equal (car x) id))
