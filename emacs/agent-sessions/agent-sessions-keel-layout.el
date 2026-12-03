@@ -468,10 +468,12 @@ pane shown twice is kept in its first window."
                            ((member name seen) "keel: shown twice")
                            (t (push name seen) name)))))
            (print-length nil) (print-level nil))
-      (sqlite-execute (rsr/agent-keel--sets-db)
-                      "INSERT OR REPLACE INTO keel_sets (set_id, state, updated_at)
-                         VALUES (?, ?, ?)"
-                      (list set-id (prin1-to-string state) (truncate (float-time))))
+      ;; Most window changes leave the set as it was: no write then.
+      (unless (equal state (rsr/agent-keel--set-state set-id))
+        (sqlite-execute (rsr/agent-keel--sets-db)
+                        "INSERT OR REPLACE INTO keel_sets (set_id, state, updated_at)
+                           VALUES (?, ?, ?)"
+                        (list set-id (prin1-to-string state) (truncate (float-time)))))
       state)))
 
 (defun rsr/agent-keel--put-set (set-id buf window)

@@ -768,6 +768,21 @@ A is the pane \"ta\"; b is made from it by C-b \"."
       (should (string-search (format "\"keel:%s\"" (rsr/agent-keel-layout-test--id b)) text))
       (should-not (string-search "*scratch*" text)))))
 
+(ert-deftest rsr/agent-keel-set-is-written-only-when-it-changed ()
+  (rsr/agent-keel-layout-test--with
+    (rsr/agent-keel-layout-test--picture)
+    (let* ((a (rsr/agent-keel-layout-test--a))
+           (set (rsr/agent-keel-set-of a))
+           (db (rsr/agent-keel--sets-db))
+           (stamp (lambda () (cadr (rsr/agent-keel-layout-test--row set)))))
+      (rsr/agent-keel-save-layout)
+      (sqlite-execute db "UPDATE keel_sets SET updated_at = 0")
+      (rsr/agent-keel-save-layout)
+      (should (= 0 (funcall stamp)))
+      (with-selected-window (get-buffer-window a) (enlarge-window 3))
+      (rsr/agent-keel-save-layout)
+      (should (< 0 (funcall stamp))))))
+
 (ert-deftest rsr/agent-keel-set-comes-back-in-the-place ()
   (rsr/agent-keel-layout-test--with
     (let* ((left (rsr/agent-keel-layout-test--picture))
