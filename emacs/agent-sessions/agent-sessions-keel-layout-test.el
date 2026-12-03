@@ -385,7 +385,7 @@
                 (should (= 0 saves))
                 (timer-event-handler timer)
                 (should (= 1 saves))
-                (should (= 1 (caar (sqlite-select (rsr/agent-keel--sets-db)
+                (should (= 1 (caar (sqlite-select (rsr/agent-keel--db-ensure)
                                                   "SELECT count(*) FROM keel_sets"))))
                 (should-not rsr/agent-keel--layout-timer)
                 (should-not (memq timer timer-list))))
@@ -482,7 +482,8 @@
         (cl-letf (((symbol-function 'rsr/agent-keel--open-shell) #'ignore))
           (should-error (with-current-buffer a (rsr/agent-keel-split-below)) :type 'user-error))
         (should (= before (length (window-list nil 'nomini))))
-        (should-not (sqlite-select (rsr/agent-keel--sets-db) "SELECT * FROM keel_set_members"))))))
+        (should-not (sqlite-select (rsr/agent-keel--db-ensure)
+                                   "SELECT 1 FROM keel_terminals WHERE set_id IS NOT NULL"))))))
 
 (ert-deftest rsr/agent-keel-send-prefix-sends-control-b ()
   (rsr/agent-keel-layout-test--with
@@ -620,10 +621,12 @@
 
 (ert-deftest rsr/agent-keel-set-tables-exist ()
   (rsr/agent-keel-layout-test--with
-    (let ((db (rsr/agent-keel--sets-db)))
-      (should (equal '(("keel_set_members") ("keel_sets"))
+    (let ((db (rsr/agent-keel--db-ensure)))
+      (should (equal '(("keel_sets"))
                      (sqlite-select db "SELECT name FROM sqlite_master
-                                         WHERE name LIKE 'keel_set%' ORDER BY name"))))))
+                                         WHERE name LIKE 'keel_set%' ORDER BY name")))
+      (should (sqlite-select db "SELECT 1 FROM pragma_table_info('keel_terminals')
+                                  WHERE name = 'set_id'")))))
 
 (ert-deftest rsr/agent-keel-split-makes-a-set ()
   (rsr/agent-keel-layout-test--with
@@ -649,8 +652,8 @@
       (set-window-buffer (split-window-below) b)
       (should-not (rsr/agent-keel-set-of a))
       (should-not (rsr/agent-keel-set-of b))
-      (should-not (sqlite-select (rsr/agent-keel--sets-db)
-                                 "SELECT * FROM keel_set_members")))))
+      (should-not (sqlite-select (rsr/agent-keel--db-ensure)
+                                 "SELECT 1 FROM keel_terminals WHERE set_id IS NOT NULL")))))
 
 (ert-deftest rsr/agent-keel-ending-a-member-leaves-the-set ()
   (rsr/agent-keel-layout-test--with
@@ -658,7 +661,7 @@
            (new (rsr/agent-keel-layout-test--set-of-three a))
            (n1 (car new)) (n2 (cadr new))
            (set (rsr/agent-keel-set-of a))
-           (db (rsr/agent-keel--sets-db)))
+           (db (rsr/agent-keel--db-ensure)))
       (sqlite-execute db "INSERT INTO keel_sets VALUES (?, ?, 0)" (list set "()"))
       (rsr/agent-keel-layout-test--end n1)
       (should (equal (list "ta" (rsr/agent-keel-layout-test--id n2))
@@ -666,7 +669,8 @@
       (should (= 1 (length (rsr/agent-keel-test--kills))))
       (rsr/agent-keel-layout-test--end n2)
       (should-not (rsr/agent-keel-set-of a))
-      (should-not (sqlite-select db "SELECT * FROM keel_set_members WHERE owner_id = 'ta'"))
+      (should-not (sqlite-select db "SELECT 1 FROM keel_terminals
+                                      WHERE owner_id = 'ta' AND set_id IS NOT NULL"))
       (should-not (sqlite-select db "SELECT * FROM keel_sets WHERE set_id = ?" (list set))))
     ;; A detach keeps the terminal running, and its place in the set.
     (let* ((b (rsr/agent-keel-layout-test--pane "tb" "g1"))
@@ -686,10 +690,10 @@
     (let* ((a (rsr/agent-keel-layout-test--pane "ta" "g1"))
            (n (progn (set-window-buffer (selected-window) a)
                      (with-current-buffer a (rsr/agent-keel-split-right))))
-           (db (rsr/agent-keel--sets-db)))
+           (db (rsr/agent-keel--db-ensure)))
       (run-hook-with-args 'rsr/agent-keel-ended-functions (rsr/agent-keel-layout-test--id n))
       (should-not (rsr/agent-keel-set-of a))
-      (should-not (sqlite-select db "SELECT * FROM keel_set_members")))
+      (should-not (sqlite-select db "SELECT 1 FROM keel_terminals WHERE set_id IS NOT NULL")))
     (delete-other-windows)
     (let* ((b (rsr/agent-keel-layout-test--pane "tb" "g1"))
            (new (rsr/agent-keel-layout-test--set-of-three b))
@@ -706,8 +710,11 @@
            (n (progn (set-window-buffer (selected-window) a)
                      (with-current-buffer a (rsr/agent-keel-split-right))))
            (set (rsr/agent-keel-set-of a))
-           (db (rsr/agent-keel--sets-db)))
-      ;; The fake gives the split's shell its own id; call it "tn" here.
+           (db (rsr/agent-keel--db-ensure)))
+      ;; The fake gives the split's shell its own id; call it "tn" here.  A
+      ;; restarted terminal has its record before it takes a place.
+      (sqlite-execute db "INSERT INTO keel_terminals (owner_id, id, updated_at)
+                          VALUES ('tx', 'tx', 0), ('tn', 'tn', 0)")
       (rsr/agent-keel-set-remap (rsr/agent-keel-layout-test--id n) "tn")
       (sqlite-execute db "INSERT INTO keel_sets VALUES (?, ?, 0)"
                       (list set "(vc nil (leaf (buffer \"keel:ta\")) (leaf (buffer \"keel:tn\")))"))
@@ -753,7 +760,7 @@ A is the pane \"ta\"; b is made from it by C-b \"."
 
 (defun rsr/agent-keel-layout-test--row (set)
   "SET's `keel_sets' row: (STATE UPDATED-AT)."
-  (car (sqlite-select (rsr/agent-keel--sets-db)
+  (car (sqlite-select (rsr/agent-keel--db-ensure)
                       "SELECT state, updated_at FROM keel_sets WHERE set_id = ?"
                       (list set))))
 
@@ -775,7 +782,7 @@ A is the pane \"ta\"; b is made from it by C-b \"."
     (rsr/agent-keel-layout-test--picture)
     (let* ((a (rsr/agent-keel-layout-test--a))
            (set (rsr/agent-keel-set-of a))
-           (db (rsr/agent-keel--sets-db))
+           (db (rsr/agent-keel--db-ensure))
            (stamp (lambda () (cadr (rsr/agent-keel-layout-test--row set)))))
       (rsr/agent-keel-save-layout)
       (sqlite-execute db "UPDATE keel_sets SET updated_at = 0")

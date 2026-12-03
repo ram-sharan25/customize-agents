@@ -301,64 +301,45 @@ JOB is (agent ROW OLD) or (shell (:owner-id :cwd :group))."
 
 ;;; Split sets
 
-;; A set is the panes made by C-b % and C-b " from one another, kept by
-;; owner id so it outlives an Emacs or owner restart.  A set of one is no
-;; set: its last member row goes when its other members do.
-
-(defvar rsr/agent-keel--sets-db-ensured nil
-  "The database handle the set tables were last made sure of in.")
+;; A set is the panes made by C-b % and C-b " from one another, kept as
+;; `set_id' on each terminal's record so it outlives an Emacs or owner
+;; restart.  A set of one is no set: its last member leaves when the others do.
 
 (defvar rsr/agent-keel--set-counter 0
   "The count of sets made in this Emacs, for unique set ids.")
-
-(defun rsr/agent-keel--sets-db ()
-  "Make sure tables `keel_set_members' and `keel_sets' exist; return the db."
-  (let ((db (rsr/agent-keel--db-ensure)))
-    (unless (eq db rsr/agent-keel--sets-db-ensured)
-      (sqlite-execute db "CREATE TABLE IF NOT EXISTS keel_set_members (
-  owner_id TEXT PRIMARY KEY, set_id TEXT NOT NULL)")
-      (sqlite-execute db "CREATE TABLE IF NOT EXISTS keel_sets (
-  set_id TEXT PRIMARY KEY, state TEXT NOT NULL, updated_at INTEGER NOT NULL)")
-      (setq rsr/agent-keel--sets-db-ensured db))
-    db))
 
 (defun rsr/agent-keel--set-new ()
   "A new set id."
   (format "%d-%d-%d" (emacs-pid) (truncate (float-time))
           (cl-incf rsr/agent-keel--set-counter)))
 
-(defun rsr/agent-keel--set-id-of (owner-id)
-  "The set id of terminal OWNER-ID, or nil."
-  (caar (sqlite-select (rsr/agent-keel--sets-db)
-                       "SELECT set_id FROM keel_set_members WHERE owner_id = ?"
-                       (list owner-id))))
-
 (defun rsr/agent-keel--set-members (set-id)
-  "The owner ids of SET-ID, in the order they joined."
-  (mapcar #'car (sqlite-select (rsr/agent-keel--sets-db)
-                               "SELECT owner_id FROM keel_set_members
+  "The owner ids of SET-ID, oldest record first."
+  (mapcar #'car (sqlite-select (rsr/agent-keel--db-ensure)
+                               "SELECT owner_id FROM keel_terminals
                                   WHERE set_id = ? ORDER BY rowid"
                                (list set-id))))
 
 (defun rsr/agent-keel-set-of (buf)
   "The set id of pane BUF when its set has two or more members, else nil."
   (when-let* ((id (buffer-local-value 'rsr/agent-keel--id buf))
-              (set (rsr/agent-keel--set-id-of id)))
+              (set (plist-get (rsr/agent-keel--recorded id) :set-id)))
     (and (cdr (rsr/agent-keel--set-members set)) set)))
 
 (defun rsr/agent-keel--set-join (owner-id set-id)
-  "Make terminal OWNER-ID a member of SET-ID."
-  (sqlite-execute (rsr/agent-keel--sets-db)
-                  "INSERT OR REPLACE INTO keel_set_members (owner_id, set_id) VALUES (?, ?)"
-                  (list owner-id set-id)))
+  "Make terminal OWNER-ID a member of SET-ID, or of no set when it is nil."
+  (sqlite-execute (rsr/agent-keel--db-ensure)
+                  "UPDATE keel_terminals SET set_id = ? WHERE owner_id = ?"
+                  (list set-id owner-id)))
 
 (defun rsr/agent-keel--set-forget (owner-id)
   "Take terminal OWNER-ID out of its set; a set left with one member goes."
-  (when-let* ((set (rsr/agent-keel--set-id-of owner-id)))
-    (let ((db (rsr/agent-keel--sets-db)))
-      (sqlite-execute db "DELETE FROM keel_set_members WHERE owner_id = ?" (list owner-id))
+  (when-let* ((set (plist-get (rsr/agent-keel--recorded owner-id) :set-id)))
+    (let ((db (rsr/agent-keel--db-ensure)))
+      (rsr/agent-keel--set-join owner-id nil)
       (unless (cdr (rsr/agent-keel--set-members set))
-        (sqlite-execute db "DELETE FROM keel_set_members WHERE set_id = ?" (list set))
+        (sqlite-execute db "UPDATE keel_terminals SET set_id = NULL WHERE set_id = ?"
+                        (list set))
         (sqlite-execute db "DELETE FROM keel_sets WHERE set_id = ?" (list set))))))
 
 (defun rsr/agent-keel--set-forget-on-end ()
@@ -375,19 +356,17 @@ A detach keeps the terminal running, so it keeps its set."
 
 (defun rsr/agent-keel-set-remap (old new)
   "Make terminal NEW take OLD's place in its set and in the set's state."
-  (let ((db (rsr/agent-keel--sets-db)))
-    (when-let* ((set (rsr/agent-keel--set-id-of old)))
-      (sqlite-execute db "UPDATE keel_set_members SET owner_id = ? WHERE owner_id = ?"
-                      (list new old))
-      (when-let* ((text (caar (sqlite-select db "SELECT state FROM keel_sets WHERE set_id = ?"
-                                             (list set)))))
-        (let ((state (rsr/agent-keel--state-rename
-                      (read text)
-                      (lambda (name)
-                        (if (equal name (concat "keel:" old)) (concat "keel:" new) name))))
-              (print-length nil) (print-level nil))
-          (sqlite-execute db "UPDATE keel_sets SET state = ? WHERE set_id = ?"
-                          (list (prin1-to-string state) set)))))))
+  (when-let* ((set (plist-get (rsr/agent-keel--recorded old) :set-id)))
+    (rsr/agent-keel--set-join old nil)
+    (rsr/agent-keel--set-join new set)
+    (when-let* ((state (rsr/agent-keel--set-state set)))
+      (let ((state (rsr/agent-keel--state-rename
+                    state
+                    (lambda (name)
+                      (if (equal name (concat "keel:" old)) (concat "keel:" new) name))))
+            (print-length nil) (print-level nil))
+        (sqlite-execute (rsr/agent-keel--db-ensure) "UPDATE keel_sets SET state = ? WHERE set_id = ?"
+                        (list (prin1-to-string state) set))))))
 
 ;;; The set's place
 
@@ -411,7 +390,7 @@ A detach keeps the terminal running, so it keeps its set."
 
 (defun rsr/agent-keel--set-state (set-id)
   "SET-ID's saved state, or nil."
-  (when-let* ((text (caar (sqlite-select (rsr/agent-keel--sets-db)
+  (when-let* ((text (caar (sqlite-select (rsr/agent-keel--db-ensure)
                                          "SELECT state FROM keel_sets WHERE set_id = ?"
                                          (list set-id)))))
     (car (read-from-string text))))
@@ -454,7 +433,7 @@ kept as it was the last time the set was whole."
           (print-length nil) (print-level nil))
       ;; Most window changes leave the set as it was: no write then.
       (unless (equal state (rsr/agent-keel--set-state set-id))
-        (sqlite-execute (rsr/agent-keel--sets-db)
+        (sqlite-execute (rsr/agent-keel--db-ensure)
                         "INSERT OR REPLACE INTO keel_sets (set_id, state, updated_at)
                            VALUES (?, ?, ?)"
                         (list set-id (prin1-to-string state) (truncate (float-time)))))
@@ -551,7 +530,7 @@ The shell comes first: if it cannot be opened, no window is split."
          (cwd (rsr/agent-keel--pane-cwd))
          (buf (or (rsr/agent-keel--open-shell cwd group)
                   (user-error "keel: no shell opened in %s" cwd)))
-         (set (or (rsr/agent-keel--set-id-of rsr/agent-keel--id)
+         (set (or (plist-get (rsr/agent-keel--recorded rsr/agent-keel--id) :set-id)
                   (let ((new (rsr/agent-keel--set-new)))
                     (rsr/agent-keel--set-join rsr/agent-keel--id new)
                     new)))

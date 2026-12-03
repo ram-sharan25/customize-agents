@@ -672,7 +672,7 @@ CONTEXT is (SOCKET DB-FILE DB) from `rsr/agent-keel--adopt-later'."
   "The database handle `keel_terminals' was last made sure of in.")
 
 (defun rsr/agent-keel--db-ensure ()
-  "Make sure table `keel_terminals' is current and `keel_layouts' gone.
+  "Make sure `keel_terminals' and `keel_sets' are current, the old tables gone.
 Return the database."
   (let ((db (rsr/agent-sessions--db)))
     (unless (eq db rsr/agent-keel--db-ensured)
@@ -682,12 +682,20 @@ Return the database."
       (sqlite-execute db "CREATE INDEX IF NOT EXISTS keel_terminals_id
   ON keel_terminals (id)")
       (dolist (col '(("ended" . "INTEGER NOT NULL DEFAULT 0")
-                     ("instance" . "TEXT")))
+                     ("instance" . "TEXT")
+                     ("set_id" . "TEXT")))
         (unless (sqlite-select
                  db "SELECT 1 FROM pragma_table_info('keel_terminals') WHERE name = ?"
                  (list (car col)))
           (sqlite-execute db (format "ALTER TABLE keel_terminals ADD COLUMN %s %s"
                                      (car col) (cdr col)))))
+      (sqlite-execute db "CREATE TABLE IF NOT EXISTS keel_sets (
+  set_id TEXT PRIMARY KEY, state TEXT NOT NULL, updated_at INTEGER NOT NULL)")
+      (when (sqlite-select db "SELECT 1 FROM sqlite_master WHERE name = 'keel_set_members'")
+        ;; Sets had a table of their own; their ids move onto the records.
+        (sqlite-execute db "UPDATE keel_terminals SET set_id = (SELECT set_id
+                              FROM keel_set_members m WHERE m.owner_id = keel_terminals.owner_id)")
+        (sqlite-execute db "DROP TABLE keel_set_members"))
       (sqlite-execute db "DROP TABLE IF EXISTS keel_layouts")
       (setq rsr/agent-keel--db-ensured db))
     db))
@@ -732,14 +740,16 @@ INFO, an alist from the owner's `list', supplies the directory."
 
 (defun rsr/agent-keel--recorded (owner-id)
   "The row of OWNER-ID as a plist.
-Keys: :owner-id :id :group :cwd :title :status :last-event :ended :instance."
+Keys: :owner-id :id :group :cwd :title :status :last-event :ended :instance
+:set-id."
   (when-let* ((row (car (sqlite-select
                          (rsr/agent-keel--db-ensure)
                          "SELECT owner_id, id, group_name, cwd, title, status, last_event,
-                                 ended, instance
+                                 ended, instance, set_id
                             FROM keel_terminals WHERE owner_id = ?"
                          (list owner-id)))))
-    (cl-mapcan #'list '(:owner-id :id :group :cwd :title :status :last-event :ended :instance)
+    (cl-mapcan #'list '(:owner-id :id :group :cwd :title :status :last-event :ended :instance
+                        :set-id)
                 row)))
 
 (defun rsr/agent-keel--owner-id-for (dashboard-id)
