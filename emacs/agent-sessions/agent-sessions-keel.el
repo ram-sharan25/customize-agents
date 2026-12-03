@@ -23,11 +23,30 @@
 (declare-function ghostel-fit-window "ghostel")
 (declare-function ghostel--commit-frame "ghostel")
 (declare-function rsr/agent-sessions--refresh-if-visible "agent-sessions")
+(declare-function rsr/agent-sessions--terminal-environment "agent-sessions")
+(declare-function rsr/agent-sessions--log-open "agent-sessions")
+(declare-function rsr/agent-sessions--db "agent-sessions")
+(declare-function rsr/agent-session--cleanup "agent-sessions")
+(declare-function rsr/agent-tmux-checkout "agent-sessions-tmux")
+(declare-function rsr/agent-tmux-session-name "agent-sessions-tmux")
+(declare-function ghostel-window-size "ghostel")
 (defvar ghostel--pty-out-function)
 (defvar ghostel-notification-functions)
 (defvar ghostel-bell-functions)
 (defvar ghostel-enable-osc52)
 (defvar rsr/agent-session-title)
+(defvar rsr/agent-session-id)
+(defvar rsr/agent-session--created-at)
+(defvar rsr/agent-session--previous-id)
+(defvar rsr/agent-session-id->buffer)
+(defvar rsr/agent-session-counter)
+(defvar rsr/agent-sessions)
+(defvar rsr/agent-sessions--tmux-window-options)
+(defvar rsr/agent-tmux-unset-environment)
+(defvar rsr/agent-tmux-other-window-action)
+(defvar server-socket-dir)
+(defvar server-name)
+(defvar server-use-tcp)
 
 (defgroup rsr/agent-keel nil
   "The keel backend for agent-sessions."
@@ -309,6 +328,176 @@ nil when the owner cannot be reached."
   "Close this pane's connection; the terminal keeps running."
   (when (process-live-p rsr/agent-keel--proc)
     (delete-process rsr/agent-keel--proc)))
+
+;;; Opening a terminal
+
+(defvar rsr/agent-keel--group-override nil "A group name bound by a caller that knows it.")
+(defvar rsr/agent-keel--seed nil
+  "An old owner id whose file seeds the next terminal opened (Task 28).")
+
+(defvar rsr/agent-sessions-spool-directory
+  (expand-file-name "agent-sessions-spool" user-emacs-directory)
+  "Where mail and hook events wait while Emacs is down.")
+
+(defun rsr/agent-keel-group-of (dir)
+  "The dashboard group a terminal in DIR belongs to.
+The repository's name when DIR is in a checkout, else DIR's last component."
+  (or rsr/agent-keel--group-override
+      (if-let* ((checkout (rsr/agent-tmux-checkout dir)))
+          (rsr/agent-tmux-session-name (car checkout))
+        (file-name-nondirectory (directory-file-name dir)))))
+
+(defconst rsr/agent-keel--dropped-env-prefixes
+  '("EMACS_AGENT_" "EXPLORE_" "LAUNCH_" "CLAUDE_CODE_" "PI_SESSION" "PI_CODING_AGENT")
+  "Prefixes of names never copied from `process-environment' into a terminal.")
+
+(defconst rsr/agent-keel--dropped-env-names
+  '("TMUX" "TMUX_PANE" "CLAUDECODE" "CLAUDE_PID" "EMACS_SOCKET_NAME")
+  "Names never copied from `process-environment' into a terminal.")
+
+(defun rsr/agent-keel--env-dropped-p (name)
+  "Non-nil when NAME must not be inherited by a terminal."
+  (or (member name rsr/agent-keel--dropped-env-names)
+      (member name rsr/agent-tmux-unset-environment)
+      (seq-some (lambda (prefix) (string-prefix-p prefix name))
+                rsr/agent-keel--dropped-env-prefixes)))
+
+(defun rsr/agent-keel--environment (id)
+  "The whole environment, an alist, of a terminal whose dashboard id is ID.
+This Emacs's own environment without its agent and tmux variables, then
+the variables every session terminal gets, which win over inherited ones."
+  (let ((env nil))
+    (dolist (entry process-environment)
+      (when-let* ((eq (string-search "=" entry))
+                  (name (substring entry 0 eq))
+                  ((not (assoc name env)))
+                  ((not (rsr/agent-keel--env-dropped-p name))))
+        (push (cons name (substring entry (1+ eq))) env)))
+    (dolist (pair (append
+                   (mapcar (lambda (entry)
+                             (let ((eq (string-search "=" entry)))
+                               (cons (substring entry 0 eq) (substring entry (1+ eq)))))
+                           (rsr/agent-sessions--terminal-environment id))
+                   `(("TERM" . ,rsr/agent-keel-term)
+                     ("INSIDE_EMACS" . "ghostel")
+                     ("EMACS_AGENT_SPOOL" . ,rsr/agent-sessions-spool-directory))
+                   (when (and (boundp 'server-socket-dir) server-socket-dir
+                              (not (bound-and-true-p server-use-tcp)))
+                     `(("EMACS_SOCKET_NAME"
+                        . ,(expand-file-name server-name server-socket-dir))))))
+      (setq env (cons pair (cl-remove (car pair) env :key #'car :test #'equal))))
+    (nreverse env)))
+
+(defun rsr/agent-keel--open-size ()
+  "The size (COLS . ROWS) a new terminal starts with."
+  (let ((win (selected-window)))
+    (or (with-current-buffer (window-buffer win)
+          (and (derived-mode-p 'ghostel-mode) (ghostel-window-size)))
+        (ignore-errors (cons (window-max-chars-per-line win)
+                             (window-screen-lines)))
+        '(80 . 24))))
+
+(defun rsr/agent-keel-open (dir bufname)
+  "Start a shell in DIR under the owner and show it in a pane named BUFNAME.
+Returns the pane."
+  (let* ((id (format "%d-%d" (emacs-pid) (cl-incf rsr/agent-session-counter)))
+         (size (rsr/agent-keel--open-size))
+         (request `((op . "start") (id . ,id)
+                    (cmd . ,(vector (or (getenv "SHELL") "/bin/zsh") "-l"))
+                    (cwd . ,(expand-file-name dir))
+                    (env . ,(rsr/agent-keel--environment id))
+                    (cols . ,(truncate (car size))) (rows . ,(truncate (cdr size)))
+                    ,@(when rsr/agent-keel--seed `((history . ,rsr/agent-keel--seed)))))
+         (buf nil))
+    (unless (rsr/agent-keel--call request)
+      (user-error "keel: the owner at %s is not reachable" rsr/agent-keel-socket))
+    (setq buf (rsr/agent-keel-attach id nil bufname))
+    (unless buf
+      (user-error "keel: the owner at %s is not reachable" rsr/agent-keel-socket))
+    (rsr/agent-keel--register buf id)
+    (rsr/agent-sessions--log-open buf)
+    (rsr/agent-keel--record buf)
+    (unless (plist-get rsr/agent-sessions--tmux-window-options :silent)
+      (rsr/agent-keel-show buf))
+    (rsr/agent-sessions--refresh-if-visible)
+    buf))
+
+(defun rsr/agent-keel-show (buf)
+  "Show pane BUF."
+  (pop-to-buffer buf rsr/agent-tmux-other-window-action))
+
+(defun rsr/agent-keel--query-kill ()
+  "Whether this pane may be killed."
+  t)
+
+(defun rsr/agent-keel--register (buf id &optional previous-id)
+  "Make pane BUF the dashboard's terminal ID, also known as PREVIOUS-ID."
+  (with-current-buffer buf
+    (setq-local rsr/agent-session-id id)
+    (setq-local rsr/agent-session--created-at (current-time))
+    (setq rsr/agent-keel--group (rsr/agent-keel-group-of default-directory))
+    (puthash id buf rsr/agent-session-id->buffer)
+    (when previous-id
+      (setq-local rsr/agent-session--previous-id previous-id)
+      (puthash previous-id buf rsr/agent-session-id->buffer))
+    (add-hook 'kill-buffer-hook #'rsr/agent-session--cleanup nil t)
+    (add-hook 'kill-buffer-query-functions #'rsr/agent-keel--query-kill nil t)))
+
+;; The table maps the owner's ids to the dashboard's: a pane opened again
+;; after a restart is a new dashboard id on the same owner terminal.
+
+(defvar rsr/agent-keel--db-ensured nil
+  "The database handle `keel_terminals' was last made sure of in.")
+
+(defun rsr/agent-keel--db-ensure ()
+  "Make sure the `keel_terminals' table exists; return the database."
+  (let ((db (rsr/agent-sessions--db)))
+    (unless (eq db rsr/agent-keel--db-ensured)
+      (sqlite-execute db "CREATE TABLE IF NOT EXISTS keel_terminals (
+  owner_id TEXT PRIMARY KEY, id TEXT NOT NULL, group_name TEXT, cwd TEXT,
+  title TEXT, status TEXT, last_event TEXT, updated_at INTEGER NOT NULL)")
+      (sqlite-execute db "CREATE INDEX IF NOT EXISTS keel_terminals_id
+  ON keel_terminals (id)")
+      (setq rsr/agent-keel--db-ensured db))
+    db))
+
+(defun rsr/agent-keel--record (buf &optional info)
+  "Write pane BUF's row of `keel_terminals'.
+INFO, an alist from the owner's `list', supplies the directory."
+  (let ((db (rsr/agent-keel--db-ensure)))
+    (with-current-buffer buf
+      (let ((session (and rsr/agent-session-id
+                          (gethash rsr/agent-session-id rsr/agent-sessions))))
+        (sqlite-execute
+         db "INSERT INTO keel_terminals
+               (owner_id, id, group_name, cwd, title, status, last_event, updated_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+             ON CONFLICT (owner_id) DO UPDATE SET
+               id = excluded.id, group_name = excluded.group_name,
+               cwd = excluded.cwd, title = excluded.title, status = excluded.status,
+               last_event = excluded.last_event, updated_at = excluded.updated_at"
+         (list rsr/agent-keel--id rsr/agent-session-id rsr/agent-keel--group
+               (or (alist-get 'cwd info) default-directory)
+               rsr/agent-session-title
+               (and (plist-get session :status)
+                    (format "%s" (plist-get session :status)))
+               (plist-get session :last-event)
+               (truncate (float-time))))))))
+
+(defun rsr/agent-keel--recorded (owner-id)
+  "The row of OWNER-ID as (:owner-id :id :group :cwd :title :status :last-event)."
+  (when-let* ((row (car (sqlite-select
+                         (rsr/agent-keel--db-ensure)
+                         "SELECT owner_id, id, group_name, cwd, title, status, last_event
+                            FROM keel_terminals WHERE owner_id = ?"
+                         (list owner-id)))))
+    (cl-mapcan #'list '(:owner-id :id :group :cwd :title :status :last-event) row)))
+
+(defun rsr/agent-keel--owner-id-for (dashboard-id)
+  "The owner id whose terminal is now the dashboard's DASHBOARD-ID, or nil."
+  (caar (sqlite-select (rsr/agent-keel--db-ensure)
+                       "SELECT owner_id FROM keel_terminals WHERE id = ?"
+                       (list dashboard-id))))
 
 (provide 'agent-sessions-keel)
 ;;; agent-sessions-keel.el ends here

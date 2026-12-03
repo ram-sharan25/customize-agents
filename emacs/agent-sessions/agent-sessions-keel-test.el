@@ -9,9 +9,7 @@
 (require 'json)
 (require 'agent-sessions)
 (require 'agent-sessions-keel)
-
-;; Defined by a later task; special here so the macro's `let' binds it dynamically.
-(defvar rsr/agent-sessions-spool-directory)
+(require 'server)
 
 (defvar rsr/agent-keel-test--terminals nil
   "Terminals the fake lists, each an alist with the TerminalInfo keys.")
@@ -326,7 +324,8 @@ backend, and tears everything down (panes, server, directory, database)."
              (kill-buffer-query-functions nil))
          (dolist (b (buffer-list))
            (when (and (buffer-live-p b)
-                      (string-prefix-p "*keel" (buffer-name b)))
+                      (or (string-prefix-p "*keel" (buffer-name b))
+                          (rsr/agent-keel-pane-p b)))
              (kill-buffer b))))
        (dolist (v rsr/agent-keel-test--viewers)
          (when (process-live-p (cdr v)) (delete-process (cdr v))))
@@ -556,6 +555,182 @@ backend, and tears everything down (panes, server, directory, database)."
                   :type 'rsr/agent-keel-error)
     (should (rsr/agent-keel--call '((op . "kill") (id . "t1") (forget . t))))
     (should-not (rsr/agent-keel-list))))
+
+;;; Opening a terminal
+
+(defun rsr/agent-keel-test--repo (parent)
+  "Make a directory `myrepo' holding a `.git' directory in PARENT; return it."
+  (let ((repo (file-name-as-directory (expand-file-name "myrepo" parent))))
+    (make-directory (expand-file-name ".git" repo) t)
+    repo))
+
+(defun rsr/agent-keel-test--starts ()
+  "The `start' requests the fake received, oldest first."
+  (seq-filter (lambda (r) (equal (alist-get 'op r) "start"))
+              rsr/agent-keel-test--requests))
+
+(defun rsr/agent-keel-test--open (repo)
+  "Open a terminal in REPO through the dashboard's entry; return it replayed."
+  (let ((buf (save-window-excursion (rsr/agent-sessions--create-terminal repo))))
+    (should (rsr/agent-keel-test--wait
+             (lambda () (not (buffer-local-value 'rsr/agent-keel--replaying buf)))))
+    buf))
+
+(defun rsr/agent-keel-test--open-env (repo)
+  "Open a terminal in REPO; return its start request's `env', string keys."
+  (rsr/agent-keel-test--open repo)
+  (mapcar (lambda (kv) (cons (symbol-name (car kv)) (cdr kv)))
+          (alist-get 'env (car (last (rsr/agent-keel-test--starts))))))
+
+(ert-deftest rsr/agent-keel-open-starts-registers-and-logs ()
+  (rsr/agent-keel-test--with-ghostel
+    (rsr/agent-keel-test--with-fake-owner
+      (cl-letf (((symbol-function 'process-attributes) #'ignore))
+        (let* ((repo (rsr/agent-keel-test--repo dir))
+               (buf (save-window-excursion
+                      (let ((b (rsr/agent-sessions--create-terminal repo)))
+                        (should (get-buffer-window b t))
+                        b)))
+               (id (buffer-local-value 'rsr/agent-session-id buf))
+               (starts (rsr/agent-keel-test--starts))
+               (start (car starts)))
+          (should (rsr/agent-keel-pane-p buf))
+          (should (equal (buffer-name buf) "myrepo-keel"))
+          (should (= 1 (length starts)))
+          (should (equal (alist-get 'id start) id))
+          (should (equal (file-name-as-directory (alist-get 'cwd start)) repo))
+          (should (equal (alist-get 'cmd start)
+                         (list (or (getenv "SHELL") "/bin/zsh") "-l")))
+          (should (eq (gethash id rsr/agent-session-id->buffer) buf))
+          (should (equal (sqlite-select (rsr/agent-sessions--db)
+                                        "SELECT emacs_sid FROM sessions WHERE closed_at IS NULL")
+                         (list (list id))))
+          (should (equal (sqlite-select (rsr/agent-sessions--db)
+                                        "SELECT owner_id, id, group_name FROM keel_terminals")
+                         (list (list id id "myrepo"))))
+          (let ((entry (seq-find (lambda (e) (equal (plist-get e :id) id))
+                                 (rsr/agent-sessions--live-entries))))
+            (should entry)
+            (should (eq (plist-get (plist-get entry :session) :agent-type) 'keel))))))))
+
+(ert-deftest rsr/agent-keel-open-environment ()
+  (rsr/agent-keel-test--with-ghostel
+    (rsr/agent-keel-test--with-fake-owner
+      (let* ((process-environment
+              (append '("CLAUDECODE=1" "CLAUDE_CODE_CHILD_SESSION=1" "TMUX=/x,1,2"
+                        "TMUX_PANE=%3" "EMACS_AGENT_ROLE=worker"
+                        "EMACS_AGENT_COORDINATOR=9-9" "EXPLORE_SLUG=s" "LAUNCH_SKILL=k"
+                        "EMACS_SOCKET_NAME=/nope" "HOME=/home/keel-test"
+                        "PATH=/usr/bin:/bin")
+                      process-environment))
+             (server-socket-dir "/tmp/x")
+             (server-name "s")
+             (server-use-tcp nil)
+             (rsr/agent-sessions--extra-terminal-env nil)
+             (env (rsr/agent-keel-test--open-env (rsr/agent-keel-test--repo dir)))
+             (id (alist-get 'id (car (rsr/agent-keel-test--starts)))))
+        (should (equal (cdr (assoc "EMACS_AGENT_SESSION_ID" env)) id))
+        (should (assoc "AGENT_DEFAULT" env))
+        (should (string-prefix-p rsr/agent-sessions--bin-dir (cdr (assoc "PATH" env))))
+        (should (equal (cdr (assoc "TERM" env)) "xterm-256color"))
+        (should (equal (cdr (assoc "INSIDE_EMACS" env)) "ghostel"))
+        (should (equal (cdr (assoc "EMACS_AGENT_SPOOL" env))
+                       rsr/agent-sessions-spool-directory))
+        (should (equal (cdr (assoc "HOME" env)) "/home/keel-test"))
+        (dolist (name '("CLAUDECODE" "CLAUDE_CODE_CHILD_SESSION" "TMUX" "TMUX_PANE"
+                        "EMACS_AGENT_ROLE" "EMACS_AGENT_COORDINATOR" "EXPLORE_SLUG"
+                        "LAUNCH_SKILL"))
+          (should-not (assoc name env)))
+        (should (equal (cdr (assoc "EMACS_SOCKET_NAME" env)) "/tmp/x/s"))))))
+
+(ert-deftest rsr/agent-keel-open-with-extra-env ()
+  (rsr/agent-keel-test--with-ghostel
+    (rsr/agent-keel-test--with-fake-owner
+      (let* ((rsr/agent-sessions--extra-terminal-env
+              '("EMACS_AGENT_ROLE=worker" "EMACS_AGENT_COORDINATOR=1-1"))
+             (env (rsr/agent-keel-test--open-env (rsr/agent-keel-test--repo dir))))
+        (should (equal (cdr (assoc "EMACS_AGENT_ROLE" env)) "worker"))
+        (should (equal (cdr (assoc "EMACS_AGENT_COORDINATOR" env)) "1-1"))))))
+
+(ert-deftest rsr/agent-keel-send-and-paste-reach-the-owner ()
+  (rsr/agent-keel-test--with-ghostel
+    (rsr/agent-keel-test--with-fake-owner
+      (let* ((buf (rsr/agent-keel-test--open (rsr/agent-keel-test--repo dir)))
+             (id (buffer-local-value 'rsr/agent-keel--id buf)))
+        (rsr/agent-sessions--terminal-send buf "claude --resume x")
+        (should (rsr/agent-keel-test--wait
+                 (lambda () (= 2 (length (rsr/agent-keel-test--input-frames id))))))
+        (should (equal (rsr/agent-keel-test--input-frames id)
+                       '("claude --resume x" "\r")))
+        ;; A shell turns bracketed paste on; without it ghostel sends \r for \n.
+        (rsr/agent-keel-test--push id ?o "\e[?2004h")
+        (rsr/agent-keel-test--wait #'ignore 0.2)
+        (rsr/agent-sessions--terminal-paste buf "a\nb")
+        (should (rsr/agent-keel-test--wait
+                 (lambda () (= 3 (length (rsr/agent-keel-test--input-frames id))))))
+        (should (string-search "a\nb" (nth 2 (rsr/agent-keel-test--input-frames id))))
+        (rsr/agent-orchestration--terminal-input buf "\e[13;2u")
+        (should (rsr/agent-keel-test--wait
+                 (lambda () (= 4 (length (rsr/agent-keel-test--input-frames id))))))
+        (should (equal (nth 3 (rsr/agent-keel-test--input-frames id)) "\e[13;2u"))))))
+
+(ert-deftest rsr/agent-keel-open-unreachable-is-a-user-error ()
+  (rsr/agent-keel-test--with-ghostel
+    (rsr/agent-keel-test--with-fake-owner
+      (let* ((repo (rsr/agent-keel-test--repo dir))
+             (rsr/agent-keel-socket (expand-file-name "dead.sock" dir))
+             (before (buffer-list))
+             (err (should-error
+                   (save-window-excursion (rsr/agent-sessions--create-terminal repo))
+                   :type 'user-error)))
+        (should (string-search "not reachable" (cadr err)))
+        (should-not (seq-difference (buffer-list) before))))))
+
+(ert-deftest rsr/agent-keel-silent-open-does-not-show ()
+  (rsr/agent-keel-test--with-ghostel
+    (rsr/agent-keel-test--with-fake-owner
+      (let* ((rsr/agent-sessions--tmux-window-options '(:silent t))
+             (buf (rsr/agent-sessions--create-terminal (rsr/agent-keel-test--repo dir))))
+        (should (rsr/agent-keel-pane-p buf))
+        (should-not (get-buffer-window-list buf nil t))))))
+
+(ert-deftest rsr/agent-keel-foreground-uses-owner-pid ()
+  (rsr/agent-keel-test--with-ghostel
+    (rsr/agent-keel-test--with-fake-owner
+      (let ((buf (rsr/agent-keel-test--open (rsr/agent-keel-test--repo dir))))
+        (with-current-buffer buf (setq rsr/agent-keel--pid (emacs-pid)))
+        (let ((groups (rsr/agent-sessions--foreground-groups buf)))
+          (should (consp groups))
+          (should (cdr groups))
+          (should (equal (cdr groups)
+                         (alist-get 'pgrp (process-attributes (emacs-pid))))))))))
+
+(ert-deftest rsr/agent-keel-migration-counts-panes ()
+  (rsr/agent-keel-test--with-ghostel
+    (rsr/agent-keel-test--with-fake-owner
+      (let* ((repo (rsr/agent-keel-test--repo dir))
+             (buf (rsr/agent-keel-test--open repo))
+             (terms (rsr/agent-sessions--migration-terminals repo)))
+        (should (= 1 (length terms)))
+        (should (eq (plist-get (car terms) :buffer) buf))
+        (should (equal (file-name-as-directory (plist-get (car terms) :dir)) repo))
+        (should (eq (plist-get (car terms) :backend) 'ghostel))))))
+
+(ert-deftest rsr/agent-keel-owner-id-map ()
+  (rsr/agent-keel-test--with-ghostel
+    (rsr/agent-keel-test--with-fake-owner
+      (let* ((buf (rsr/agent-keel-test--open (rsr/agent-keel-test--repo dir)))
+             (id (buffer-local-value 'rsr/agent-session-id buf)))
+        (should (equal (rsr/agent-keel--owner-id-for id) id))
+        (should (equal (plist-get (rsr/agent-keel--recorded id) :id) id))
+        (with-current-buffer buf (setq-local rsr/agent-session-id "new-1"))
+        (rsr/agent-keel--record buf)
+        (should (equal (rsr/agent-keel--owner-id-for "new-1") id))
+        (should-not (rsr/agent-keel--owner-id-for id))
+        (should (equal (sqlite-select (rsr/agent-sessions--db)
+                                      "SELECT count(*) FROM keel_terminals")
+                       '((1))))
+        (remhash id rsr/agent-session-id->buffer)))))
 
 (provide 'agent-sessions-keel-test)
 ;;; agent-sessions-keel-test.el ends here

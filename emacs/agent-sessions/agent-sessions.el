@@ -895,8 +895,9 @@ directory the worktree path (which the log keeps as the place to resume in)."
                      (cdr rsr/agent-sessions--repo-info-cache)
                    (cdr (setq rsr/agent-sessions--repo-info-cache
                               (cons dir (rsr/agent-session--repo-info dir)))))))
-      (if (and (null (plist-get info :repo)) (rsr/agent-tmux-proxy-p buf))
-          (let ((session rsr/agent-tmux-session)
+      (if (and (null (plist-get info :repo))
+               (or (rsr/agent-tmux-proxy-p buf) (rsr/agent-keel-pane-p buf)))
+          (let ((session (or rsr/agent-tmux-session rsr/agent-keel--group))
                 (parent (rsr/agent-sessions--parent-home buf)))
             (if parent
                 (list :repo (plist-get parent :repo)
@@ -907,8 +908,9 @@ directory the worktree path (which the log keeps as the place to resume in)."
                       :branch (rsr/agent-sessions--session-branch parent)
                       :worktree-path (rsr/agent-sessions--canonical-path dir))
               (list :repo session
-                    :tmux-session session
-                    :repo-root (or (rsr/agent-tmux-session-path session)
+                    :tmux-session (and (rsr/agent-tmux-proxy-p buf) session)
+                    :repo-root (or (and (rsr/agent-tmux-proxy-p buf)
+                                        (rsr/agent-tmux-session-path session))
                                    (rsr/agent-sessions--canonical-path dir))
                     :worktree session
                     :worktree-name session
@@ -969,12 +971,14 @@ agent's own directory and tmux session."
 
 (defun rsr/agent-sessions--buffer-terminal-type (buf)
   "Return a symbol naming BUF's terminal backend (`vterm', `eat', `ghostel', or `term')."
-  (pcase (buffer-local-value 'major-mode buf)
-    ('vterm-mode 'vterm)
-    ('eat-mode 'eat)
-    ('ghostel-mode 'ghostel)
-    ('rsr/agent-tmux-mode 'tmux)
-    (_ 'term)))
+  (if (rsr/agent-keel-pane-p buf)
+      'keel
+    (pcase (buffer-local-value 'major-mode buf)
+      ('vterm-mode 'vterm)
+      ('eat-mode 'eat)
+      ('ghostel-mode 'ghostel)
+      ('rsr/agent-tmux-mode 'tmux)
+      (_ 'term))))
 
 (defun rsr/agent-sessions--foreground-groups (buf)
   "Return (TPGID . PGRP) for BUF's terminal, or nil when the platform can't say.
@@ -983,13 +987,16 @@ owns its pty natively, so `get-buffer-process' is only an event pipe there and
 the pair comes from ghostel's own probe instead.  A tmux proxy has no process
 at all; its window's shell pid, from tmux, takes the process's place."
   (with-current-buffer buf
-    (if (derived-mode-p 'ghostel-mode)
+    (if (and (derived-mode-p 'ghostel-mode)
+             (not (integerp (bound-and-true-p rsr/agent-keel--pid))))
         (let ((fg (ignore-errors (ghostel-foreground-pid))))
           (and (integerp fg) (cons fg (ghostel--shell-pgid fg))))
-      (let* ((pid (if (derived-mode-p 'rsr/agent-tmux-mode)
-                      (rsr/agent-tmux-pane-pid buf)
-                    (let ((proc (get-buffer-process buf)))
-                      (and proc (process-live-p proc) (process-id proc)))))
+      (let* ((pid (cond ((integerp (bound-and-true-p rsr/agent-keel--pid))
+                         rsr/agent-keel--pid)
+                        ((derived-mode-p 'rsr/agent-tmux-mode)
+                         (rsr/agent-tmux-pane-pid buf))
+                        (t (let ((proc (get-buffer-process buf)))
+                             (and proc (process-live-p proc) (process-id proc))))))
              (attrs (and pid (ignore-errors (process-attributes pid)))))
         (and (assq 'tpgid attrs)
              (cons (cdr (assq 'tpgid attrs)) (cdr (assq 'pgrp attrs))))))))
@@ -5211,6 +5218,7 @@ BUFNAME is the desired buffer name.  Loads the backend package lazily."
       ('ghostel (require 'ghostel)
                 (ghostel-create bufname rsr/agent-tmux-other-window-action))
       ('tmux (rsr/agent-sessions--tmux-open default-directory bufname))
+      ('keel (rsr/agent-keel-open default-directory bufname))
       (_ (error "Unknown `rsr/agent-sessions-terminal': %S"
                 rsr/agent-sessions-terminal)))))
 
@@ -5364,7 +5372,7 @@ conversation AGENT-SID of AGENT-TYPE, when there is one, is resumed there."
 (defun rsr/agent-sessions--terminal-send (buf string)
   "Send STRING followed by Enter to the terminal in BUF."
   (with-current-buffer buf
-    (pcase (if (derived-mode-p 'rsr/agent-tmux-mode) 'tmux rsr/agent-sessions-terminal)
+    (pcase (rsr/agent-sessions--terminal-backend buf)
       ('tmux (rsr/agent-tmux-send-text rsr/agent-tmux-window string)
              (rsr/agent-tmux-send-enter rsr/agent-tmux-window))
       ('vterm (vterm-send-string string) (vterm-send-return))
@@ -6797,9 +6805,9 @@ screen marks faint runs with `rsr/agent-tmux-faint' (see
   "Make BUF's text the terminal's current screen; return non-nil if usable.
 Terminal buffers are their screen already.  A tmux proxy reads its window's;
 when that fails it returns nil, so callers treat the screen as unknown."
-  (if (rsr/agent-tmux-proxy-p buf)
-      (rsr/agent-tmux-refresh-screen buf)
-    t))
+  (cond ((rsr/agent-tmux-proxy-p buf) (rsr/agent-tmux-refresh-screen buf))
+        ((rsr/agent-keel-pane-p buf) (rsr/agent-keel-sync-screen buf))
+        (t t)))
 
 (defun rsr/agent-orchestration--claude-composer-text (session)
   "Return SESSION's visibly rendered Claude composer text, or nil if unknown.
@@ -6955,7 +6963,7 @@ feed it the rest as separate prompts."
    (lambda (target)
      (when (buffer-live-p target)
        (with-current-buffer target
-         (pcase (if (derived-mode-p 'rsr/agent-tmux-mode) 'tmux rsr/agent-sessions-terminal)
+         (pcase (rsr/agent-sessions--terminal-backend target)
            ('vterm (vterm-send-return))
            ('eat (eat-term-send-string eat-terminal "\r"))
            ('ghostel (ghostel-send-string "\r"))
@@ -8025,7 +8033,8 @@ shows a session rather than running in a directory."
                                 (or (derived-mode-p 'rsr/agent-tmux-mode)
                                     (and (derived-mode-p 'vterm-mode 'eat-mode
                                                          'ghostel-mode)
-                                         (get-buffer-process buf)))))
+                                         (or (get-buffer-process buf)
+                                             (rsr/agent-keel-pane-p buf))))))
                           (not (string-prefix-p "*tmux: " (buffer-name buf)))
                           (rsr/agent-sessions--path-under-p dir root))
                  (list :buffer buf
