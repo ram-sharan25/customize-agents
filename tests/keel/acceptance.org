@@ -167,12 +167,13 @@ Run with =KEEL_TEST_GUI=1 bash tests/keel/<name>.sh=: =lib.sh='s =emacs_start= p
 - Result: PASS on 2026-12-03 (Task 31, owner binary at d1636a2).
 
 * AC28. tmux removal prepared
-- Script: not yet (added by a later task, or by hand).
-- Where: to be filled in by the task that adds it.
-- Result:
+- Script: none; the dry run is the branch =keel-removal= in =/Users/me/Workspace/Development/customize-agents/keel-removal=, made from =keel= at e1dcdf5 and never merged. Its one commit, 1c6c4a0, applies "* The tmux removal, prepared" of the plan.
+- Where: terminal Emacs in batch (the ERT suite) and shell tests; nothing is started.
+- Steps: on =keel-removal=, =bash tests/run.sh=, then from the worktree root =grep -rn tmux emacs/agent-sessions= (=bin= is inside it) and =grep -rn rsr/agent-tmux-socket emacs/agent-sessions tests=. Before the edits (on =keel=) the first grep finds 1315 lines and the second 10.
+- Result: PASS on 2026-12-03 (Task 32). =SUITE: PASS= with 246 tests (315 on =keel=; the 69 fewer are the tmux backend's own tests, the move tests and the dashboard tests that only exercised tmux). The first grep finds 3 lines, all in =emacs/agent-sessions/CLAUDE.md= and all history (the keel section saying what it replaced); none in =orchestration/*.md=. The second finds nothing. Also removed, beyond the plan's list: =agent-sessions-keel-move.el= and its tests, =tests/keel/ac26-coexistence.sh= and =ac27-move.sh= (they exercise tmux and the move); see =artifacts/implementation/task-32.md= for the other deviations.
 
 * AC29. Leanness reported
-- Script: not yet (added by a later task, or by hand).
-- Where: to be filled in by the task that adds it.
-- Result:
-
+- Script: =tests/keel/leanness.sh= (reads files and git; starts nothing).
+- Where: shell, in the =keel= worktree.
+- Steps: =bash tests/keel/leanness.sh=. It prints the three numbers and asserts that the keel files and the lines added to =agent-sessions.el= contain no =rsr/agent-tmux-make-proxy=, no =~view-=, no =env= built for PATH and no =resurrect=, then prints =AC29: counted=.
+- Result: PASS on 2026-12-03 (Task 32). Emacs Lisp added for the keel backend: 2097 lines (1954 in =agent-sessions-keel.el=, =-keel-layout.el=, =-keel-move.el= and =agent-sessions-spool.el=, plus 143 added to =agent-sessions.el=). The tmux backend at the baseline: 953 lines. Removing tmux deletes 3177 lines net (deleted minus added over =emacs/agent-sessions=, tests and notes included). This is a reported number, not a gate: the keel backend is larger than the file it replaces because it also carries persistence, replay, held events and layouts, which tmux did outside Emacs, and removing tmux takes out 1.5 times what keel adds.
