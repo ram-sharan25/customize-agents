@@ -19,22 +19,34 @@ keel_files=("$dir/agent-sessions-keel.el" "$dir/agent-sessions-keel-layout.el"
 
 fail() { echo "AC29: FAIL $*"; exit 1; }
 
+lines() { git show "$1:$2" 2>/dev/null | wc -l | tr -d ' '; }
 own=$(cat "${keel_files[@]}" | wc -l | tr -d ' ')
-added=$(git diff "$baseline"..keel --numstat -- "$dir/agent-sessions.el" | awk '{s+=$1} END{print s+0}')
+added=$(git diff "$baseline"..HEAD --numstat -- "$dir/agent-sessions.el" | awk '{s+=$1} END{print s+0}')
+# Re-indenting an existing body counts every one of its lines as added.
+added_w=$(git diff -w "$baseline"..HEAD --numstat -- "$dir/agent-sessions.el" | awk '{s+=$1} END{print s+0}')
 total=$((own + added))
 
 echo "keel backend, Emacs Lisp lines: $total ($own in the four keel files + $added added to agent-sessions.el)"
+echo "  ignoring re-indentation:      $((own + added_w)) ($added_w added to agent-sessions.el by git diff -w)"
 echo "tmux backend at the baseline:   $tmux_lines (agent-sessions-tmux.el)"
 if git rev-parse --verify -q keel-removal >/dev/null; then
-  deleted=$(git diff keel..keel-removal --numstat -- "$dir" "$dir/bin" |
+  deleted=$(git diff HEAD..keel-removal --numstat -- "$dir" "$dir/bin" |
             awk '{d+=$2; a+=$1} END{print d-a}')
   echo "removing tmux deletes, net:     $deleted (lines deleted minus added, $dir and its bin)"
+  # End to end: the terminal layer before (tmux) and after the removal (keel).
+  before=$((tmux_lines + $(lines "$baseline" "$dir/agent-sessions.el")))
+  after=0
+  for f in agent-sessions-keel.el agent-sessions-keel-layout.el agent-sessions-spool.el agent-sessions.el; do
+    after=$((after + $(lines keel-removal "$dir/$f")))
+  done
+  echo "end to end:                     $after after the removal (keel, layout and spool files + agent-sessions.el on keel-removal)"
+  echo "                                $before at the baseline (agent-sessions-tmux.el + agent-sessions.el): $((after - before)) more"
 else
   echo "removing tmux deletes, net:     not made (branch keel-removal does not exist)"
 fi
 
 # Q1's second half, over the keel files and the lines the adapter added elsewhere.
-added_text=$(git diff "$baseline"..keel -- "$dir/agent-sessions.el" | grep '^+' | grep -v '^+++')
+added_text=$(git diff "$baseline"..HEAD -- "$dir/agent-sessions.el" | grep '^+' | grep -v '^+++')
 check() {  # NAME PATTERN
   local hits
   hits=$(grep -nE "$2" "${keel_files[@]}" 2>/dev/null

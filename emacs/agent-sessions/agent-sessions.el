@@ -6294,8 +6294,6 @@ is spawned."
     ;; copy; reattaching first makes them count as open.
     (when (eq rsr/agent-sessions-terminal 'tmux)
       (rsr/agent-sessions-tmux-reattach))
-    (when (eq rsr/agent-sessions-terminal 'keel)
-      (rsr/agent-keel-reattach))
     (let* ((rows (rsr/agent-sessions--log-rows
                   "close_reason IN ('crash', 'emacs-exit')
                    AND closed_at = (SELECT MAX(closed_at) FROM sessions
