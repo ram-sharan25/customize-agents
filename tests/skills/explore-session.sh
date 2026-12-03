@@ -25,4 +25,19 @@ grep -qF "command: claude -n 'explore-topic' \"\$(cat '$tmp/brief.md')\"" <<<"$o
   || fail "unexpected child command: $out"
 grep -qF "env:    EXPLORE_SLUG=topic" <<<"$out" || fail "no EXPLORE_SLUG: $out"
 grep -qF "env:    EXPLORE_PARENT_TMUX=main:@3.%1" <<<"$out" || fail "no parent tmux: $out"
+# From a keel terminal (no TMUX): Emacs is the opener, the child still gets
+# the parent's identity to report back with.
+out=$(env -u TMUX -u TMUX_PANE EMACS_AGENT_SESSION_ID=7-1 CLAUDE_PID=4242 \
+  CLAUDE_CODE_SESSION_ID=sid-p CLAUDE_CONFIG_DIR="$tmp" \
+  "$open" --agent claude --slug topic --dir "$tmp" --cwd "$tmp" --dry-run 2>&1) \
+  || fail "open-window --dry-run from a keel terminal failed: $out"
+grep -qF "parent: terminal 7-1" <<<"$out" || fail "no parent terminal: $out"
+grep -qF "env:    EXPLORE_PARENT_AGENT=claude" <<<"$out" || fail "no parent agent: $out"
+grep -qF "env:    EXPLORE_PARENT_PID=4242" <<<"$out" || fail "no parent pid: $out"
+grep -qF "env:    EXPLORE_PARENT_SESSION_ID=sid-p" <<<"$out" || fail "no parent session id: $out"
+grep -q "EXPLORE_PARENT_TMUX" <<<"$out" && fail "a parent tmux outside tmux: $out"
+# Neither tmux nor a dashboard terminal: still refused, nothing opened.
+out=$(env -u TMUX -u TMUX_PANE -u EMACS_AGENT_SESSION_ID \
+  "$open" --agent claude --slug topic --dir "$tmp" --cwd "$tmp" --dry-run 2>&1) \
+  && fail "open-window outside tmux and Emacs did not refuse: $out"
 finish

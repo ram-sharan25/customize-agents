@@ -276,8 +276,9 @@ export default function (pi: ExtensionAPI) {
 		],
 		parameters: OpenParams,
 		async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
-			if (!process.env.TMUX || !process.env.TMUX_PANE) {
-				throw new Error("not inside tmux; nothing opened. Explorations need this pi to run in a tmux window.");
+			// A keel terminal has no TMUX: Emacs opens the child from its terminal id.
+			if (!(process.env.TMUX && process.env.TMUX_PANE) && !process.env.EMACS_AGENT_SESSION_ID) {
+				throw new Error("not inside tmux or a dashboard terminal; nothing opened. Explorations need this pi to run in a tmux window or a terminal the dashboard opened.");
 			}
 			const skill = skillDir();
 			const scripts = path.join(skill, "scripts");

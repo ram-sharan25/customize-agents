@@ -222,13 +222,14 @@ add_env() { child_env="${child_env:+$child_env
 if [ "$mode" = child ]; then
   add_env "EXPLORE_SLUG=$slug"
   add_env "EXPLORE_DIR=$dir"
-  if [ -n "$parent_tmux" ]; then
-    # The parent's agent is the one running in the calling pane.
+  # Called from the parent's own terminal (its tmux pane, or a keel terminal
+  # whose id is $EMACS_AGENT_SESSION_ID), the parent's agent is the caller.
+  if [ -n "$parent_tmux" ] || [ "$parent_id" = "${EMACS_AGENT_SESSION_ID:-}" ]; then
     if [ -n "${CLAUDE_PID:-}" ]; then parent_agent=claude
     elif [ -n "${PI_CODING_AGENT:-}${PI_SESSION_ID:-}" ]; then parent_agent=pi
     else parent_agent=$agent; fi
     add_env "EXPLORE_PARENT_AGENT=$parent_agent"
-    add_env "EXPLORE_PARENT_TMUX=$parent_tmux"
+    [ -z "$parent_tmux" ] || add_env "EXPLORE_PARENT_TMUX=$parent_tmux"
     [ -z "${CLAUDE_PID:-}" ] || add_env "EXPLORE_PARENT_PID=$CLAUDE_PID"
     [ -z "${CLAUDE_CODE_SESSION_ID:-}" ] ||
       add_env "EXPLORE_PARENT_SESSION_ID=$CLAUDE_CODE_SESSION_ID"
