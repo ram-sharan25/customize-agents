@@ -5,7 +5,7 @@
 . "$(dirname "$0")/lib.sh"
 keel_begin AC16
 emacs_env
-proj=$keel_dir/proj
+proj=$KEEL_PROJECT
 test_project "$proj"
 grep -q "agent-sessions-claude-hook.sh" "$proj/.claude/settings.json" || fail AC16 "settings not wired"
 

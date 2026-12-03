@@ -6,7 +6,7 @@
 . "$(dirname "$0")/lib.sh"
 keel_begin AC17
 emacs_env
-proj=$keel_dir/proj
+proj=$KEEL_PROJECT
 test_project "$proj"
 mkdir -p "$keel_dir/out"; echo "check the build" > "$keel_dir/brief.md"
 
@@ -28,7 +28,7 @@ parent=$(ev "(buffer-local-value 'rsr/agent-orchestration-coordinator (get-buffe
 [ "$parent" = "$c_sid" ] || fail AC17 "the worker's parent is '$parent', not $c_sid"
 echo "AC17: worker $w_sid in $w_buf, parent $parent, windows unchanged"
 
-# The worker's folder is new to Claude: answer its trust question once.
+# Only the first run in $KEEL_PROJECT is asked to trust it: answer it then.
 wait_for "pane_text '$w_buf' | grep -q 'Quick safety check'" 60 && {
   ev "(rsr/agent-sessions--terminal-send (get-buffer \"$w_buf\") \"\\e[B\")" >/dev/null; }
 done_count() { ev "(length (seq-filter (lambda (m) (equal (plist-get m :type) \"done\")) (rsr/agent-orchestration--messages \"$c_sid\")))" | tr -d '"'; }
@@ -54,6 +54,6 @@ w_after=$(windows)
 [ "$w_before" = "$w_after" ] || fail AC17 "the window layout changed after agent-launch"
 
 # Nothing of this run on the user's tmux server.
-mine=$(scrub tmux list-windows -a -F '#{session_name}:#{window_id} #{pane_current_path} #{pane_start_command}' 2>/dev/null | grep -F -e "$keel_dir" -e "$KEEL_TMUX_SOCKET" || true)
+mine=$(scrub tmux list-windows -a -F '#{session_name}:#{window_id} #{pane_current_path} #{pane_start_command}' 2>/dev/null | grep -F -e "$keel_dir" -e "$KEEL_TMUX_SOCKET" -e "$KEEL_PROJECT" || true)
 [ -z "$mine" ] || fail AC17 "windows of this run on the user's tmux: $mine"
 pass AC17

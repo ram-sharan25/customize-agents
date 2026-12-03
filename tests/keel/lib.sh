@@ -7,6 +7,11 @@ KEEL_WORKTREE=$(cd "$KEEL_TESTS/../.." && pwd)
 KEEL_SRC=${KEEL_SRC:-/Users/me/Workspace/Development/keel}
 KEEL_BIN=${KEEL_BIN:-$KEEL_SRC/target/release/keel}
 EMACS_APP=/Applications/Emacs.app/Contents/MacOS
+# The one project directory every real agent of every run starts in.  Claude
+# records each directory it runs in as a project in ~/.claude.json, so a fresh
+# directory per run grew the user's configuration by an entry each time;
+# reused, there is one.  Sockets, state directories and spools stay per run.
+KEEL_PROJECT=${KEEL_PROJECT:-$HOME/.cache/keel-test/project}
 
 # keel_names DIR: name this run's test Emacs server and private tmux server
 # after its scratch directory, so two runs (a review beside an implementer,
@@ -155,7 +160,7 @@ pass() {
     local added mine
     added=$(diff <(echo "$snap_before") <(echo "$after") | sed -n 's/^> //p')
     mine=$(scrub tmux list-windows -a -F '#{session_name}:#{window_id} #{pane_current_path} #{pane_start_command}' 2>/dev/null \
-             | grep -F -f <(echo "$added") | grep -F -e "$keel_dir" -e "$KEEL_TMUX_SOCKET" || true)
+             | grep -F -f <(echo "$added") | grep -F -e "$keel_dir" -e "$KEEL_TMUX_SOCKET" -e "$KEEL_PROJECT" || true)
     if [ -n "$mine" ]; then
       echo "$1: FAIL a window of this run appeared on the user's tmux: $mine"
       exit 1
@@ -163,19 +168,32 @@ pass() {
     echo "$1: NOTE the user's tmux windows changed during the run, none of them this run's:"
     diff <(echo "$snap_before") <(echo "$after") | head -6
   fi
-  echo "$1: PASS (user tmux snapshot compared)"
-  # A scratch directory this run made goes with it; a given KEEL_TEST_DIR stays.
   # An agent ended by the clean-up still sends its last hook into the spool
-  # (Emacs is gone), so give that a moment before removing the directory.
+  # (Emacs is gone) and writes ~/.claude.json as it exits: give it a moment.
+  sleep 3
+  claude_config_check "$1"
+  echo "$1: PASS (user tmux snapshot and ~/.claude.json compared)"
+  # A scratch directory this run made goes with it; a given KEEL_TEST_DIR stays.
   if [ -n "${keel_dir_made:-}" ]; then
-    sleep 3
     case $keel_dir in */kt.*) rm -rf -- "$keel_dir" ;; esac
   fi
 }
 
-# A throwaway git repository under the scratch directory.
+# claude_config_check NAME: FAIL when ~/.claude.json names a directory of
+# this run's scratch directory: an agent was started outside $KEEL_PROJECT.
+# Read-only, and quiet: nothing of the file is printed.
+claude_config_check() {
+  [ -f "$HOME/.claude.json" ] || return 0
+  if grep -qF "/$KEEL_RUN/" "$HOME/.claude.json"; then
+    echo "$1: FAIL ~/.claude.json gained a project under this run's scratch directory ($KEEL_RUN); real agents must start in \$KEEL_PROJECT"
+    exit 1
+  fi
+}
+
+# A throwaway git repository, made once: a repository already there is kept.
 make_repo() {
   mkdir -p "$1"
+  git -C "$1" rev-parse -q --verify HEAD >/dev/null 2>&1 && return 0
   git -C "$1" init -q
   git -C "$1" -c user.name=t -c user.email=t@t commit -q --allow-empty -m init
 }
@@ -188,6 +206,7 @@ keel_begin() {
   trap 'keel_cleanup' EXIT
   owner_start || fail "$1" "owner did not start"
   make_repo "$keel_dir/repo"
+  make_repo "$KEEL_PROJECT"
   emacs_start || fail "$1" "Emacs did not start"
 }
 
@@ -204,14 +223,18 @@ ev_with() {
 # elisp_str TEXT: TEXT as the inside of an elisp string literal.
 elisp_str() { printf '%s' "$1" | sed -e 's/\\/\\\\/g' -e 's/"/\\"/g'; }
 
-# test_project DIR: a scratch git project whose .claude/settings.json allows
+# test_project DIR: a git project whose .claude/settings.json allows
 # emacs-agent (project-settings.json) and forwards the hook events to this
 # worktree's hook script, wired by the package's own function.  Needs the test
-# Emacs running.
+# Emacs running.  DIR is $KEEL_PROJECT, shared by every run: the file is
+# written whole and renamed into place, so a run beside this one never reads
+# it half written.
 test_project() {
   make_repo "$1"
   mkdir -p "$1/.claude"
-  cp "$KEEL_TESTS/project-settings.json" "$1/.claude/settings.json"
+  local tmp; tmp=$(mktemp "$1/.claude/settings.json.XXXXXX")
+  cp "$KEEL_TESTS/project-settings.json" "$tmp"
+  mv -f "$tmp" "$1/.claude/settings.json"
   ev "(rsr/agent-sessions--wire \"$1/.claude/settings.json\" rsr/agent-sessions-claude-hook-events \"$KEEL_WORKTREE/emacs/agent-sessions/agent-sessions-claude-hook.sh\")" >/dev/null
 }
 
@@ -252,10 +275,17 @@ answer_trust() {
 # start_claude OID BUF SID: run claude in the shell pane and wait for SessionStart.
 start_claude() {
   pane_run "$2" claude
-  wait_for "pane_text $1 | grep -qiE 'trust|welcome|❯ *\$|> *\$|for shortcuts'" 60 || return 1
+  # $KEEL_PROJECT is trusted after its first run: then SessionStart comes
+  # without a question.
+  wait_for "pane_text $1 | grep -qi trust || [ \"\$(row_field $3 status)\" = stopped ]" 60 || return 1
   answer_trust "$1" "$2"
-  wait_for "[ \"\$(row_field $3 status)\" = stopped ]" 60
+  wait_for "[ \"\$(row_field $3 status)\" = stopped ]" 60 || return 1
+  claude_settle
 }
+
+# claude_settle: SessionStart comes before Claude's prompt takes input; a
+# prompt typed at once stays in the composer with its Enter lost.
+claude_settle() { sleep 3; }
 
 # win_size BUF: "ROWS COLS" of the window showing the pane BUF, as the
 # adapter computes it for a resize (what `stty size' must say), or "no window".

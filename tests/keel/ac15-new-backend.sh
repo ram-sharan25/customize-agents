@@ -21,13 +21,16 @@ send()    { ev_with '(rsr/agent-sessions--terminal-send (get-buffer "@B@") "@T@"
 new_id()  { keel_ids | grep -vxF -f <(echo "$known") | head -1; }
 
 # --- A real Claude in the first terminal: the row R and b work on.
-ev "(rsr/agent-sessions--create-terminal \"$keel_dir/repo\")" >/dev/null || fail AC15 "create-terminal failed"
+ev "(rsr/agent-sessions--create-terminal \"$KEEL_PROJECT\")" >/dev/null || fail AC15 "create-terminal failed"
 wait_for '[ "$(keel_alive)" = 1 ]' 10 || fail AC15 "no live terminal"
 c1=$(keel_ids | head -1); known=$c1
 sleep 1.5
 send "$c1" claude
-wait_for 'pane_text "$c1" | grep -qi "trust"' 60 && send "$c1" '\e[B'
+# The project is trusted after its first run; only a first run is asked.
+wait_for 'pane_text "$c1" | grep -qi "trust" || [ "$(status_of "$c1")" = stopped ]' 60 || { pane_text "$c1" >&2; fail AC15 "claude did not start"; }
+answer_trust "$c1" "$(buf_of "$c1")"
 wait_for '[ "$(status_of "$c1")" = stopped ]' 60 || fail AC15 "claude did not reach 'stopped'"
+claude_settle
 send "$c1" "say hi"
 wait_for '[ "$(status_of "$c1")" = running ]' 60 || fail AC15 "claude never ran"
 wait_for '[ "$(status_of "$c1")" = needs-attention ] || [ "$(status_of "$c1")" = stopped ]' 120 || fail AC15 "claude never answered"
@@ -53,7 +56,7 @@ ev_with "(with-current-buffer $DASH (rsr/agent-sessions--goto-session-id \"@S@\"
 # --- C-c i l and C-x p a: the last agent, and the project's agents.
 ev_with "(progn (select-window (get-buffer-window \"@B@\")) (rsr/agent-sessions-visit-last-agent) (buffer-name (window-buffer (selected-window))))" B "$(buf_of "$s2")" >/dev/null
 [ "$(selected)" = "$(buf_of "$c1")" ] || fail AC15 "C-c i l: selected $(selected), wanted $(buf_of "$c1")"
-ev_with "(let ((default-directory \"@D@/\")) (cl-letf (((symbol-function (quote completing-read)) (lambda (_p coll &rest _) (car (all-completions \"\" coll))))) (rsr/agent-session-switch-or-new)))" D "$keel_dir/repo" >/dev/null
+ev_with "(let ((default-directory \"@D@/\")) (cl-letf (((symbol-function (quote completing-read)) (lambda (_p coll &rest _) (car (all-completions \"\" coll))))) (rsr/agent-session-switch-or-new)))" D "$KEEL_PROJECT" >/dev/null
 sel=$(selected)
 { [ "$sel" = "$(buf_of "$c1")" ]; } || fail AC15 "C-x p a: selected $sel, wanted the claude pane $(buf_of "$c1")"
 
