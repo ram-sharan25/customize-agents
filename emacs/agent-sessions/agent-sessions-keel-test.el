@@ -2657,6 +2657,44 @@ row, closed by a crash.  `rsr/agent-keel-test--reconcile' makes it lost."
               (should (= 2 (length ids)))
               (should (member (buffer-local-value 'rsr/agent-session-id pane) ids)))))))))
 
+(ert-deftest rsr/agent-keel-mail-while-r-restarts-the-agent-is-held-for-it ()
+  (rsr/agent-keel-test--with-ghostel
+    (rsr/agent-keel-test--with-fake-owner
+      (cl-letf (((symbol-function 'process-attributes) #'ignore)
+                ((symbol-function 'rsr/agent-sessions--never-saved-p) #'ignore))
+        (rsr/agent-keel-test--with-dashboard
+          (let* ((repo (rsr/agent-keel-test--repo dir))
+                 (buf (rsr/agent-keel-test--open repo))
+                 (id (buffer-local-value 'rsr/agent-session-id buf))
+                 (oid (buffer-local-value 'rsr/agent-keel--id buf))
+                 sender result)
+            (rsr/agent-keel-test--hook id "SessionStart" "sid-g")
+            (rsr/agent-keel-test--restart-owner)
+            (should (rsr/agent-keel-lost-for-agent "sid-g"))
+            (setq sender (save-window-excursion (rsr/agent-keel-test--sender repo)))
+            ;; R has the restart pending: the mail must neither start a second
+            ;; copy nor be lost.
+            (let ((rsr/agent-keel--restarting (list oid)))
+              (setq result (rsr/agent-orchestration-send
+                            sender "sid-g" "question" "held" "body" "" "")))
+            (should (string-prefix-p "Sent question to sid-g" result))
+            (should (string-search "held" result))
+            (should-not (rsr/agent-keel-test--started oid))
+            (should (equal '(("session" "sid-g" "held"))
+                           (sqlite-select
+                            (rsr/agent-sessions--db)
+                            "SELECT to_kind, to_key, subject FROM mail
+                              WHERE read_at IS NULL")))
+            ;; R's restart comes up and its first hook picks the mail up.
+            (let* ((result (rsr/agent-keel-restart-lost
+                            (rsr/agent-keel-lost-for-agent "sid-g")))
+                   (pane (rsr/agent-keel--buffer-for-owner-id (car result)))
+                   (new-id (buffer-local-value 'rsr/agent-session-id pane)))
+              (rsr/agent-keel-test--hook new-id "SessionStart" "sid-g")
+              (should (equal '("held")
+                             (mapcar (lambda (m) (plist-get m :subject))
+                                     (rsr/agent-orchestration--pending new-id)))))))))))
+
 (ert-deftest rsr/agent-keel-mail-to-a-live-terminal-does-not-restart ()
   (rsr/agent-keel-test--with-ghostel
     (rsr/agent-keel-test--with-fake-owner

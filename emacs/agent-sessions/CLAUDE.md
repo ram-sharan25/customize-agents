@@ -753,6 +753,9 @@ it, and the send result names the replacement terminal id. Revival also installs
 the sender as the new terminal's coordinator and parent, including the worker
 environment, so the dashboard nests the revived session under the agent that
 brought it back. The revived terminal takes the place of its not-running row.
+Mail sent while `R` is already restarting that agent starts no second copy: it
+is filed under the agent's session key and read at the restarted terminal's
+first hook.
 A bare terminal has no agent-session key and therefore remains
 unaddressable after death.
 

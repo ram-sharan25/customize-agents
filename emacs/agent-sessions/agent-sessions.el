@@ -7914,6 +7914,12 @@ ADDRESS may be a terminal id, raw agent session id, or `agent-session:' link."
       (rsr/agent-orchestration--resumable-recipient
        address (rsr/agent-orchestration--logged-recipient address t))))
 
+(defun rsr/agent-orchestration--restart-pending-p (recipient)
+  "Non-nil when `R' is already restarting RECIPIENT's lost terminal."
+  (when-let* ((lost (rsr/agent-keel-lost-for-agent
+                     (plist-get recipient :agent-session-id))))
+    (member (plist-get lost :owner-id) rsr/agent-keel--restarting)))
+
 (defun rsr/agent-orchestration--revive-recipient
     (coordinator-id coordinator recipient message)
   "Resume RECIPIENT as COORDINATOR-ID's child and submit MESSAGE.
@@ -7995,32 +8001,41 @@ row (`rsr/agent-keel-restart-lost').  Return the new terminal id."
                                   :report (or report "")
                                   :sent-at (rsr/agent-sessions--now) :read nil)))
             (condition-case err
-                (progn
-                  (when revive-p
-                    (setq current-id
-                          (rsr/agent-orchestration--revive-recipient
-                           from-id sender recipient msg)))
-                  (rsr/agent-orchestration--store-message current-id msg)
-                  (let ((delivery
-                         (if revive-p
-                             (progn
-                               (rsr/agent-orchestration--consume (list msg))
-                               'revived)
-                           (rsr/agent-orchestration-deliver current-id))))
-                    (rsr/agent-sessions--refresh-if-visible)
-                    (concat
-                     (format "Sent %s to %s" type to)
-                     (let ((details nil))
-                       (when revive-p
-                         (push (format "revived as %s" current-id) details))
-                       (when (and (not revive-p) (not (equal current-id to)))
-                         (push (format "routed to %s" current-id) details))
-                       (pcase delivery
-                         ('queued (push "queued into agent" details))
-                         ('delivered (push "delivered to idle agent" details)))
-                       (if details
-                           (format " (%s)" (string-join (nreverse details) "; "))
-                         "")))))
+                (if (and revive-p
+                         (rsr/agent-orchestration--restart-pending-p recipient))
+                    ;; A second start would duplicate the agent.  Filed under
+                    ;; its session key, the mail reaches the restarted terminal
+                    ;; at its first hook, as `R''s mail always does.
+                    (progn
+                      (rsr/agent-orchestration--mail-insert msg)
+                      (format "Sent %s to %s (held: R is restarting it; it reads the mail once it is back)"
+                              type to))
+                  (progn
+                    (when revive-p
+                      (setq current-id
+                            (rsr/agent-orchestration--revive-recipient
+                             from-id sender recipient msg)))
+                    (rsr/agent-orchestration--store-message current-id msg)
+                    (let ((delivery
+                           (if revive-p
+                               (progn
+                                 (rsr/agent-orchestration--consume (list msg))
+                                 'revived)
+                             (rsr/agent-orchestration-deliver current-id))))
+                      (rsr/agent-sessions--refresh-if-visible)
+                      (concat
+                       (format "Sent %s to %s" type to)
+                       (let ((details nil))
+                         (when revive-p
+                           (push (format "revived as %s" current-id) details))
+                         (when (and (not revive-p) (not (equal current-id to)))
+                           (push (format "routed to %s" current-id) details))
+                         (pcase delivery
+                           ('queued (push "queued into agent" details))
+                           ('delivered (push "delivered to idle agent" details)))
+                         (if details
+                             (format " (%s)" (string-join (nreverse details) "; "))
+                           ""))))))
               (error (format "Could not send to recipient %s%s: %s"
                              to (if revive-p " while reviving it" "")
                              (error-message-string err)))))
