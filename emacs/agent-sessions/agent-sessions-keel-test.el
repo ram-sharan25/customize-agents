@@ -1592,5 +1592,90 @@ backend, and tears everything down (panes, server, directory, database)."
                                      (buffer-local-value 'rsr/agent-keel--id (car panes))))
                                "claude --resume sid-m"))))))))))
 
+;;; The record
+
+(ert-deftest rsr/agent-keel-record-has-ended-and-instance ()
+  (rsr/agent-keel-test--with-fake-owner
+    (let ((db (rsr/agent-sessions--db)))
+      (sqlite-execute db "CREATE TABLE keel_terminals (
+  owner_id TEXT PRIMARY KEY, id TEXT NOT NULL, group_name TEXT, cwd TEXT,
+  title TEXT, status TEXT, last_event TEXT, updated_at INTEGER NOT NULL)")
+      (sqlite-execute db "CREATE TABLE keel_layouts (
+  group_name TEXT NOT NULL, arrangement INTEGER NOT NULL,
+  current INTEGER NOT NULL DEFAULT 0, state TEXT NOT NULL,
+  updated_at INTEGER NOT NULL, PRIMARY KEY (group_name, arrangement))")
+      (sqlite-execute db "INSERT INTO keel_layouts VALUES ('g', 1, 1, 's', 1)")
+      (sqlite-execute db "INSERT INTO keel_terminals (owner_id, id, updated_at)
+                          VALUES ('o1', 'o1', 1)")
+      (setq rsr/agent-keel--db-ensured nil)
+      (rsr/agent-keel--db-ensure)
+      (let ((cols (mapcar #'car (sqlite-select
+                                 db "SELECT name FROM pragma_table_info('keel_terminals')"))))
+        (should (member "ended" cols))
+        (should (member "instance" cols)))
+      (let ((row (rsr/agent-keel--recorded "o1")))
+        (should (eql (plist-get row :ended) 0))
+        (should-not (plist-get row :instance)))
+      (should-not (sqlite-select
+                   db "SELECT 1 FROM sqlite_master WHERE name = 'keel_layouts'")))))
+
+(ert-deftest rsr/agent-keel-record-writes-the-instance ()
+  (rsr/agent-keel-test--with-ghostel
+    (rsr/agent-keel-test--with-fake-owner
+      (cl-letf (((symbol-function 'process-attributes) #'ignore))
+        (rsr/agent-keel-list)
+        (let* ((buf (rsr/agent-keel-test--open (rsr/agent-keel-test--repo dir)))
+               (oid (buffer-local-value 'rsr/agent-keel--id buf)))
+          (rsr/agent-keel--record buf)
+          (should (equal (plist-get (rsr/agent-keel--recorded oid) :instance) "fake-1"))
+          (let ((rsr/agent-keel--instance nil))
+            (rsr/agent-keel--record buf))
+          (should (equal (plist-get (rsr/agent-keel--recorded oid) :instance) "fake-1")))))))
+
+(ert-deftest rsr/agent-keel-exit-marks-the-record-ended ()
+  (rsr/agent-keel-test--with-ghostel
+    (rsr/agent-keel-test--with-fake-owner
+      (cl-letf (((symbol-function 'process-attributes) #'ignore))
+        (let* ((buf (rsr/agent-keel-test--open (rsr/agent-keel-test--repo dir)))
+               (oid (buffer-local-value 'rsr/agent-keel--id buf)))
+          (should (eql (plist-get (rsr/agent-keel--recorded oid) :ended) 0))
+          (rsr/agent-keel-test--end oid 0)
+          (should (rsr/agent-keel-test--wait
+                   (lambda () (buffer-local-value 'rsr/agent-keel--exit buf))))
+          (should (eql (plist-get (rsr/agent-keel--recorded oid) :ended) 1))
+          ;; A later record of the same pane keeps it ended.
+          (rsr/agent-keel--record buf)
+          (should (eql (plist-get (rsr/agent-keel--recorded oid) :ended) 1)))))))
+
+(ert-deftest rsr/agent-keel-mark-ended-runs-the-ended-hook ()
+  (rsr/agent-keel-test--with-fake-owner
+    (let ((seen nil)
+          (rsr/agent-keel-ended-functions nil))
+      (add-hook 'rsr/agent-keel-ended-functions (lambda (id) (push id seen)))
+      (rsr/agent-keel--mark-ended "o1")
+      (should (equal seen '("o1"))))
+    ;; A defvar after an add-hook keeps the hook: the load order Track A relies on.
+    (let ((v 'rsr/agent-keel-test--hook))
+      (add-hook v #'ignore)
+      (eval `(defvar ,v nil))
+      (should (equal (symbol-value v) '(ignore))))))
+
+(ert-deftest rsr/agent-keel-kill-marks-the-record-ended ()
+  (rsr/agent-keel-test--with-ghostel
+    (rsr/agent-keel-test--with-fake-owner
+      (cl-letf (((symbol-function 'process-attributes) #'ignore))
+        (let* ((buf (rsr/agent-keel-test--open (rsr/agent-keel-test--repo dir)))
+               (oid (buffer-local-value 'rsr/agent-keel--id buf))
+               (kept (rsr/agent-keel-test--open (rsr/agent-keel-test--repo dir)))
+               (kept-oid (buffer-local-value 'rsr/agent-keel--id kept)))
+          (let ((kill-buffer-query-functions nil))
+            (with-current-buffer buf (setq rsr/agent-keel--detach-only nil))
+            (kill-buffer buf)
+            (with-current-buffer kept (setq rsr/agent-keel--detach-only t))
+            (kill-buffer kept))
+          (should (eql (plist-get (rsr/agent-keel--recorded oid) :ended) 1))
+          (should (= 1 (length (rsr/agent-keel-test--kills))))
+          (should (eql (plist-get (rsr/agent-keel--recorded kept-oid) :ended) 0)))))))
+
 (provide 'agent-sessions-keel-test)
 ;;; agent-sessions-keel-test.el ends here

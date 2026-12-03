@@ -383,6 +383,8 @@ dropped here, as they are scheduled."
     ;; The pid may now name another process.
     (?x (setq rsr/agent-keel--exit (string-to-number payload)
               rsr/agent-keel--pid nil)
+        (when rsr/agent-keel--id
+          (ignore-errors (rsr/agent-keel--mark-ended rsr/agent-keel--id)))
         (when ghostel--pty-out-function (ghostel-end-terminal))
         (rsr/agent-sessions--refresh-if-visible))))
 
@@ -597,7 +599,9 @@ global hook, not a buffer-local one, so that such a binding silences it."
 (add-hook 'kill-buffer-query-functions #'rsr/agent-keel--query-kill)
 
 (defun rsr/agent-keel-kill-terminal (owner-id)
-  "End the owner's terminal OWNER-ID and forget it."
+  "End the owner's terminal OWNER-ID and forget it.
+The record is marked ended first: an unreachable owner changes nothing there."
+  (ignore-errors (rsr/agent-keel--mark-ended owner-id))
   (rsr/agent-keel--call `((op . "kill") (id . ,owner-id) (forget . t))))
 
 (defun rsr/agent-keel--on-kill ()
@@ -660,7 +664,7 @@ CONTEXT is (SOCKET DB-FILE DB) from `rsr/agent-keel--adopt-later'."
   "The database handle `keel_terminals' was last made sure of in.")
 
 (defun rsr/agent-keel--db-ensure ()
-  "Make sure tables `keel_terminals' and `keel_layouts' exist; return the db."
+  "Make sure table `keel_terminals' is current and `keel_layouts' gone; return the db."
   (let ((db (rsr/agent-sessions--db)))
     (unless (eq db rsr/agent-keel--db-ensured)
       (sqlite-execute db "CREATE TABLE IF NOT EXISTS keel_terminals (
@@ -668,10 +672,14 @@ CONTEXT is (SOCKET DB-FILE DB) from `rsr/agent-keel--adopt-later'."
   title TEXT, status TEXT, last_event TEXT, updated_at INTEGER NOT NULL)")
       (sqlite-execute db "CREATE INDEX IF NOT EXISTS keel_terminals_id
   ON keel_terminals (id)")
-      (sqlite-execute db "CREATE TABLE IF NOT EXISTS keel_layouts (
-  group_name TEXT NOT NULL, arrangement INTEGER NOT NULL,
-  current INTEGER NOT NULL DEFAULT 0, state TEXT NOT NULL,
-  updated_at INTEGER NOT NULL, PRIMARY KEY (group_name, arrangement))")
+      (dolist (col '(("ended" . "INTEGER NOT NULL DEFAULT 0")
+                     ("instance" . "TEXT")))
+        (unless (sqlite-select
+                 db "SELECT 1 FROM pragma_table_info('keel_terminals') WHERE name = ?"
+                 (list (car col)))
+          (sqlite-execute db (format "ALTER TABLE keel_terminals ADD COLUMN %s %s"
+                                     (car col) (cdr col)))))
+      (sqlite-execute db "DROP TABLE IF EXISTS keel_layouts")
       (setq rsr/agent-keel--db-ensured db))
     db))
 
@@ -684,28 +692,45 @@ INFO, an alist from the owner's `list', supplies the directory."
                           (gethash rsr/agent-session-id rsr/agent-sessions))))
         (sqlite-execute
          db "INSERT INTO keel_terminals
-               (owner_id, id, group_name, cwd, title, status, last_event, updated_at)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+               (owner_id, id, group_name, cwd, title, status, last_event, updated_at,
+                instance)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
              ON CONFLICT (owner_id) DO UPDATE SET
                id = excluded.id, group_name = excluded.group_name,
                cwd = excluded.cwd, title = excluded.title, status = excluded.status,
-               last_event = excluded.last_event, updated_at = excluded.updated_at"
+               last_event = excluded.last_event, updated_at = excluded.updated_at,
+               instance = COALESCE(excluded.instance, keel_terminals.instance)"
          (list rsr/agent-keel--id rsr/agent-session-id rsr/agent-keel--group
                (or (alist-get 'cwd info) default-directory)
                rsr/agent-session-title
                (and (plist-get session :status)
                     (format "%s" (plist-get session :status)))
                (plist-get session :last-event)
-               (truncate (float-time))))))))
+               (truncate (float-time))
+               rsr/agent-keel--instance))))))
+
+(defvar rsr/agent-keel-ended-functions nil
+  "Run with the owner id of a terminal whose record was just marked ended.")
+
+(defun rsr/agent-keel--mark-ended (owner-id)
+  "Mark OWNER-ID's record ended, then run `rsr/agent-keel-ended-functions'."
+  (sqlite-execute (rsr/agent-keel--db-ensure)
+                  "UPDATE keel_terminals SET ended = 1, updated_at = ?
+                    WHERE owner_id = ?"
+                  (list (truncate (float-time)) owner-id))
+  (run-hook-with-args 'rsr/agent-keel-ended-functions owner-id))
 
 (defun rsr/agent-keel--recorded (owner-id)
-  "The row of OWNER-ID as (:owner-id :id :group :cwd :title :status :last-event)."
+  "The row of OWNER-ID as a plist.
+Keys: :owner-id :id :group :cwd :title :status :last-event :ended :instance."
   (when-let* ((row (car (sqlite-select
                          (rsr/agent-keel--db-ensure)
-                         "SELECT owner_id, id, group_name, cwd, title, status, last_event
+                         "SELECT owner_id, id, group_name, cwd, title, status, last_event,
+                                 ended, instance
                             FROM keel_terminals WHERE owner_id = ?"
                          (list owner-id)))))
-    (cl-mapcan #'list '(:owner-id :id :group :cwd :title :status :last-event) row)))
+    (cl-mapcan #'list '(:owner-id :id :group :cwd :title :status :last-event :ended :instance)
+                row)))
 
 (defun rsr/agent-keel--owner-id-for (dashboard-id)
   "The owner id whose terminal is now the dashboard's DASHBOARD-ID, or nil."
