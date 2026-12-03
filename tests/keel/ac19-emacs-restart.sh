@@ -14,6 +14,10 @@ new_shell "$keel_dir/beta"  || fail AC19 "no shell in beta";  ob=$oid; bb=$buf; 
 # the third: C-b " from alpha's pane, so A and C are a set
 split_below "$ba"; oc=$oid; bc=$buf; sc=$sid
 [ "$(set_of "$ba")" = "$(set_of "$bc")" ] && [ "$(set_of "$ba")" != nil ] || fail AC19 "A and C are not a set"
+# as left: A over C, and A's share of the pair's height
+share() { local a c; a=$(pane_height "$ba"); c=$(pane_height "$bc"); echo $(( 100 * a / (a + c) )); }
+{ [ "$(pane_top "$ba")" -lt "$(pane_top "$bc")" ] && [ "$(pane_left "$ba")" = "$(pane_left "$bc")" ]; } || fail AC19 "C is not below A"
+share0=$(share)
 
 # B gets an agent identity: hook events, as Claude's hook script sends them.
 asid=$(uuidgen | tr A-Z a-z)
@@ -79,6 +83,9 @@ dash_key "$sa2" RET; sleep 1
 [ "$(sorted_panes)" = "$(sorted_of "$ba" "$bc")" ] || fail AC19 "RET on A shows [$(shown_panes)], wanted A and C"
 [ "$(ev '(let ((ws (seq-filter (lambda (w) (rsr/agent-keel-pane-p (window-buffer w))) (window-list nil (quote nomini))))) (and (= (length ws) 2) (<= (abs (- (window-total-width (car ws)) (window-total-width (cadr ws)))) 1)))')" = t ] \
   || fail AC19 "A and C are not in two windows of equal width: $(sizes)"
+{ [ "$(pane_top "$ba")" -lt "$(pane_top "$bc")" ] && [ "$(pane_left "$ba")" = "$(pane_left "$bc")" ]; } \
+  || fail AC19 "after RET on A, C is not below A: $(sizes)"
+d=$(( $(share) - share0 )); [ "${d#-}" -le 5 ] || fail AC19 "A's share of the height was $share0%, is $(share)%"
 [ "$(set_of "$bb")" = nil ] || fail AC19 "B is in a set: $(set_of "$bb")"
 echo "AC19: after RET on A: $(shown_panes), sizes $(sizes)"
 t=$(ev_with '(with-current-buffer (rsr/agent-keel--buffer-for-owner-id "@O@") (or rsr/agent-session-title-override rsr/agent-session-title))' O "$ob" | tr -d '"')
