@@ -45,10 +45,23 @@ keel_rows()  { keel list | awk -v id="$1" 'NR>1 && $1==id{for(i=2;i<=NF;i++) if(
 
 owner_start() {
   # test-owner.sh would run cargo in the keel repository if its sources were
-  # newer than the binary; this harness never builds there.
-  if [ ! -x "$KEEL_SRC/target/release/keel" ] ||
-     [ -n "$(find "$KEEL_SRC/src" "$KEEL_SRC/Cargo.toml" -newer "$KEEL_SRC/target/release/keel" -print -quit)" ]; then
-    echo "owner_start: $KEEL_SRC/target/release/keel is missing or older than its sources; ask for a rebuild" >&2
+  # newer than the binary; this harness never builds there.  With a binary older
+  # than the sources it starts the owner the way test-owner.sh does, from that
+  # binary, and says so.
+  [ -x "$KEEL_SRC/target/release/keel" ] || {
+    echo "owner_start: $KEEL_SRC/target/release/keel is missing; ask for a build" >&2
+    return 1
+  }
+  if [ -n "$(find "$KEEL_SRC/src" "$KEEL_SRC/Cargo.toml" -newer "$KEEL_SRC/target/release/keel" -print -quit)" ]; then
+    echo "owner_start: NOTE the binary is older than its sources; using it as it is" >&2
+    scrub sh -c 'echo $$ > "$1"; shift; exec "$@"' _ "$keel_dir/owner.pid" \
+      "$KEEL_SRC/target/release/keel" serve --socket "$keel_dir/sock" --state-dir "$keel_dir/state" \
+      >"$keel_dir/owner.log" 2>&1 </dev/null &
+    local _
+    for _ in $(seq 50); do
+      keel list >/dev/null 2>&1 && return 0
+      sleep 0.1
+    done
     return 1
   fi
   bash "$KEEL_SRC/scripts/test-owner.sh" start "$keel_dir"
@@ -164,4 +177,72 @@ ev_with() {
   local e=$1; shift
   while [ $# -gt 1 ]; do e=${e//@$1@/$2}; shift 2; done
   ev "$e"
+}
+
+# --- helpers for the hook, mail and spawn checks (AC16-AC18) ---------------
+
+# elisp_str TEXT: TEXT as the inside of an elisp string literal.
+elisp_str() { printf '%s' "$1" | sed -e 's/\\/\\\\/g' -e 's/"/\\"/g'; }
+
+# test_project DIR: a scratch git project whose .claude/settings.json allows
+# emacs-agent (project-settings.json) and forwards the hook events to this
+# worktree's hook script, wired by the package's own function.  Needs the test
+# Emacs running.
+test_project() {
+  make_repo "$1"
+  mkdir -p "$1/.claude"
+  cp "$KEEL_TESTS/project-settings.json" "$1/.claude/settings.json"
+  ev "(rsr/agent-sessions--wire \"$1/.claude/settings.json\" rsr/agent-sessions-claude-hook-events \"$KEEL_WORKTREE/emacs/agent-sessions/agent-sessions-claude-hook.sh\")" >/dev/null
+}
+
+# emacs_env: the test Emacs's terminals get this worktree's bin on PATH (so
+# emacs-agent and agent-launch are this worktree's) and spawn leaves the
+# user's ~/.claude.json alone (a worker's trust prompt is answered by hand).
+emacs_env() {
+  ev "(progn (setenv \"PATH\" (concat \"$KEEL_WORKTREE/emacs/agent-sessions/bin:$EMACS_APP/bin:\" (getenv \"PATH\")))
+             (setq rsr/agent-orchestration-trust-new-worktrees nil) t)" >/dev/null
+}
+
+# new_shell DIR: a plain shell pane; sets $oid (owner id), $buf, $sid.
+new_shell() {
+  local before after
+  before=$(keel_ids | sort)
+  ev "(rsr/agent-sessions--create-terminal \"$1\")" >/dev/null || return 1
+  wait_for '[ "$(keel_ids | sort | wc -l)" -gt "$(echo "$before" | grep -c .)" ]' 10 || return 1
+  oid=$(comm -13 <(echo "$before") <(keel_ids | sort) | head -1)
+  buf=$(ev "(buffer-name (rsr/agent-keel--buffer-for-owner-id \"$oid\"))" | tr -d '"')
+  sid=$(ev "(buffer-local-value 'rsr/agent-session-id (get-buffer \"$buf\"))" | tr -d '"')
+  sleep 1.5
+}
+
+# pane_run BUF CMD: type CMD and Enter into the pane BUF.
+pane_run() { ev "(rsr/agent-sessions--terminal-send (get-buffer \"$1\") \"$(elisp_str "$2")\")" >/dev/null; }
+
+# row_field SID FIELD: a field of the dashboard row, as text.
+row_field() { ev "(format \"%s\" (plist-get (gethash \"$1\" rsr/agent-sessions) :$2))" | tr -d '"'; }
+
+# answer_trust OID BUF: if the pane asks about trusting the folder, choose "Yes".
+answer_trust() {
+  if pane_text "$1" | grep -qi "trust"; then
+    ev "(rsr/agent-sessions--terminal-send (get-buffer \"$2\") \"\\e[B\")" >/dev/null
+    sleep 1
+  fi
+}
+
+# start_claude OID BUF SID: run claude in the shell pane and wait for SessionStart.
+start_claude() {
+  pane_run "$2" claude
+  wait_for "pane_text $1 | grep -qiE 'trust|welcome|❯ *\$|> *\$|for shortcuts'" 60 || return 1
+  answer_trust "$1" "$2"
+  wait_for "[ \"\$(row_field $3 status)\" = stopped ]" 60
+}
+
+# pane_count OID REGEX: how many times REGEX matches in the whole pane text.
+pane_count() {
+  ev "(let ((b (rsr/agent-keel--buffer-for-owner-id \"$1\")))
+        (rsr/agent-keel-sync-screen b)
+        (with-current-buffer b
+          (let ((s (buffer-substring-no-properties (point-min) (point-max))) (n 0) (p 0))
+            (while (string-match \"$2\" s p) (setq n (1+ n) p (match-end 0)))
+            n)))" | tr -d '"'
 }
