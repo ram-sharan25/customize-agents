@@ -328,3 +328,31 @@ pane_all() {
     | LC_ALL=C sed -e 's/\\n/\
 /g' -e 's/\\"/"/g' -e 's/^"//' -e 's/"$//'
 }
+
+# --- helpers added with the Task 30 script (a tmux backend beside keel) -------
+
+# tmux_p ARGS: tmux against this run's private server only, never the user's.
+tmux_p() { scrub tmux -L "$KEEL_TMUX_SOCKET" -f /dev/null "$@"; }
+
+# tmux_user_sessions: the user's default server's session names, read only.
+tmux_user_sessions() { scrub tmux list-sessions -F '#{session_name}' 2>/dev/null | sort || true; return 0; }
+
+# tmux_open_terminal DIR: a tmux-backend terminal in DIR, made in the test
+# Emacs by binding the backend for the one call; sets $tbuf, $tsid, $twin.
+tmux_open_terminal() {
+  # A tmux window gets the tmux server's environment, not Emacs's: hand it the
+  # test Emacs's socket and spool so its hooks reach this Emacs and no other.
+  tbuf=$(ev "(buffer-name (let ((rsr/agent-sessions-terminal (quote tmux))
+                                (rsr/agent-sessions--extra-terminal-env
+                                 (list (format \"EMACS_SOCKET_NAME=%s\" (expand-file-name server-name server-socket-dir))
+                                       (format \"EMACS_AGENT_SPOOL=%s\" (getenv \"EMACS_AGENT_SPOOL\"))
+                                       (format \"KEEL_SOCKET=%s\" (getenv \"KEEL_SOCKET\")))))
+                            (rsr/agent-sessions--create-terminal \"$1\")))" | tr -d '"')
+  [ -n "$tbuf" ] && [ "$tbuf" != nil ] || return 1
+  tsid=$(ev "(buffer-local-value 'rsr/agent-session-id (get-buffer \"$tbuf\"))" | tr -d '"')
+  twin=$(ev "(buffer-local-value 'rsr/agent-tmux-window (get-buffer \"$tbuf\"))" | tr -d '"')
+  [ -n "$tsid" ] && [ -n "$twin" ]
+}
+
+# tmux_text WINDOW: the visible text of a tmux window on the private server.
+tmux_text() { tmux_p capture-pane -p -J -t "$1"; }

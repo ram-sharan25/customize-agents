@@ -147,9 +147,10 @@ One heading per criterion of =requirements.org= (AC1 to AC29). A script is run w
 - Result: Pi PASS on 2026-12-03 (Task 29, owner at f1f3604); agy UNCHECKED (asks for the folder trust); codex UNCHECKED (not installed).
 
 * AC26. Coexistence
-- Script: not yet (added by a later task, or by hand).
-- Where: to be filled in by the task that adds it.
-- Result:
+- Script: =tests/keel/ac26-coexistence.sh=
+- Where: terminal Emacs (private tmux server =keel-test-tmux-<run>=), test owner, test Emacs =keel-test-<run>=. A real Claude in the tmux terminal, in =$KEEL_PROJECT=.
+- Terminal Emacs. A tmux-backend terminal (backend bound for one call) runs Claude: its row goes stopped, running, then needs-attention from its hooks. =+= on that row opens a keel pane. RET on the tmux row shows =*tmux: project*=. =emacs-agent send= typed in the keel pane reaches the tmux agent. Emacs is stopped (the harness's marker that stops the private tmux server is removed first, so the server outlives Emacs) and started again: =rsr/agent-sessions-tmux-reattach= returns 1 proxy, the tmux proxy is back, the keel pane is back on its own. Both are ended, the private server is killed, and the user's tmux session names are compared before and after.
+- Result: PASS on 2026-12-03 (Task 30, owner binary at d1636a2).
 
 * AC27. Moving one
 - Script: not yet (added by a later task, or by hand).
