@@ -1,0 +1,155 @@
+#+title: keel acceptance criteria, how each is run
+
+One heading per criterion of =requirements.org= (AC1 to AC29). A script is run with =bash tests/keel/<name>.sh= from the worktree and prints =AC<n>: PASS= or =FAIL=. Tasks 24, 29, 30, 31 and 32 add their scripts' names. Where it says "by hand", the steps are given and the =Result:= line is filled in by whoever runs them.
+
+* AC1. Live pane
+- Script: =tests/keel/ac01-live-pane.sh=
+- Where: terminal Emacs (private tmux server =keel-test-tmux=), test owner, test Emacs =keel-test=.
+- Terminal Emacs in the private tmux server. Looks at: the pane shows `stty size` equal to the owner's size for the terminal, and `hi`.
+- Result: PASS on 2026-12-03 (Task 20, owner at d1636a2).
+
+* AC2. Survives Emacs
+- Script: =tests/keel/ac02-survives-emacs.sh=
+- Where: terminal Emacs (private tmux server =keel-test-tmux=), test owner, test Emacs =keel-test=.
+- Terminal Emacs. Looks at: the loop's pid survives `kill -9` of Emacs; after the restart the pane shows ticks with no gap or repeat; replay time under 0.5 s (about 0.19 s measured, the spike's 0.005 s was a plain Python viewer without the ghostel parse).
+- Result: PASS on 2026-12-03 (Task 20, owner at d1636a2).
+
+* AC3. Resize
+- Script: =tests/keel/ac03-resize.sh=
+- Where: terminal Emacs (private tmux server =keel-test-tmux=), test owner, test Emacs =keel-test=.
+- Terminal Emacs. `tmux -L keel-test-tmux resize-window -t e -x 100 -y 30`; the owner's size changes and `stty size` in the pane shows it.
+- Result: PASS on 2026-12-03 (Task 20, owner at d1636a2).
+
+* AC4. Full-screen program kept
+- Script: not yet (added by a later task, or by hand).
+- Where: to be filled in by the task that adds it.
+- Result:
+
+* AC5. Several viewers
+- Script: not yet (added by a later task, or by hand).
+- Where: to be filled in by the task that adds it.
+- Result:
+
+* AC6. No pane needed
+- Script: =tests/keel/ac06-no-pane.sh=
+- Where: terminal Emacs (private tmux server =keel-test-tmux=), test owner, test Emacs =keel-test=.
+- Terminal Emacs. `keel write` into a terminal with no pane runs the command; `rsr/agent-keel-adopt-all` then opens a pane that shows what ran.
+- Result: PASS on 2026-12-03 (Task 20, owner at d1636a2).
+
+* AC7. A real agent
+- Script: =tests/keel/ac07-real-agent.sh=
+- Where: terminal Emacs (private tmux server =keel-test-tmux=), test owner, test Emacs =keel-test=.
+- Terminal Emacs. Runs a real `claude` (the throwaway conversation is on the user's account); answers the folder-trust prompt with Down, Enter; waits for the row status stopped, running, then needs-attention or stopped.
+- Result: PASS on 2026-12-03 (Task 20, owner at d1636a2).
+
+* AC8. The cap
+- Script: not yet (added by a later task, or by hand).
+- Where: to be filled in by the task that adds it.
+- Result:
+
+* AC9. Reboot replay of a full-screen program
+- Script: not yet (added by a later task, or by hand).
+- Where: to be filled in by the task that adds it.
+- Result:
+
+* AC10. Starts at login
+- Script: not yet (added by a later task, or by hand).
+- Where: to be filled in by the task that adds it.
+- Result:
+
+* AC11. Stable id and facts
+- Script: not yet (added by a later task, or by hand).
+- Where: to be filled in by the task that adds it.
+- Result:
+
+* AC12. Private and not forever
+- Script: not yet (added by a later task, or by hand).
+- Where: to be filled in by the task that adds it.
+- Result:
+
+* AC13. Portable protocol
+- Script: not yet (added by a later task, or by hand).
+- Where: to be filled in by the task that adds it.
+- Result:
+
+* AC14. Nothing else in the owner
+- Script: not yet (added by a later task, or by hand).
+- Where: to be filled in by the task that adds it.
+- Result:
+
+* AC15. New backend
+- Script: =tests/keel/ac15-new-backend.sh=
+- Where: terminal Emacs (private tmux server =keel-test-tmux=), test owner, test Emacs =keel-test=.
+- Terminal Emacs. One real Claude (for R and b); `+`, RET, `o` (ace-window's picker stubbed to pick the other window), C-c i l, C-x p a (`completing-read` stubbed to the first candidate), `k` (`yes-or-no-p` stubbed to t), `R`, `b`, and an adopted row after `rsr/agent-keel--sync`. `C-c i l` for the org-link insert (`rsr/agent-session-insert-org-link`) is not exercised: it needs a prompt. Run in the terminal Emacs, not the graphical one.
+- Result: PASS on 2026-12-03 (Task 20, owner at d1636a2).
+
+* AC16. Hooks and mail
+- Script: not yet (added by a later task, or by hand).
+- Where: to be filled in by the task that adds it.
+- Result:
+
+* AC17. Spawn and children
+- Script: not yet (added by a later task, or by hand).
+- Where: to be filled in by the task that adds it.
+- Result:
+
+* AC18. Held while down
+- Script: not yet (added by a later task, or by hand).
+- Where: to be filled in by the task that adds it.
+- Result:
+
+* AC19. Emacs restart
+- Script: not yet (added by a later task, or by hand).
+- Where: to be filled in by the task that adds it.
+- Result:
+
+* AC20. Reboot
+- Script: not yet (added by a later task, or by hand).
+- Where: to be filled in by the task that adds it.
+- Result:
+
+* AC21. Replay without side effects
+- Script: not yet (added by a later task, or by hand).
+- Where: to be filled in by the task that adds it.
+- Result:
+
+* AC22. Keys
+- Script: not yet (added by a later task, or by hand).
+- Where: to be filled in by the task that adds it.
+- Result:
+
+* AC23. Side by side
+- Script: not yet (added by a later task, or by hand).
+- Where: to be filled in by the task that adds it.
+- Result:
+
+* AC24. Switching
+- Script: not yet (added by a later task, or by hand).
+- Where: to be filled in by the task that adds it.
+- Result:
+
+* AC25. Pi and Antigravity
+- Script: not yet (added by a later task, or by hand).
+- Where: to be filled in by the task that adds it.
+- Result:
+
+* AC26. Coexistence
+- Script: not yet (added by a later task, or by hand).
+- Where: to be filled in by the task that adds it.
+- Result:
+
+* AC27. Moving one
+- Script: not yet (added by a later task, or by hand).
+- Where: to be filled in by the task that adds it.
+- Result:
+
+* AC28. tmux removal prepared
+- Script: not yet (added by a later task, or by hand).
+- Where: to be filled in by the task that adds it.
+- Result:
+
+* AC29. Leanness reported
+- Script: not yet (added by a later task, or by hand).
+- Where: to be filled in by the task that adds it.
+- Result:
+
