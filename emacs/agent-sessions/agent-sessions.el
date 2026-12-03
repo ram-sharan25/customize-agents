@@ -5397,6 +5397,8 @@ conversation AGENT-SID of AGENT-TYPE, when there is one, is resumed there."
       ('eat (eat-term-send-string eat-terminal string)
             (eat-term-send-string eat-terminal "\r"))
       ('ghostel (ghostel-send-string string)
+                (when (rsr/agent-keel-pane-p buf)
+                  (sleep-for rsr/agent-keel-enter-delay))
                 (ghostel-send-string "\r")))))
 
 (defun rsr/agent-sessions--terminal-paste (buf string)

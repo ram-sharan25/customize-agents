@@ -80,6 +80,14 @@
   "Seconds between checks of the owner's terminal list against the panes."
   :type 'integer)
 
+(defcustom rsr/agent-keel-enter-delay 0.05
+  "Seconds between a sent command's text and its Enter in a keel pane.
+The owner writes input to the terminal as it comes, so text and Enter sent
+together are one read for the program, and a TUI such as Claude takes that
+as a paste: Enter becomes a newline.  tmux's two `send-keys' calls arrive
+apart; this keeps them apart too."
+  :type 'number)
+
 (define-error 'rsr/agent-keel-error "keel")
 
 (defvar rsr/agent-keel--instance nil

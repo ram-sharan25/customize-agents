@@ -794,6 +794,25 @@ backend, and tears everything down (panes, server, directory, database)."
                  (lambda () (= 4 (length (rsr/agent-keel-test--input-frames id))))))
         (should (equal (nth 3 (rsr/agent-keel-test--input-frames id)) "\e[13;2u"))))))
 
+;; The owner writes what it is given to the pty at once.  Text and Enter
+;; in one read look like a paste to a TUI such as Claude, which then takes
+;; Enter as a newline; tmux's two `send-keys' calls arrive apart.
+(ert-deftest rsr/agent-keel-send-writes-enter-apart-from-the-text ()
+  (rsr/agent-keel-test--with-ghostel
+    (rsr/agent-keel-test--with-fake-owner
+      (let* ((buf (rsr/agent-keel-test--open (rsr/agent-keel-test--repo dir)))
+             (sent nil)
+             (orig (symbol-function 'rsr/agent-keel--frame)))
+        (cl-letf (((symbol-function 'rsr/agent-keel--frame)
+                   (lambda (proc type payload)
+                     (when (eq type ?i) (push (cons (float-time) payload) sent))
+                     (funcall orig proc type payload))))
+          (rsr/agent-sessions--terminal-send buf "hello"))
+        (setq sent (nreverse sent))
+        (should (equal (mapcar #'cdr sent) '("hello" "\r")))
+        (should (>= (- (car (nth 1 sent)) (car (nth 0 sent)))
+                    rsr/agent-keel-enter-delay))))))
+
 (ert-deftest rsr/agent-keel-open-unreachable-is-a-user-error ()
   (rsr/agent-keel-test--with-ghostel
     (rsr/agent-keel-test--with-fake-owner

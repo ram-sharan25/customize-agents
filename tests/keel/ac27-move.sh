@@ -82,21 +82,27 @@ mail=$(ev "(progn (rsr/agent-orchestration--hydrate \"$ksid\")
                   t)")
 [ "$mail" = t ] || fail AC27 "the keel row lost the mail"
 echo "AC27: the keel row keeps title, note and mail"
-# Read it here, so the resumed Claude is not handed it as a turn of its own
-# while the question below is typed.
-ev "(progn (rsr/agent-orchestration--consume (rsr/agent-orchestration--pending \"$ksid\")) t)" >/dev/null
-
+# The mail is delivered into the resumed Claude: it must be submitted as a
+# turn, not left in the composer.  The test Emacs's frame has no focus and
+# nothing types a focus-in: a keel pane never reports focus, as tmux does not.
 wait_for "[ \"\$(row_field $ksid status)\" = stopped ]" 90 || { pane_text "$koid" >&2; fail AC27 "the resumed Claude never reported (status: $(row_field "$ksid" status))"; }
-# The test Emacs's frame has no focus (its tty has no client), so ghostel
-# reports focus-out to the resumed Claude, which then takes Enter as a newline
-# in its composer.  A focus-in first, as a user looking at the pane gives it.
 claude_settle
-keel write --raw "$koid" $'\e[I' >/dev/null; sleep 1
+if ! wait_for '[ "$(pane_count "$koid" "agent mail arrived")" -ge 1 ]' 15; then
+  ev "(rsr/agent-orchestration-deliver \"$ksid\")" >/dev/null
+fi
+wait_for '[ "$(pane_count "$koid" "agent mail arrived")" -ge 1 ]' 30 || { pane_all "$koid" >&2; fail AC27 "the mail was never delivered to the keel pane"; }
+# A submitted prompt is written to Claude's transcript; text left in the
+# composer is not.  The tmux turns never saw a delivered mail.
+transcript=$(row_field "$ksid" transcript-path)
+[ -f "$transcript" ] || fail AC27 "no transcript for the keel row: $transcript"
+wait_for "grep -q 'agent mail arrived' '$transcript'" 30 \
+  || { pane_text "$koid" >&2; fail AC27 "the delivered mail was left in the composer (status: $(row_field "$ksid" status))"; }
+wait_for "[ \"\$(row_field $ksid status)\" != running ]" 120 || fail AC27 "the mail's turn never finished"
+echo "AC27: the mail was delivered and submitted in the keel pane"
+
+# A typed question, with one Enter.
+claude_settle
 pane_run "$kbuf" "What word did I ask you to remember? Reply with it spelled backwards in capitals, nothing else."
-for _ in 1 2 3; do
-  wait_for "[ \"\$(row_field $ksid status)\" = running ]" 10 && break
-  keel write --raw "$koid" $'\e[I' >/dev/null; sleep 1; keel write --raw "$koid" $'\r' >/dev/null
-done
 wait_for "[ \"\$(row_field $ksid status)\" = running ]" 60 || { pane_text "$koid" >&2; fail AC27 "the question never ran in keel (status: $(row_field "$ksid" status))"; }
 wait_for "[ \"\$(row_field $ksid status)\" != running ]" 120 || fail AC27 "the answer in keel never finished"
 wait_for "pane_all $koid | grep -q NACILEP" 10 || { pane_all "$koid" >&2; fail AC27 "the keel pane did not answer from the earlier conversation"; }
