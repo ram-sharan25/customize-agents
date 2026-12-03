@@ -612,9 +612,11 @@ The record is marked ended first: an unreachable owner changes nothing there."
 
 (defun rsr/agent-keel--on-kill ()
   "End or detach the terminal of the pane being killed, from `kill-buffer-hook'.
-Runs before `rsr/agent-session--cleanup'.  An unreachable owner is ignored."
+Runs before `rsr/agent-session--cleanup'.  An unreachable owner is ignored.
+A pane whose terminal went with the owner only detaches: there is nothing
+to end, and its record stays lost, so its row stays until `k'."
   (rsr/agent-keel--on-detach)
-  (if rsr/agent-keel--detach-only
+  (if (or rsr/agent-keel--detach-only (eq rsr/agent-keel--exit 'gone))
       (progn
         (ignore-errors (rsr/agent-keel--record (current-buffer)))
         (let ((buf (current-buffer)))

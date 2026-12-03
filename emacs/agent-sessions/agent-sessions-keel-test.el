@@ -2021,6 +2021,26 @@ log row closed by a crash.  The owner must have been listed already."
                                        rsr/agent-sessions--row-status)
                             'not-running))))))))))
 
+(ert-deftest rsr/agent-keel-killing-a-gone-pane-keeps-its-row ()
+  ;; `C-x k' on the dead pane: there is no terminal to end, so it detaches.
+  (rsr/agent-keel-test--with-ghostel
+    (rsr/agent-keel-test--with-fake-owner
+      (cl-letf (((symbol-function 'process-attributes) #'ignore))
+        (rsr/agent-keel-test--with-dashboard
+          (let* ((buf (rsr/agent-keel-test--open (rsr/agent-keel-test--repo dir)))
+                 (id (buffer-local-value 'rsr/agent-session-id buf))
+                 (oid (buffer-local-value 'rsr/agent-keel--id buf))
+                 (ended nil))
+            (rsr/agent-keel-test--restart-owner)
+            (should (rsr/agent-keel--lost-for-owner oid))
+            (let ((rsr/agent-keel-ended-functions (list (lambda (o) (push o ended)))))
+              (kill-buffer buf))
+            (should-not (buffer-live-p buf))
+            (should-not ended)
+            (should (eql (plist-get (rsr/agent-keel--recorded oid) :ended) 0))
+            (should (rsr/agent-keel--lost-for-owner oid))
+            (should (member id (rsr/agent-keel-test--row-ids)))))))))
+
 (ert-deftest rsr/agent-keel-not-running-rows-are-not-counted ()
   (rsr/agent-keel-test--with-ghostel
     (rsr/agent-keel-test--with-fake-owner
