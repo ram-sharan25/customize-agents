@@ -290,6 +290,13 @@ Nothing happens when it is ended or the size is the same."
     (setq rsr/agent-keel-test--typists
           (seq-remove (lambda (v) (eq (cdr v) proc)) rsr/agent-keel-test--typists))))
 
+(defun rsr/agent-keel-test--cancel-timers ()
+  "Cancel the pending adoptions and reconnections of killed or dropped panes."
+  (dolist (timer timer-list)
+    (when (memq (timer--function timer)
+                '(rsr/agent-keel--adopt rsr/agent-keel--reconnect-if-dropped))
+      (cancel-timer timer))))
+
 (defmacro rsr/agent-keel-test--with-fake-owner (&rest body)
   "Run BODY against a fake keel owner on a throwaway socket.
 Also binds a throwaway database and spool directory, selects the `keel'
@@ -327,9 +334,15 @@ backend, and tears everything down (panes, server, directory, database)."
                       (or (string-prefix-p "*keel" (buffer-name b))
                           (rsr/agent-keel-pane-p b)))
              (kill-buffer b))))
+       ;; Killing the panes asked for their terminals to be taken up again.
+       (rsr/agent-keel-test--cancel-timers)
        (dolist (v rsr/agent-keel-test--viewers)
          (when (process-live-p (cdr v)) (delete-process (cdr v))))
-       (delete-process server)
+       ;; Its accepted connections too: one still unread would answer, in
+       ;; the next test, a client long gone, and SIGPIPE kills the run.
+       (dolist (p (process-list))
+         (when (string-prefix-p "keel-fake-owner" (process-name p))
+           (delete-process p)))
        (when (sqlitep rsr/agent-sessions--db) (sqlite-close rsr/agent-sessions--db))
        (delete-directory dir t))))
 
@@ -828,12 +841,67 @@ backend, and tears everything down (panes, server, directory, database)."
             (kill-buffer buf))
           (should-not (buffer-live-p buf))
           (should (null (rsr/agent-keel-test--kills)))
-          (should (rsr/agent-keel-test--wait
-                   (lambda () (null (rsr/agent-keel-test--viewers-of id)))))
           (should (null (car (rsr/agent-keel-test--closed id))))
           (should-not (gethash id rsr/agent-sessions))
-          (should-not (gethash id rsr/agent-session-id->buffer))
-          (should (equal (plist-get (rsr/agent-keel--recorded id) :id) id)))))))
+          (should-not (eq (gethash id rsr/agent-session-id->buffer) buf))
+          ;; The terminal is taken up again at once, as a hidden pane.
+          (should (rsr/agent-keel-test--wait
+                   (lambda () (rsr/agent-keel--buffer-for-owner-id id))))
+          (let ((again (rsr/agent-keel--buffer-for-owner-id id)))
+            (should-not (eq again buf))
+            (should (equal (plist-get (rsr/agent-keel--recorded id) :id)
+                           (buffer-local-value 'rsr/agent-session-id again)))))))))
+
+(defun rsr/agent-keel-test--hook (id event &optional sid)
+  "Deliver hook EVENT of a Claude with session SID to terminal ID."
+  (let ((file (make-temp-file "keel-hook-")))
+    (with-temp-file file
+      (insert (json-serialize
+               (let ((payload (make-hash-table :test 'equal)))
+                 (puthash "hook_event_name" event payload)
+                 (puthash "session_id" (or sid "sid-1") payload)
+                 payload))))
+    (cl-letf (((symbol-function 'rsr/agent-sessions--detect-parent) #'ignore)
+              ((symbol-function 'rsr/agent-orchestration-deliver) #'ignore)
+              ((symbol-function 'rsr/agent-sessions--refresh-if-visible) #'ignore))
+      (rsr/agent-hook-notify id "claude" file))))
+
+(ert-deftest rsr/agent-keel-hook-status-is-recorded-at-once ()
+  (rsr/agent-keel-test--with-ghostel
+    (rsr/agent-keel-test--with-fake-owner
+      (cl-letf (((symbol-function 'process-attributes) #'ignore))
+        (let* ((buf (rsr/agent-keel-test--open (rsr/agent-keel-test--repo dir)))
+               (id (buffer-local-value 'rsr/agent-session-id buf)))
+          (rsr/agent-keel-test--hook id "UserPromptSubmit")
+          (should (equal (plist-get (rsr/agent-keel--recorded id) :status) "running"))
+          (rsr/agent-keel-test--hook id "Stop")
+          ;; What a crash right now would bring back.
+          (let ((rec (rsr/agent-keel--recorded id)))
+            (should (equal (plist-get rec :status)
+                           (format "%s" (plist-get (gethash id rsr/agent-sessions) :status))))
+            (should-not (equal (plist-get rec :status) "running"))
+            (should (equal (plist-get rec :last-event) "Stop"))))))))
+
+(ert-deftest rsr/agent-keel-hook-after-detach-reaches-the-adopted-pane ()
+  (rsr/agent-keel-test--with-ghostel
+    (rsr/agent-keel-test--with-fake-owner
+      (cl-letf (((symbol-function 'process-attributes) #'ignore))
+        (let* ((buf (rsr/agent-keel-test--open (rsr/agent-keel-test--repo dir)))
+               (id (buffer-local-value 'rsr/agent-session-id buf)))
+          (rsr/agent-keel-test--hook id "UserPromptSubmit")
+          (cl-letf (((symbol-function 'yes-or-no-p) (lambda (&rest _) nil)))
+            (kill-buffer buf))
+          (should (rsr/agent-keel-test--wait
+                   (lambda () (rsr/agent-keel--buffer-for-owner-id id))))
+          (let* ((again (rsr/agent-keel--buffer-for-owner-id id))
+                 (new-id (buffer-local-value 'rsr/agent-session-id again)))
+            (should (eq (plist-get (gethash new-id rsr/agent-sessions) :status) 'running))
+            ;; The agent finishes; its hook still carries the old id.
+            (rsr/agent-keel-test--hook id "Stop")
+            (should (equal (plist-get (gethash new-id rsr/agent-sessions) :last-event)
+                           "Stop"))
+            (should (equal (plist-get (rsr/agent-keel--recorded id) :last-event)
+                           "Stop"))))))))
 
 (ert-deftest rsr/agent-keel-programmatic-kill-ends ()
   (rsr/agent-keel-test--with-ghostel
@@ -932,8 +1000,10 @@ backend, and tears everything down (panes, server, directory, database)."
                (id1 (buffer-local-value 'rsr/agent-session-id buf)))
           (with-current-buffer buf (setq-local rsr/agent-session-title "renamed"))
           (rsr/agent-sessions--log-update buf "claude" "sid-b")
+          ;; The pane goes as it would with its Emacs: nothing takes it up.
           (with-current-buffer buf (setq rsr/agent-keel--detach-only t))
           (let ((kill-buffer-query-functions nil)) (kill-buffer buf))
+          (rsr/agent-keel-test--cancel-timers)
           (clrhash rsr/agent-session-id->buffer)
           (clrhash rsr/agent-sessions)
           (let* ((bufs (rsr/agent-keel-test--replayed (rsr/agent-keel-reattach)))

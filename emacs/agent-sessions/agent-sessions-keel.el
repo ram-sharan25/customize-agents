@@ -54,6 +54,8 @@
 (defvar rsr/agent-session-id->buffer)
 (defvar rsr/agent-session-counter)
 (defvar rsr/agent-sessions)
+(defvar rsr/agent-sessions-db-file)
+(defvar rsr/agent-sessions--db)
 (defvar rsr/agent-sessions--tmux-window-options)
 (defvar rsr/agent-tmux-unset-environment)
 (defvar server-socket-dir)
@@ -533,12 +535,35 @@ global hook, not a buffer-local one, so that such a binding silences it."
 Runs before `rsr/agent-session--cleanup'.  An unreachable owner is ignored."
   (rsr/agent-keel--on-detach)
   (if rsr/agent-keel--detach-only
-      (when rsr/agent-session-id
-        (remhash rsr/agent-session-id rsr/agent-session-id->buffer)
-        (remhash rsr/agent-session-id rsr/agent-sessions)
-        (rsr/agent-sessions--refresh-if-visible))
+      (progn
+        (ignore-errors (rsr/agent-keel--record (current-buffer)))
+        (when rsr/agent-session-id
+          (remhash rsr/agent-session-id rsr/agent-session-id->buffer)
+          (remhash rsr/agent-session-id rsr/agent-sessions)
+          (rsr/agent-sessions--refresh-if-visible))
+        (rsr/agent-keel--adopt-later rsr/agent-keel--id))
     ;; Ended or still running, the terminal goes with its pane.
     (ignore-errors (rsr/agent-keel-kill-terminal rsr/agent-keel--id))))
+
+(defun rsr/agent-keel--adopt-later (owner-id)
+  "Give the owner's terminal OWNER-ID a hidden pane as soon as this command ends.
+For a pane just detached: its terminal stays a row, and hooks carrying its
+old id land on the new pane instead of waiting for the sync.  The socket
+and database in effect now are the ones used then."
+  (run-at-time 0 nil #'rsr/agent-keel--adopt owner-id
+               (list rsr/agent-keel-socket rsr/agent-sessions-db-file
+                     rsr/agent-sessions--db)))
+
+(defun rsr/agent-keel--adopt (owner-id context)
+  "Take up the owner's terminal OWNER-ID if it runs and has no pane.
+CONTEXT is (SOCKET DB-FILE DB) from `rsr/agent-keel--adopt-later'."
+  (let ((rsr/agent-keel-socket (nth 0 context))
+        (rsr/agent-sessions-db-file (nth 1 context))
+        (rsr/agent-sessions--db (nth 2 context)))
+    (ignore-errors
+      (when-let* ((info (seq-find (lambda (tm) (equal (alist-get 'id tm) owner-id))
+                                  (rsr/agent-keel-list))))
+        (rsr/agent-keel--take-up (list info))))))
 
 (defun rsr/agent-keel--register (buf id &optional previous-id)
   "Make pane BUF the dashboard's terminal ID, also known as PREVIOUS-ID."

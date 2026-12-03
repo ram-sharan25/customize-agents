@@ -847,6 +847,10 @@ to the terminal that actually owns the event."
         (if (equal event-name "SessionEnd")
             (rsr/agent-sessions--log-end buf)
           (rsr/agent-sessions--log-update buf agent-type agent-session-id))
+        ;; A keel terminal outlives this Emacs: what a crash would restore
+        ;; must be what the last hook said, not the last sync.
+        (when (rsr/agent-keel-pane-p buf)
+          (ignore-errors (rsr/agent-keel--record buf)))
         ;; Notify only on the transition *into* an attention state, so a
         ;; session that stays waiting isn't re-announced on every later event.
         (when (and rsr/agent-session-notify-on-attention

@@ -112,6 +112,8 @@
             (kill-buffer-query-functions nil))
         (kill-buffer a)
         (kill-buffer b))
+      ;; As after a restart: these panes stand in for the ones taken up.
+      (rsr/agent-keel-test--cancel-timers)
       (let ((a2 (rsr/agent-keel-layout-test--pane "ta" "g1"))
             (b2 (rsr/agent-keel-layout-test--pane "tb" "g1")))
         (rsr/agent-keel--state-put state root)
@@ -243,6 +245,7 @@ Return (A B C LEFT)."
       (let ((rsr/agent-keel--detach-only t)
             (kill-buffer-query-functions nil))
         (mapc #'kill-buffer (list a b c)))
+      (rsr/agent-keel-test--cancel-timers)
       (let ((before (window-state-get (frame-root-window) t))
             (buffers (buffer-list)))
         (rsr/agent-keel-restore-layout)
