@@ -2424,5 +2424,114 @@ row, closed by a crash.  `rsr/agent-keel-test--reconcile' makes it lost."
               (should (eq (window-buffer left) (get-buffer "*scratch*")))
               (should (= 2 (length (window-list nil 'never)))))))))))
 
+;;; Mail
+
+(defun rsr/agent-keel-test--sender (repo)
+  "Open a pane in REPO with an agent session, to send mail from; return its id."
+  (let* ((buf (rsr/agent-keel-test--open repo))
+         (id (buffer-local-value 'rsr/agent-session-id buf)))
+    (rsr/agent-keel-test--hook id "SessionStart" "sid-sender")
+    (should (rsr/agent-sessions--session-for-id id))
+    id))
+
+(defun rsr/agent-keel-test--revived-input (new sid)
+  "Wait for NEW's input to resume SID; return it as one string."
+  (should (rsr/agent-keel-test--wait
+           (lambda () (member "\r" (rsr/agent-keel-test--input-frames new)))))
+  (let ((frames (rsr/agent-keel-test--input-frames new)))
+    (should (string-prefix-p (format "claude --resume %s " sid) (car frames)))
+    (apply #'concat frames)))
+
+(ert-deftest rsr/agent-keel-mail-revives-a-lost-agent-into-its-row ()
+  (rsr/agent-keel-test--with-ghostel
+    (rsr/agent-keel-test--with-fake-owner
+      (cl-letf (((symbol-function 'process-attributes) #'ignore)
+                ((symbol-function 'rsr/agent-sessions--never-saved-p) #'ignore))
+        (rsr/agent-keel-test--with-dashboard
+          (let* ((repo (rsr/agent-keel-test--repo dir))
+                 (sender (rsr/agent-keel-test--sender repo))
+                 windows result)
+            (rsr/agent-keel-test--lost-terminal "o-l" repo :agent-sid "sid-l"
+                                                :worktree repo :repo repo :title "work")
+            (rsr/agent-keel-test--reconcile)
+            (should (rsr/agent-keel-lost-for-agent "sid-l"))
+            (setq windows (rsr/agent-keel-test--windows))
+            (setq result (rsr/agent-orchestration-send
+                          sender "sid-l" "status" "wake" "body" "" ""))
+            (should (string-search "Sent" result))
+            (let* ((starts (rsr/agent-keel-test--started "o-l"))
+                   (new (alist-get 'id (car starts)))
+                   (pane (rsr/agent-keel--buffer-for-owner-id new))
+                   (ids (rsr/agent-keel-test--row-ids)))
+              (should (= 1 (length starts)))
+              (should (equal (cdr (assoc "EMACS_AGENT_ROLE"
+                                         (rsr/agent-keel-test--env-of (car starts))))
+                             "worker"))
+              (should (string-search "wake" (rsr/agent-keel-test--revived-input new "sid-l")))
+              (should-not rsr/agent-keel--lost)
+              (should-not rsr/agent-keel--restarting)
+              (should (equal (sort (copy-sequence ids) #'string<)
+                             (sort (list sender (buffer-local-value
+                                                 'rsr/agent-session-id pane))
+                                   #'string<)))
+              (should (equal (rsr/agent-keel-test--windows) windows)))))))))
+
+(ert-deftest rsr/agent-keel-mail-revives-a-lost-agent-whose-dead-pane-is-open ()
+  (rsr/agent-keel-test--with-ghostel
+    (rsr/agent-keel-test--with-fake-owner
+      (cl-letf (((symbol-function 'process-attributes) #'ignore)
+                ((symbol-function 'rsr/agent-sessions--never-saved-p) #'ignore))
+        (rsr/agent-keel-test--with-dashboard
+          (let* ((repo (rsr/agent-keel-test--repo dir))
+                 (buf (rsr/agent-keel-test--open repo))
+                 (id (buffer-local-value 'rsr/agent-session-id buf))
+                 (oid (buffer-local-value 'rsr/agent-keel--id buf))
+                 (w (rsr/agent-keel-test--shown-beside-scratch buf))
+                 sender result)
+            (rsr/agent-keel-test--hook id "SessionStart" "sid-g")
+            (rsr/agent-keel-test--restart-owner)
+            (should (rsr/agent-keel-lost-for-agent "sid-g"))
+            (setq sender (save-window-excursion (rsr/agent-keel-test--sender repo)))
+            (setq result (rsr/agent-orchestration-send
+                          sender "sid-g" "status" "wake" "body" "" ""))
+            (should (string-search "Sent" result))
+            (let* ((starts (rsr/agent-keel-test--started oid))
+                   (new (alist-get 'id (car starts)))
+                   (pane (rsr/agent-keel--buffer-for-owner-id new))
+                   (ids (rsr/agent-keel-test--row-ids)))
+              (should (= 1 (length starts)))
+              (should (string-search "wake" (rsr/agent-keel-test--revived-input new "sid-g")))
+              (should (eq (window-buffer w) pane))
+              (should-not (buffer-live-p buf))
+              (should-not rsr/agent-keel--lost)
+              (should (= 2 (length ids)))
+              (should (member (buffer-local-value 'rsr/agent-session-id pane) ids)))))))))
+
+(ert-deftest rsr/agent-keel-mail-to-a-live-terminal-does-not-restart ()
+  (rsr/agent-keel-test--with-ghostel
+    (rsr/agent-keel-test--with-fake-owner
+      (cl-letf (((symbol-function 'process-attributes) #'ignore)
+                ((symbol-function 'rsr/agent-sessions--never-saved-p) #'ignore))
+        (rsr/agent-keel-test--with-dashboard
+          (let* ((repo (rsr/agent-keel-test--repo dir))
+                 (buf (rsr/agent-keel-test--open repo))
+                 (id (buffer-local-value 'rsr/agent-session-id buf))
+                 (sender (rsr/agent-keel-test--sender repo))
+                 starts result)
+            (rsr/agent-keel-test--hook id "SessionStart" "sid-v")
+            (setq starts (length (rsr/agent-keel-test--starts)))
+            (setq result (rsr/agent-orchestration-send
+                          sender "sid-v" "status" "wake" "body" "" ""))
+            (should (string-search "Sent" result))
+            (should-not (string-search "revived" result))
+            (should (= starts (length (rsr/agent-keel-test--starts))))
+            (should (equal (plist-get (car (rsr/agent-orchestration--messages id)) :subject)
+                           "wake"))))))))
+
+(ert-deftest rsr/agent-sessions-jump-other-window-binds-no-keel-variable ()
+  (with-temp-buffer
+    (insert-file-contents (locate-library "agent-sessions.el" t))
+    (should-not (search-forward "rsr/agent-keel-other-window" nil t))))
+
 (provide 'agent-sessions-keel-test)
 ;;; agent-sessions-keel-test.el ends here

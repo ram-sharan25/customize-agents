@@ -4678,21 +4678,18 @@ caller's action selects it: a second copy of the same terminal is no use."
                                 (if (memq window before) 'reuse 'window)
                                 alist)))))
 
-(defvar rsr/agent-keel-other-window)
-
 (defun rsr/agent-sessions-jump-other-window ()
   "Like `rsr/agent-sessions-jump', but always in a window picked with ace-window.
 RET replaces the only window beside the dashboard; this splits it instead, so
 two sessions or a session and its file can sit side by side.  See
 `rsr/agent-sessions--display-buffer-in-ace-window'.  A tmux agent whose
 session's terminal is on screen showing another agent gets a terminal of its
-own (`rsr/agent-tmux-own-view'), so both stay in view.  A keel pane is shown
-beside its group's area, not in it (`rsr/agent-keel-other-window')."
+own (`rsr/agent-tmux-own-view'), so both stay in view.  A keel pane of a
+split set brings the set into the picked space."
   (interactive)
   (let ((display-buffer-overriding-action
          '(rsr/agent-sessions--display-buffer-in-ace-window))
-        (rsr/agent-tmux-own-view t)
-        (rsr/agent-keel-other-window t))
+        (rsr/agent-tmux-own-view t))
     (rsr/agent-sessions--jump)))
 
 (defun rsr/agent-sessions-display-or-browse ()
@@ -7890,22 +7887,40 @@ ADDRESS may be a terminal id, raw agent session id, or `agent-session:' link."
 (defun rsr/agent-orchestration--revive-recipient
     (coordinator-id coordinator recipient message)
   "Resume RECIPIENT as COORDINATOR-ID's child and submit MESSAGE.
-Return the new terminal id."
+A recipient lost with the owner is restarted in place of its not-running
+row (`rsr/agent-keel-restart-lost').  Return the new terminal id."
   (let* ((prompt (concat "$orca (/orca) agent mail revived this session.\n\n"
                          (rsr/agent-orchestration--format-message message)))
-         (buf (save-window-excursion
-                (let ((rsr/agent-sessions--extra-terminal-env
-                       (list "EMACS_AGENT_ROLE=worker"
-                             (format "EMACS_AGENT_COORDINATOR=%s"
-                                     coordinator-id))))
-                  (rsr/agent-session-start
-                   (plist-get recipient :worktree-path)
-                   (plist-get recipient :agent-type)
-                   (plist-get recipient :agent-session-id)
-                   prompt))))
+         (env (list "EMACS_AGENT_ROLE=worker"
+                    (format "EMACS_AGENT_COORDINATOR=%s" coordinator-id)))
+         (lost (rsr/agent-keel-lost-for-agent
+                (plist-get recipient :agent-session-id)))
+         (title (or (plist-get recipient :title)
+                    (and lost (plist-get lost :title))))
+         (buf
+          (if lost
+              (let ((owner-id (plist-get lost :owner-id)))
+                (when (member owner-id rsr/agent-keel--restarting)
+                  (error "Could not revive %s: R is restarting it" title))
+                (push owner-id rsr/agent-keel--restarting)
+                (let ((result
+                       (unwind-protect
+                           (let ((rsr/agent-sessions--extra-terminal-env env))
+                             (rsr/agent-keel-restart-lost lost prompt))
+                         (setq rsr/agent-keel--restarting
+                               (delete owner-id rsr/agent-keel--restarting)))))
+                  (unless (car result)
+                    (error "Could not revive %s: %s" title (cdr result)))
+                  (rsr/agent-keel--buffer-for-owner-id (car result))))
+            (save-window-excursion
+              (let ((rsr/agent-sessions--extra-terminal-env env))
+                (rsr/agent-session-start
+                 (plist-get recipient :worktree-path)
+                 (plist-get recipient :agent-type)
+                 (plist-get recipient :agent-session-id)
+                 prompt)))))
          (id (and (buffer-live-p buf)
-                  (buffer-local-value 'rsr/agent-session-id buf)))
-         (title (plist-get recipient :title)))
+                  (buffer-local-value 'rsr/agent-session-id buf))))
     (unless id
       (error "Could not create a terminal for the revived session"))
     (rsr/agent-orchestration--mark-worker
