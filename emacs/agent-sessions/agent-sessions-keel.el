@@ -1059,7 +1059,8 @@ Nothing is sent to the owner, which no longer has the terminal."
 (defun rsr/agent-keel-restart-lost (lost &optional prompt)
   "Start the lost terminal LOST again, in place of its row.
 An agent is resumed in its worktree, given PROMPT as its first prompt when
-non-nil; a shell opens in its directory, else its group's.  Either shows
+non-nil; a shell opens in its directory, else its checkout, else its
+group's.  Either shows
 its old terminal's output above.  Its dead pane, if one is still open, is
 replaced in every window by the new one and killed.  Windows are left as
 they were.  Returns (NEW-OWNER-ID . nil), or (nil . REASON) when nothing
@@ -1085,9 +1086,13 @@ was started."
                       (list 'agent row old)
                     (list 'shell
                           (list :owner-id old
-                                :cwd (if (and cwd (file-directory-p cwd))
-                                         cwd
-                                       (rsr/agent-keel--group-dir group))
+                                ;; Its own checkout before the group's: with
+                                ;; no pane of it live, the group's newest
+                                ;; record may be this very shell.
+                                :cwd (or (seq-find
+                                          (lambda (d) (and d (file-directory-p d)))
+                                          (list cwd wt (plist-get lost :repo)))
+                                         (rsr/agent-keel--group-dir group))
                                 :group group))))
              (reason nil)
              (new (condition-case err

@@ -2194,6 +2194,32 @@ row, closed by a crash.  `rsr/agent-keel-test--reconcile' makes it lost."
                                (file-name-as-directory expected))))
               (should-not rsr/agent-keel--lost))))))))
 
+(ert-deftest rsr/agent-keel-r-restarts-a-shell-whose-directory-is-gone-in-its-repo ()
+  ;; After a reboot no pane of the group is live, and the group's newest
+  ;; record can be the very shell whose directory is gone.
+  (rsr/agent-keel-test--with-ghostel
+    (rsr/agent-keel-test--with-fake-owner
+      (cl-letf (((symbol-function 'process-attributes) #'ignore))
+        (rsr/agent-keel-test--with-dashboard
+          (let ((repo (rsr/agent-keel-test--repo dir))
+                (gone (make-temp-file "keel-gone-" t)))
+            (delete-directory gone)
+            (rsr/agent-keel-list)
+            (rsr/agent-keel-test--lost-terminal "o-other" "/private/tmp")
+            (rsr/agent-keel-test--lost-terminal "o-g" gone :worktree repo :repo repo)
+            (sqlite-execute (rsr/agent-sessions--db)
+                            "UPDATE keel_terminals SET updated_at = 9999999999
+                              WHERE owner_id = 'o-g'")
+            (rsr/agent-keel-test--reconcile)
+            (rsr/agent-keel-test--dashboard-text)
+            (rsr/agent-keel-test--goto-row "o-g")
+            (rsr/agent-sessions-restore)
+            (rsr/agent-keel-test--run-restart-timers)
+            (let ((start (car (rsr/agent-keel-test--started "o-g"))))
+              (should start)
+              (should (equal (file-name-as-directory (alist-get 'cwd start))
+                             (file-name-as-directory repo))))))))))
+
 (ert-deftest rsr/agent-keel-r-restarts-an-agent-row ()
   (rsr/agent-keel-test--with-ghostel
     (rsr/agent-keel-test--with-fake-owner
