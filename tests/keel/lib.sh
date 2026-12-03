@@ -482,3 +482,37 @@ owner_restart() {
   sleep 1
   owner_start
 }
+
+# --- helpers moved from ac24 so later scripts share them ---------------------
+pane_height() { ev "(window-total-height (get-buffer-window \"$1\" t))"; }
+pane_left() { ev "(car (window-edges (get-buffer-window \"$1\" t)))"; }
+pane_top() { ev "(nth 1 (window-edges (get-buffer-window \"$1\" t)))"; }
+shown() { ev "(and (get-buffer-window \"$1\" t) t)"; }
+row_id() { ev "(buffer-local-value 'rsr/agent-session-id (get-buffer \"$1\"))" | tr -d '"'; }
+# the bounding box of every pane window on screen
+place_box() {
+  ev '(let ((es (mapcar (function window-edges)
+                        (seq-filter (lambda (w) (rsr/agent-keel-pane-p (window-buffer w)))
+                                    (window-list nil (quote nomini))))))
+        (list (apply (function min) (mapcar (function car) es))
+              (apply (function min) (mapcar (lambda (e) (nth 1 e)) es))
+              (apply (function max) (mapcar (lambda (e) (nth 2 e)) es))
+              (apply (function max) (mapcar (lambda (e) (nth 3 e)) es))))'
+}
+sorted_panes() { shown_panes | tr ' ' '\n' | sort | tr '\n' ' '; }
+sorted_of() { printf '%s\n' "$@" | sort | tr '\n' ' '; }
+# grab_new BEFORE: the owner id, buffer and row id of the terminal that appeared since BEFORE.
+grab_new() {
+  wait_for '[ "$(keel_ids | sort | wc -l)" -gt "$(echo "$1" | grep -c .)" ]' 10 || return 1
+  oid=$(comm -13 <(echo "$1") <(keel_ids | sort) | head -1)
+  buf=$(ev "(buffer-name (rsr/agent-keel--buffer-for-owner-id \"$oid\"))" | tr -d '"')
+  sid=$(row_id "$buf")
+  sleep 1
+}
+# split_below BUF: C-b " in BUF's window; the new shell's names land in oid, buf, sid.
+split_below() {
+  local before; before=$(keel_ids | sort)
+  pane_key "$1" 'C-b "'
+  grab_new "$before"
+}
+is_set_id() { [[ "$1" == \"* ]]; }
