@@ -32,9 +32,8 @@ printf '{"hook_event_name":"UserPromptSubmit","session_id":"%s","cwd":"%s"}' "$a
 ev "(rsr/agent-hook-notify \"$sb\" \"claude\" \"$keel_dir/hook2.json\")" >/dev/null
 pane_run "$bb" "echo old-line-b-$$"
 wait_for "pane_text $oa | grep -q old-line-a-$$ && pane_text $oc | grep -q old-line-c-$$ && pane_text $ob | grep -q old-line-b-$$" 10 || fail AC20 "the shells did not print"
-# The adapter learns a shell's directory at its sync (every 60 s) and the exit
-# record writes the last known one: run the sync now, as the timer would have.
-ev '(rsr/agent-keel--sync)' >/dev/null
+# No sync is run: the exit record must ask the owner for A's directory itself
+# (the sync timer would learn the `cd' only up to a minute later).
 sleep 2
 cwd_a=$(keel list | awk -v id="$oa" '$1==id{for(i=1;i<=NF;i++) if($i=="--"){print $(i-1)}}')
 case "$cwd_a" in /tmp*|/private/tmp*) ;; *) fail AC20 "the owner does not know that shell went to /tmp (cwd $cwd_a)" ;; esac

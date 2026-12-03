@@ -855,6 +855,39 @@ backend, and tears everything down (panes, server, directory, database)."
                        '((1))))
         (remhash id rsr/agent-session-id->buffer)))))
 
+(defun rsr/agent-keel-test--set-cwd (id cwd)
+  "Make the fake report CWD as terminal ID's directory, as after a `cd'."
+  (let ((tm (seq-find (lambda (tm) (equal (alist-get 'id tm) id))
+                      rsr/agent-keel-test--terminals)))
+    (setf (alist-get 'cwd tm) cwd)))
+
+;; The sync learns a `cd' only once a minute; exit and a layout save ask.
+(ert-deftest rsr/agent-keel-exit-and-layout-save-record-the-owners-cwd ()
+  (rsr/agent-keel-test--with-ghostel
+    (rsr/agent-keel-test--with-fake-owner
+      (let* ((buf (rsr/agent-keel-test--open (rsr/agent-keel-test--repo dir)))
+             (id (buffer-local-value 'rsr/agent-keel--id buf))
+             (there (make-temp-file "keel-cd-" t))
+             (later (make-temp-file "keel-cd-" t)))
+        (unwind-protect
+            (progn
+              (rsr/agent-keel-test--set-cwd id there)
+              (rsr/agent-keel--record-all)
+              (should (equal (file-name-as-directory
+                              (plist-get (rsr/agent-keel--recorded id) :cwd))
+                             (file-name-as-directory there)))
+              (should (equal (buffer-local-value 'default-directory buf)
+                             (file-name-as-directory there)))
+              (rsr/agent-keel-test--set-cwd id later)
+              (rsr/agent-keel--layout-save-now)
+              (should (equal (file-name-as-directory
+                              (plist-get (rsr/agent-keel--recorded id) :cwd))
+                             (file-name-as-directory later))))
+          (delete-directory there)
+          (delete-directory later)
+          (remhash (buffer-local-value 'rsr/agent-session-id buf)
+                   rsr/agent-session-id->buffer))))))
+
 ;;; Kill, detach and the ended terminal
 
 (defun rsr/agent-keel-test--kills ()

@@ -878,9 +878,28 @@ to it.  Nothing escapes: an unreachable owner is nil."
 
 (defvar rsr/agent-keel--sync-timer nil "The timer running `rsr/agent-keel--sync'.")
 
+(defun rsr/agent-keel--record-cwds ()
+  "Record the directory the owner reports now for each terminal it lists.
+One `list' call.  A pane takes it as its `default-directory' and its row is
+written; a terminal with a row and no pane here gets the row's cwd.  The
+sync learns a `cd' only once a minute; this is for the moments when the
+directory is about to be relied on.  Nothing when the owner cannot be reached."
+  (when-let* ((reply (ignore-errors (rsr/agent-keel--call '((op . "list"))))))
+    (dolist (info (alist-get 'terminals reply))
+      (when-let* ((cwd (alist-get 'cwd info))
+                  ((file-directory-p cwd)))
+        (if-let* ((buf (rsr/agent-keel--buffer-for-owner-id (alist-get 'id info))))
+            (with-current-buffer buf
+              (setq default-directory (file-name-as-directory cwd))
+              (rsr/agent-keel--record buf info))
+          (sqlite-execute (rsr/agent-keel--db-ensure)
+                          "UPDATE keel_terminals SET cwd = ? WHERE owner_id = ?"
+                          (list cwd (alist-get 'id info))))))))
+
 (defun rsr/agent-keel--record-all ()
   "Record every pane's directory, title and status, and the layout.
-The last chance at exit."
+The last chance at exit; the directories are asked of the owner first."
+  (ignore-errors (rsr/agent-keel--record-cwds))
   (dolist (buf (rsr/agent-keel--panes))
     (ignore-errors (rsr/agent-keel--record buf)))
   (when (fboundp 'rsr/agent-keel-save-layout)

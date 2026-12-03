@@ -418,7 +418,8 @@ A loose window showing BUF closes: the pane moves into its group's area."
   "Save the layout; the end of the debounce."
   (setq rsr/agent-keel--layout-timer nil)
   (condition-case err
-      (rsr/agent-keel-save-layout)
+      (progn (rsr/agent-keel--record-cwds)
+             (rsr/agent-keel-save-layout))
     (error (message "keel: saving the layout failed: %s" (error-message-string err)))))
 
 (defun rsr/agent-keel--layout-changed (&rest _)
@@ -566,6 +567,8 @@ agents are those `rsr/agent-sessions-restore-previous' offers; the shells
 are the other terminals of each group's current arrangement."
   (interactive)
   (rsr/agent-keel-reattach)
+  ;; The shells' rows are read below: their directories as of now.
+  (rsr/agent-keel--record-cwds)
   (rsr/agent-keel-load-layouts)
   (let* ((rows (rsr/agent-sessions--log-rows
                 "close_reason IN ('crash', 'emacs-exit')
