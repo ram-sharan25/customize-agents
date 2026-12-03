@@ -4,7 +4,9 @@
 
 ;; A group (the repository, as `rsr/agent-keel-group-of' names it) lives in
 ;; one area of the frame: the largest window subtree around a pane window
-;; whose windows all show panes of that group.  Switching group saves the
+;; whose windows all show panes of that group.  A pane `o' shows beside the
+;; area is "loose": it may sit inside that subtree, but it is never recorded
+;; in an arrangement and a switch moves it beside the area, not over it.  Switching group saves the
 ;; area's state as the old group's current arrangement and puts the new
 ;; group's into the area root, so no window outside the area is touched.
 ;; States name panes as "keel:<owner-id>", which survives an Emacs restart.
@@ -22,6 +24,7 @@
 (declare-function rsr/agent-sessions--meta-set "agent-sessions")
 (declare-function rsr/agent-tmux-checkout "agent-sessions-tmux")
 (defvar rsr/agent-sessions--tmux-window-options)
+(defvar rsr/agent-tmux-other-window-action)
 
 (defvar rsr/agent-keel--last-group nil
   "The group switched to last; the current group when no pane is on screen.")
@@ -32,14 +35,33 @@
 
 ;;; The area
 
+(defvar rsr/agent-keel-other-window nil
+  "Non-nil to show a pane beside the area rather than in it.
+Bound by the dashboard's `o'; see `rsr/agent-keel-show'.")
+
 (defun rsr/agent-keel--pane-window-p (window)
   "Non-nil when WINDOW is live and shows a pane."
   (and (window-live-p window) (rsr/agent-keel-pane-p (window-buffer window))))
+
+(defun rsr/agent-keel--loose-p (window)
+  "Non-nil when WINDOW shows the pane `o' put there, outside every area."
+  (and (window-live-p window)
+       (eq (window-parameter window 'rsr/agent-keel-loose) (window-buffer window))))
+
+(defun rsr/agent-keel--area-pane-window-p (window)
+  "Non-nil when WINDOW shows a pane and may be part of an area."
+  (and (rsr/agent-keel--pane-window-p window)
+       (not (rsr/agent-keel--loose-p window))
+       (not (window-parameter window 'window-side))))
 
 (defun rsr/agent-keel--pane-windows (&optional frame)
   "The live windows of FRAME showing panes, most recently used first."
   (sort (seq-filter #'rsr/agent-keel--pane-window-p (window-list frame 'nomini))
         (lambda (a b) (> (window-use-time a) (window-use-time b)))))
+
+(defun rsr/agent-keel--area-pane-windows (&optional frame)
+  "The pane windows of FRAME that may be part of an area, most recent first."
+  (seq-filter #'rsr/agent-keel--area-pane-window-p (rsr/agent-keel--pane-windows frame)))
 
 (defun rsr/agent-keel--group-of-window (window)
   "The group of the pane WINDOW shows."
@@ -48,9 +70,9 @@
 (defun rsr/agent-keel-current-group (&optional frame)
   "The group on screen in FRAME, else the one switched to last."
   (let ((sel (frame-selected-window frame)))
-    (cond ((rsr/agent-keel--pane-window-p sel) (rsr/agent-keel--group-of-window sel))
-          ((car (rsr/agent-keel--pane-windows frame))
-           (rsr/agent-keel--group-of-window (car (rsr/agent-keel--pane-windows frame))))
+    (cond ((rsr/agent-keel--area-pane-window-p sel) (rsr/agent-keel--group-of-window sel))
+          ((car (rsr/agent-keel--area-pane-windows frame))
+           (rsr/agent-keel--group-of-window (car (rsr/agent-keel--area-pane-windows frame))))
           (t rsr/agent-keel--last-group))))
 
 (defun rsr/agent-keel--subtree-windows (window)
@@ -67,31 +89,58 @@
   "The root of the area around WINDOW, or nil when no pane is on screen.
 WINDOW defaults to the selected window when it shows a pane, else the most
 recently used pane window.  The area is the highest window whose live
-windows all show panes of WINDOW's group; side windows are never in it."
+windows all show panes of WINDOW's group, or are loose; side windows are
+never in it, and no loose window starts it."
   (let ((w (or window
-               (and (rsr/agent-keel--pane-window-p (selected-window)) (selected-window))
-               (car (rsr/agent-keel--pane-windows)))))
-    (when (and (rsr/agent-keel--pane-window-p w)
-               (not (window-parameter w 'window-side)))
+               (and (rsr/agent-keel--area-pane-window-p (selected-window)) (selected-window))
+               (car (rsr/agent-keel--area-pane-windows)))))
+    (when (rsr/agent-keel--area-pane-window-p w)
       (let ((group (rsr/agent-keel--group-of-window w))
             (top w)
             (parent (window-parent w)))
         (while (and parent
                     (seq-every-p (lambda (lw)
-                                   (and (rsr/agent-keel--pane-window-p lw)
-                                        (not (window-parameter lw 'window-side))
-                                        (equal (rsr/agent-keel--group-of-window lw) group)))
+                                   (or (rsr/agent-keel--loose-p lw)
+                                       (and (rsr/agent-keel--area-pane-window-p lw)
+                                            (equal (rsr/agent-keel--group-of-window lw) group))))
                                  (rsr/agent-keel--subtree-windows parent)))
           (setq top parent parent (window-parent parent)))
         top))))
 
+(defun rsr/agent-keel--area-windows (root)
+  "The live windows of the area ROOT, without its loose ones."
+  (seq-remove #'rsr/agent-keel--loose-p (rsr/agent-keel--subtree-windows root)))
+
+(defun rsr/agent-keel--lift-loose ()
+  "Move the loose windows inside the area beside it; return the area root.
+Each is split off the area's right edge again, so nothing put into the
+area afterwards covers it."
+  (let ((root (rsr/agent-keel--area-root)))
+    (when-let* ((root)
+                (loose (seq-filter #'rsr/agent-keel--loose-p
+                                   (rsr/agent-keel--subtree-windows root))))
+      (let ((anchor (car (rsr/agent-keel--area-windows root)))
+            (selected (and (memq (selected-window) loose) (window-buffer (selected-window))))
+            (bufs (mapcar #'window-buffer loose)))
+        (mapc #'delete-window loose)
+        (setq root (rsr/agent-keel--area-root anchor))
+        (dolist (buf bufs)
+          (let ((win (split-window root nil 'right)))
+            (set-window-buffer win buf)
+            (set-window-parameter win 'rsr/agent-keel-loose buf)
+            (when (eq buf selected) (select-window win))))))
+    root))
+
 (defun rsr/agent-keel--area-window ()
   "The area root, or with no pane on screen the window a pane would take."
   (or (rsr/agent-keel--area-root)
-      (let ((w (selected-window)))
-        (if (and (not (window-parameter w 'window-side)) (not (window-minibuffer-p w)))
-            (or (get-mru-window nil nil t) w)
-          (or (get-mru-window nil nil t) (window-main-window))))))
+      (let ((w (selected-window))
+            (mru (get-mru-window nil nil t)))
+        (when (rsr/agent-keel--loose-p mru) (setq mru nil))
+        (if (and (not (window-parameter w 'window-side)) (not (window-minibuffer-p w))
+                 (not (rsr/agent-keel--loose-p w)))
+            (or mru w)
+          (or mru (window-main-window))))))
 
 ;;; States
 
@@ -156,16 +205,26 @@ is dropped."
 
 ;;; Arrangements
 
+(defun rsr/agent-keel--area-state (root)
+  "The writable state of the area ROOT, as if its loose windows were gone."
+  (let ((anchor (car (rsr/agent-keel--area-windows root)))
+        (loose (seq-filter #'rsr/agent-keel--loose-p (rsr/agent-keel--subtree-windows root))))
+    (if (null loose)
+        (rsr/agent-keel--state-get root)
+      (save-window-excursion
+        (mapc #'delete-window loose)
+        (rsr/agent-keel--state-get (rsr/agent-keel--area-root anchor))))))
+
 (defun rsr/agent-keel--capture-current ()
   "Store the area's state as the current group's current arrangement."
   (when-let* ((group (rsr/agent-keel-current-group))
               (root (rsr/agent-keel--area-root))
               ((equal (rsr/agent-keel--group-of-window
-                       (car (rsr/agent-keel--subtree-windows root)))
+                       (car (rsr/agent-keel--area-windows root)))
                       group)))
     (let ((states (gethash group rsr/agent-keel--arrangements))
           (index (gethash group rsr/agent-keel--arrangement-index 0))
-          (state (rsr/agent-keel--state-get root)))
+          (state (rsr/agent-keel--area-state root)))
       (if (< index (length states))
           (setf (nth index states) state)
         (setq index (length states)
@@ -184,7 +243,7 @@ is dropped."
     (rsr/agent-keel--capture-current)
     (setq rsr/agent-keel--last-group group)
     (when-let* ((state (rsr/agent-keel--current-state group)))
-      (rsr/agent-keel--state-put state (or (rsr/agent-keel--area-root)
+      (rsr/agent-keel--state-put state (or (rsr/agent-keel--lift-loose)
                                            (rsr/agent-keel--area-window)))
       t)))
 
@@ -198,14 +257,41 @@ is dropped."
       (window-state-put (window-state-get win t) root 'safe))
     (get-buffer-window buf)))
 
+(defun rsr/agent-keel--show-beside (buf display)
+  "Show pane BUF in another window, as `o' shows any buffer; return the window.
+No group switches and no arrangement changes.  A pane of a group other than
+the current one is marked loose: it stays outside every area, so a later
+capture does not record it and a switch does not replace it."
+  (let ((group (buffer-local-value 'rsr/agent-keel--group buf))
+        (current (rsr/agent-keel-current-group))
+        (shown (get-buffer-window buf)))
+    (if display
+        (display-buffer buf rsr/agent-tmux-other-window-action)
+      (pop-to-buffer buf rsr/agent-tmux-other-window-action))
+    (let ((win (get-buffer-window buf)))
+      (when (and win (not shown) current (not (equal group current)))
+        (set-window-parameter win 'rsr/agent-keel-loose buf))
+      win)))
+
 (defun rsr/agent-keel-show (buf &optional display)
   "Show pane BUF in its group's area and select it, unless DISPLAY.
-Returns the window."
+With `rsr/agent-keel-other-window', show it beside the area instead
+\=(`rsr/agent-keel--show-beside').  Returns the window."
+  (if rsr/agent-keel-other-window
+      (rsr/agent-keel--show-beside buf display)
+    (rsr/agent-keel--show-in-area buf display)))
+
+(defun rsr/agent-keel--show-in-area (buf display)
+  "Show pane BUF in its group's area, as `rsr/agent-keel-show' does.
+A loose window showing BUF closes: the pane moves into its group's area."
+  (dolist (win (get-buffer-window-list buf 'nomini))
+    (when (rsr/agent-keel--loose-p win)
+      (ignore-errors (delete-window win))))
   (let* ((group (buffer-local-value 'rsr/agent-keel--group buf))
          (before (selected-window))
          (put (rsr/agent-keel-switch-group group))
          (root (rsr/agent-keel--area-root))
-         (area (and root (rsr/agent-keel--subtree-windows root)))
+         (area (and root (rsr/agent-keel--area-windows root)))
          (win (seq-find (lambda (w) (eq (window-buffer w) buf)) area)))
     ;; A put state may select one of its windows.
     (when (and display (window-live-p before))
@@ -216,7 +302,7 @@ Returns the window."
              ;; The area is another group's and GROUP has no arrangement.
              ((and area (not put)
                    (not (equal (rsr/agent-keel--group-of-window (car area)) group)))
-              (rsr/agent-keel--fill buf root))
+              (rsr/agent-keel--fill buf (rsr/agent-keel--lift-loose)))
              (t (let ((target (cond ((memq (selected-window) area) (selected-window))
                                     (area (car (sort (copy-sequence area)
                                                      (lambda (a b) (> (window-use-time a)
@@ -248,7 +334,8 @@ Returns the window."
          (buf (let ((rsr/agent-keel--group-override group)
                     (rsr/agent-sessions--tmux-window-options '(:silent t)))
                 (rsr/agent-sessions--create-terminal (rsr/agent-keel--group-dir group))))
-         (win (rsr/agent-keel--fill buf (rsr/agent-keel--area-window)))
+         (win (rsr/agent-keel--fill buf (or (rsr/agent-keel--lift-loose)
+                                            (rsr/agent-keel--area-window))))
          (states (append (gethash group rsr/agent-keel--arrangements)
                          (list (rsr/agent-keel--state-get win)))))
     (select-window win)
@@ -266,7 +353,7 @@ Returns the window."
                       (length states))))
       (puthash group index rsr/agent-keel--arrangement-index)
       (rsr/agent-keel--state-put (nth index states)
-                                 (or (rsr/agent-keel--area-root)
+                                 (or (rsr/agent-keel--lift-loose)
                                      (rsr/agent-keel--area-window))))))
 
 (defun rsr/agent-keel-next-arrangement ()

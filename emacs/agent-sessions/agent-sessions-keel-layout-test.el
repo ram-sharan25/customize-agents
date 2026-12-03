@@ -156,6 +156,78 @@
         (should (eq (window-buffer left) (get-buffer "*scratch*")))
         (should (= count (length (window-list nil 'nomini))))))))
 
+(defun rsr/agent-keel-layout-test--other-window (buf beside)
+  "Show BUF as the dashboard's `o' does, the picked window a split of BESIDE."
+  (let ((rsr/agent-keel-other-window t)
+        (display-buffer-overriding-action
+         (list (lambda (buffer alist)
+                 (window--display-buffer buffer (split-window-right nil (get-buffer-window beside))
+                                         'window alist)))))
+    (rsr/agent-keel-show buf)))
+
+(ert-deftest rsr/agent-keel-other-window-shows-beside-the-group ()
+  ;; `o' on a pane of the group on screen: both panes stay in view.
+  (rsr/agent-keel-layout-test--with
+    (let* ((a (rsr/agent-keel-layout-test--pane "ta" "g1"))
+           (b (rsr/agent-keel-layout-test--pane "tb" "g1"))
+           (_left (rsr/agent-keel-layout-test--a-over-b a b))
+           (d (rsr/agent-keel-layout-test--pane "td" "g1")))
+      (rsr/agent-keel--capture-current)
+      (let ((saved (copy-tree (gethash "g1" rsr/agent-keel--arrangements)))
+            (win (rsr/agent-keel-layout-test--other-window d b)))
+        (should (eq win (selected-window)))
+        (should (eq (window-buffer win) d))
+        (should (get-buffer-window a))
+        (should (get-buffer-window b))
+        (should (equal saved (gethash "g1" rsr/agent-keel--arrangements)))))))
+
+(ert-deftest rsr/agent-keel-other-window-keeps-another-group-outside ()
+  ;; `o' on a pane of another group: no group switch, neither arrangement
+  ;; changes, and later captures and switches neither swallow nor lose it.
+  (rsr/agent-keel-layout-test--with
+    (let* ((a (rsr/agent-keel-layout-test--pane "ta" "g1"))
+           (b (rsr/agent-keel-layout-test--pane "tb" "g1"))
+           (c (rsr/agent-keel-layout-test--pane "tc" "g2"))
+           (e (rsr/agent-keel-layout-test--pane "te" "g3"))
+           (left (rsr/agent-keel-layout-test--a-over-b a b)))
+      (rsr/agent-keel--capture-current)
+      (let ((saved (copy-tree (gethash "g1" rsr/agent-keel--arrangements)))
+            (win (rsr/agent-keel-layout-test--other-window c b)))
+        (should (eq (window-buffer win) c))
+        (should (eq win (selected-window)))
+        (should (get-buffer-window a))
+        (should (get-buffer-window b))
+        (should (equal (rsr/agent-keel-current-group) "g1"))
+        (should (equal saved (gethash "g1" rsr/agent-keel--arrangements)))
+        (should-not (gethash "g2" rsr/agent-keel--arrangements))
+        ;; C's window sits inside g1's subtree, but is not part of its area.
+        (should-not (memq win (rsr/agent-keel--area-windows (rsr/agent-keel--area-root))))
+        (rsr/agent-keel--capture-current)
+        (should (equal saved (gethash "g1" rsr/agent-keel--arrangements)))
+        ;; RET on g3's pane from C's window replaces g1's area, not C,
+        ;; which moves beside the area.
+        (rsr/agent-keel-show e)
+        (should (equal (rsr/agent-keel-current-group) "g3"))
+        (setq win (get-buffer-window c))
+        (should (rsr/agent-keel--loose-p win))
+        (should-not (get-buffer-window a))
+        (should (eq (window-buffer left) (get-buffer "*scratch*")))
+        ;; And back to g1: its panes return, C is still beside them.
+        (should (rsr/agent-keel-switch-group "g1"))
+        (should (rsr/agent-keel-layout-test--a-above-b-p a b))
+        (should (eq (window-buffer win) c))
+        (should (equal saved (gethash "g1" rsr/agent-keel--arrangements)))
+        (should-not (string-search "keel:tc" (prin1-to-string
+                                              (gethash "g1" rsr/agent-keel--arrangements))))
+        (should-not (string-search "keel:tc" (prin1-to-string
+                                              (gethash "g3" rsr/agent-keel--arrangements))))
+        ;; RET on C itself takes it into g2's area: one window shows it.
+        (rsr/agent-keel-show c)
+        (should (equal (rsr/agent-keel-current-group) "g2"))
+        (should (= 1 (length (get-buffer-window-list c 'nomini))))
+        (should-not (rsr/agent-keel--loose-p (get-buffer-window c)))
+        (should (eq (window-buffer left) (get-buffer "*scratch*")))))))
+
 (ert-deftest rsr/agent-keel-arrangements-cycle ()
   (rsr/agent-keel-layout-test--with
     (let* ((repo (rsr/agent-keel-test--repo dir))

@@ -4637,17 +4637,21 @@ caller's action selects it: a second copy of the same terminal is no use."
                                 (if (memq window before) 'reuse 'window)
                                 alist)))))
 
+(defvar rsr/agent-keel-other-window)
+
 (defun rsr/agent-sessions-jump-other-window ()
   "Like `rsr/agent-sessions-jump', but always in a window picked with ace-window.
 RET replaces the only window beside the dashboard; this splits it instead, so
 two sessions or a session and its file can sit side by side.  See
 `rsr/agent-sessions--display-buffer-in-ace-window'.  A tmux agent whose
 session's terminal is on screen showing another agent gets a terminal of its
-own (`rsr/agent-tmux-own-view'), so both stay in view."
+own (`rsr/agent-tmux-own-view'), so both stay in view.  A keel pane is shown
+beside its group's area, not in it (`rsr/agent-keel-other-window')."
   (interactive)
   (let ((display-buffer-overriding-action
          '(rsr/agent-sessions--display-buffer-in-ace-window))
-        (rsr/agent-tmux-own-view t))
+        (rsr/agent-tmux-own-view t)
+        (rsr/agent-keel-other-window t))
     (rsr/agent-sessions--jump)))
 
 (defun rsr/agent-sessions-display-or-browse ()
