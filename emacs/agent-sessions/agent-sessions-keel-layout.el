@@ -241,20 +241,118 @@ with no row there follows, oldest first."
 (defun rsr/agent-keel--restore-job (job)
   "Open the terminal JOB describes; return its new owner id, or nil.
 JOB is (agent ROW OLD) or (shell (:owner-id :cwd :group))."
-  (let ((rsr/agent-sessions--tmux-window-options '(:silent t)))
-    (pcase job
-      (`(agent ,row ,old)
-       (let ((rsr/agent-keel--seed old)
-             (rsr/agent-keel--group-override (plist-get (rsr/agent-keel--recorded old) :group)))
-         (rsr/agent-sessions--restore-row row))
-       (when-let* ((buf (rsr/agent-sessions--buffer-for-agent-session
-                         (plist-get row :agent-sid))))
-         (buffer-local-value 'rsr/agent-keel--id buf)))
-      (`(shell ,shell)
-       (let ((rsr/agent-keel--seed (plist-get shell :owner-id))
-             (rsr/agent-keel--group-override (plist-get shell :group)))
-         (when-let* ((buf (rsr/agent-sessions--create-terminal (plist-get shell :cwd))))
-           (buffer-local-value 'rsr/agent-keel--id buf)))))))
+  (let* ((rsr/agent-sessions--tmux-window-options '(:silent t))
+         (old nil)
+         (new
+          (pcase job
+            (`(agent ,row ,id)
+             (setq old id)
+             (let ((rsr/agent-keel--seed id)
+                   (rsr/agent-keel--group-override (plist-get (rsr/agent-keel--recorded id) :group)))
+               (rsr/agent-sessions--restore-row row))
+             (when-let* ((buf (rsr/agent-sessions--buffer-for-agent-session
+                               (plist-get row :agent-sid))))
+               (buffer-local-value 'rsr/agent-keel--id buf)))
+            (`(shell ,shell)
+             (setq old (plist-get shell :owner-id))
+             (let ((rsr/agent-keel--seed old)
+                   (rsr/agent-keel--group-override (plist-get shell :group)))
+               (when-let* ((buf (rsr/agent-sessions--create-terminal (plist-get shell :cwd))))
+                 (buffer-local-value 'rsr/agent-keel--id buf)))))))
+    ;; The new terminal takes the old one's place in its set.
+    (when (and old new)
+      (ignore-errors (rsr/agent-keel-set-remap old new)))
+    new))
+
+;;; Split sets
+
+;; A set is the panes made by C-b % and C-b " from one another, kept by
+;; owner id so it outlives an Emacs or owner restart.  A set of one is no
+;; set: its last member row goes when its other members do.
+
+(defvar rsr/agent-keel--sets-db-ensured nil
+  "The database handle the set tables were last made sure of in.")
+
+(defvar rsr/agent-keel--set-counter 0
+  "The count of sets made in this Emacs, for unique set ids.")
+
+(defun rsr/agent-keel--sets-db ()
+  "Make sure tables `keel_set_members' and `keel_sets' exist; return the db."
+  (let ((db (rsr/agent-keel--db-ensure)))
+    (unless (eq db rsr/agent-keel--sets-db-ensured)
+      (sqlite-execute db "CREATE TABLE IF NOT EXISTS keel_set_members (
+  owner_id TEXT PRIMARY KEY, set_id TEXT NOT NULL)")
+      (sqlite-execute db "CREATE TABLE IF NOT EXISTS keel_sets (
+  set_id TEXT PRIMARY KEY, state TEXT NOT NULL, updated_at INTEGER NOT NULL)")
+      (setq rsr/agent-keel--sets-db-ensured db))
+    db))
+
+(defun rsr/agent-keel--set-new ()
+  "A new set id."
+  (format "%d-%d-%d" (emacs-pid) (truncate (float-time))
+          (cl-incf rsr/agent-keel--set-counter)))
+
+(defun rsr/agent-keel--set-id-of (owner-id)
+  "The set id of terminal OWNER-ID, or nil."
+  (caar (sqlite-select (rsr/agent-keel--sets-db)
+                       "SELECT set_id FROM keel_set_members WHERE owner_id = ?"
+                       (list owner-id))))
+
+(defun rsr/agent-keel--set-members (set-id)
+  "The owner ids of SET-ID, in the order they joined."
+  (mapcar #'car (sqlite-select (rsr/agent-keel--sets-db)
+                               "SELECT owner_id FROM keel_set_members
+                                  WHERE set_id = ? ORDER BY rowid"
+                               (list set-id))))
+
+(defun rsr/agent-keel-set-of (buf)
+  "The set id of pane BUF when its set has two or more members, else nil."
+  (when-let* ((id (buffer-local-value 'rsr/agent-keel--id buf))
+              (set (rsr/agent-keel--set-id-of id)))
+    (and (cdr (rsr/agent-keel--set-members set)) set)))
+
+(defun rsr/agent-keel--set-join (owner-id set-id)
+  "Make terminal OWNER-ID a member of SET-ID."
+  (sqlite-execute (rsr/agent-keel--sets-db)
+                  "INSERT OR REPLACE INTO keel_set_members (owner_id, set_id) VALUES (?, ?)"
+                  (list owner-id set-id)))
+
+(defun rsr/agent-keel--set-forget (owner-id)
+  "Take terminal OWNER-ID out of its set; a set left with one member goes."
+  (when-let* ((set (rsr/agent-keel--set-id-of owner-id)))
+    (let ((db (rsr/agent-keel--sets-db)))
+      (sqlite-execute db "DELETE FROM keel_set_members WHERE owner_id = ?" (list owner-id))
+      (unless (cdr (rsr/agent-keel--set-members set))
+        (sqlite-execute db "DELETE FROM keel_set_members WHERE set_id = ?" (list set))
+        (sqlite-execute db "DELETE FROM keel_sets WHERE set_id = ?" (list set))))))
+
+(defun rsr/agent-keel--set-forget-on-end ()
+  "Take an ending pane's terminal out of its set, from `kill-buffer-hook'.
+A detach keeps the terminal running, so it keeps its set."
+  (when (and (rsr/agent-keel-pane-p) (not rsr/agent-keel--detach-only) rsr/agent-keel--id)
+    (ignore-errors (rsr/agent-keel--set-forget rsr/agent-keel--id))))
+
+;; Global on purpose: `rsr/agent-keel--query-kill' has set `detach-only'
+;; before any `kill-buffer-hook' runs.
+(add-hook 'kill-buffer-hook #'rsr/agent-keel--set-forget-on-end)
+;; A terminal marked ended elsewhere (k on its row, a startup mark) too.
+(add-hook 'rsr/agent-keel-ended-functions #'rsr/agent-keel--set-forget)
+
+(defun rsr/agent-keel-set-remap (old new)
+  "Make terminal NEW take OLD's place in its set and in the set's state."
+  (let ((db (rsr/agent-keel--sets-db)))
+    (when-let* ((set (rsr/agent-keel--set-id-of old)))
+      (sqlite-execute db "UPDATE keel_set_members SET owner_id = ? WHERE owner_id = ?"
+                      (list new old))
+      (when-let* ((text (caar (sqlite-select db "SELECT state FROM keel_sets WHERE set_id = ?"
+                                             (list set)))))
+        (let ((state (rsr/agent-keel--state-rename
+                      (read text)
+                      (lambda (name _kind)
+                        (if (equal name (concat "keel:" old)) (concat "keel:" new) name))))
+              (print-length nil) (print-level nil))
+          (sqlite-execute db "UPDATE keel_sets SET state = ? WHERE set_id = ?"
+                          (list (prin1-to-string state) set)))))))
 
 ;;; Keys, chooser and sessionizer
 
@@ -318,6 +416,11 @@ The shell comes first: if it cannot be opened, no window is split."
   (let* ((group rsr/agent-keel--group)
          (cwd (rsr/agent-keel--pane-cwd))
          (buf (rsr/agent-keel--open-shell cwd group))
+         (set (or (rsr/agent-keel--set-id-of rsr/agent-keel--id)
+                  (let ((new (rsr/agent-keel--set-new)))
+                    (rsr/agent-keel--set-join rsr/agent-keel--id new)
+                    new)))
+         (_ (rsr/agent-keel--set-join (buffer-local-value 'rsr/agent-keel--id buf) set))
          ;; A combination of its own, so the split stays beside this pane.
          (window (let ((window-combination-limit t)) (funcall split))))
     (set-window-buffer window buf)

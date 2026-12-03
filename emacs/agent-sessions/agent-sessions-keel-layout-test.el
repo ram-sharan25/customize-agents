@@ -555,6 +555,130 @@
           (should-not (assq 'history (cadr starts)))
           (should (member "keel: no old output for x; starting fresh" messages)))))))
 
+;;; Split sets
+
+(defun rsr/agent-keel-layout-test--id (buf)
+  "BUF's owner id."
+  (buffer-local-value 'rsr/agent-keel--id buf))
+
+(defun rsr/agent-keel-layout-test--end (buf)
+  "Kill pane BUF, ending its terminal, as answering yes to the question does."
+  (with-current-buffer buf (setq-local rsr/agent-keel--detach-only nil))
+  (let ((kill-buffer-query-functions nil))
+    (kill-buffer buf)))
+
+(defun rsr/agent-keel-layout-test--set-of-three (a)
+  "Split A right, then the new pane below; return the two new panes."
+  (set-window-buffer (selected-window) a)
+  (let* ((n1 (with-current-buffer a (rsr/agent-keel-split-right)))
+         (n2 (with-current-buffer n1 (rsr/agent-keel-split-below))))
+    (list n1 n2)))
+
+(ert-deftest rsr/agent-keel-set-tables-exist ()
+  (rsr/agent-keel-layout-test--with
+    (let ((db (rsr/agent-keel--sets-db)))
+      (should (equal '(("keel_set_members") ("keel_sets"))
+                     (sqlite-select db "SELECT name FROM sqlite_master
+                                         WHERE name LIKE 'keel_set%' ORDER BY name"))))))
+
+(ert-deftest rsr/agent-keel-split-makes-a-set ()
+  (rsr/agent-keel-layout-test--with
+    (let ((a (rsr/agent-keel-layout-test--pane "ta" "g1")))
+      (set-window-buffer (selected-window) a)
+      (should-not (rsr/agent-keel-set-of a))
+      (let* ((n (with-current-buffer a (rsr/agent-keel-split-right)))
+             (set (rsr/agent-keel-set-of a)))
+        (should set)
+        (should (equal set (rsr/agent-keel-set-of n)))
+        (should (equal (list "ta" (rsr/agent-keel-layout-test--id n))
+                       (rsr/agent-keel--set-members set)))
+        (let ((n2 (with-current-buffer n (rsr/agent-keel-split-below))))
+          (should (equal (list "ta" (rsr/agent-keel-layout-test--id n)
+                               (rsr/agent-keel-layout-test--id n2))
+                         (rsr/agent-keel--set-members set))))))))
+
+(ert-deftest rsr/agent-keel-emacs-splits-make-no-set ()
+  (rsr/agent-keel-layout-test--with
+    (let ((a (rsr/agent-keel-layout-test--pane "ta" "g1"))
+          (b (rsr/agent-keel-layout-test--pane "tb" "g1")))
+      (set-window-buffer (selected-window) a)
+      (set-window-buffer (split-window-below) b)
+      (should-not (rsr/agent-keel-set-of a))
+      (should-not (rsr/agent-keel-set-of b))
+      (should-not (sqlite-select (rsr/agent-keel--sets-db)
+                                 "SELECT * FROM keel_set_members")))))
+
+(ert-deftest rsr/agent-keel-ending-a-member-leaves-the-set ()
+  (rsr/agent-keel-layout-test--with
+    (let* ((a (rsr/agent-keel-layout-test--pane "ta" "g1"))
+           (new (rsr/agent-keel-layout-test--set-of-three a))
+           (n1 (car new)) (n2 (cadr new))
+           (set (rsr/agent-keel-set-of a))
+           (db (rsr/agent-keel--sets-db)))
+      (sqlite-execute db "INSERT INTO keel_sets VALUES (?, ?, 0)" (list set "()"))
+      (rsr/agent-keel-layout-test--end n1)
+      (should (equal (list "ta" (rsr/agent-keel-layout-test--id n2))
+                     (rsr/agent-keel--set-members set)))
+      (should (= 1 (length (rsr/agent-keel-test--kills))))
+      (rsr/agent-keel-layout-test--end n2)
+      (should-not (rsr/agent-keel-set-of a))
+      (should-not (sqlite-select db "SELECT * FROM keel_set_members WHERE owner_id = 'ta'"))
+      (should-not (sqlite-select db "SELECT * FROM keel_sets WHERE set_id = ?" (list set))))
+    ;; A detach keeps the terminal running, and its place in the set.
+    (let* ((b (rsr/agent-keel-layout-test--pane "tb" "g1"))
+           (m (progn (delete-other-windows)
+                     (set-window-buffer (selected-window) b)
+                     (with-current-buffer b (rsr/agent-keel-split-right))))
+           (mid (rsr/agent-keel-layout-test--id m))
+           (set (rsr/agent-keel-set-of b)))
+      (let ((rsr/agent-keel--detach-only t)
+            (kill-buffer-query-functions nil))
+        (kill-buffer m))
+      (rsr/agent-keel-test--cancel-timers)
+      (should (equal (list "tb" mid) (rsr/agent-keel--set-members set))))))
+
+(ert-deftest rsr/agent-keel-a-member-ended-elsewhere-leaves-the-set ()
+  (rsr/agent-keel-layout-test--with
+    (let* ((a (rsr/agent-keel-layout-test--pane "ta" "g1"))
+           (n (progn (set-window-buffer (selected-window) a)
+                     (with-current-buffer a (rsr/agent-keel-split-right))))
+           (db (rsr/agent-keel--sets-db)))
+      (run-hook-with-args 'rsr/agent-keel-ended-functions (rsr/agent-keel-layout-test--id n))
+      (should-not (rsr/agent-keel-set-of a))
+      (should-not (sqlite-select db "SELECT * FROM keel_set_members")))
+    (delete-other-windows)
+    (let* ((b (rsr/agent-keel-layout-test--pane "tb" "g1"))
+           (new (rsr/agent-keel-layout-test--set-of-three b))
+           (set (rsr/agent-keel-set-of b)))
+      (run-hook-with-args 'rsr/agent-keel-ended-functions
+                          (rsr/agent-keel-layout-test--id (car new)))
+      (should (equal (list "tb" (rsr/agent-keel-layout-test--id (cadr new)))
+                     (rsr/agent-keel--set-members set)))
+      (should (equal set (rsr/agent-keel-set-of (cadr new)))))))
+
+(ert-deftest rsr/agent-keel-set-follows-a-restart ()
+  (rsr/agent-keel-layout-test--with
+    (let* ((a (rsr/agent-keel-layout-test--pane "ta" "g1"))
+           (n (progn (set-window-buffer (selected-window) a)
+                     (with-current-buffer a (rsr/agent-keel-split-right))))
+           (set (rsr/agent-keel-set-of a))
+           (db (rsr/agent-keel--sets-db)))
+      ;; The fake gives the split's shell its own id; call it "tn" here.
+      (rsr/agent-keel-set-remap (rsr/agent-keel-layout-test--id n) "tn")
+      (sqlite-execute db "INSERT INTO keel_sets VALUES (?, ?, 0)"
+                      (list set "(vc nil (leaf (buffer \"keel:ta\")) (leaf (buffer \"keel:tn\")))"))
+      (rsr/agent-keel-set-remap "ta" "tx")
+      (should (equal '("tx" "tn") (rsr/agent-keel--set-members set)))
+      (let ((text (caar (sqlite-select db "SELECT state FROM keel_sets WHERE set_id = ?"
+                                       (list set)))))
+        (should (string-search "keel:tx" text))
+        (should-not (string-search "keel:ta" text)))
+      (let ((new (rsr/agent-keel--restore-job
+                  (list 'shell (list :owner-id "tn" :cwd "/private/tmp" :group "g1")))))
+        (should new)
+        (should (equal "tn" (alist-get 'history (car (last (rsr/agent-keel-test--starts))))))
+        (should (equal (list "tx" new) (rsr/agent-keel--set-members set)))))))
+
 (ert-deftest rsr/agent-keel-deleted-names-are-gone ()
   (dolist (sym '(rsr/agent-keel--pane-window-p rsr/agent-keel--loose-p
                  rsr/agent-keel--area-pane-window-p rsr/agent-keel--area-pane-windows
