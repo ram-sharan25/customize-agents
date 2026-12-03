@@ -40,6 +40,9 @@
 (declare-function rsr/agent-keel-save-layout "agent-sessions-keel-layout")
 (declare-function rsr/agent-keel--layout-changed "agent-sessions-keel-layout")
 (declare-function rsr/agent-keel-show "agent-sessions-keel-layout")
+(declare-function rsr/agent-keel--restore-job "agent-sessions-keel-layout")
+(declare-function rsr/agent-keel--group-dir "agent-sessions-keel-layout")
+(declare-function rsr/agent-sessions--never-saved-p "agent-sessions")
 (declare-function rsr/agent-tmux-checkout "agent-sessions-tmux")
 (declare-function rsr/agent-tmux-session-name "agent-sessions-tmux")
 (declare-function ghostel-window-size "ghostel")
@@ -58,6 +61,7 @@
 (defvar rsr/agent-sessions-db-file)
 (defvar rsr/agent-sessions--db)
 (defvar rsr/agent-sessions--tmux-window-options)
+(defvar rsr/agent-sessions--restore-prompt)
 (defvar rsr/agent-tmux-unset-environment)
 (defvar server-socket-dir)
 (defvar server-name)
@@ -1038,11 +1042,75 @@ Nothing is sent to the owner, which no longer has the terminal."
           (seq-remove (lambda (l) (equal (plist-get l :owner-id) owner-id))
                       rsr/agent-keel--lost))
     (when-let* ((buf (rsr/agent-keel--buffer-for-owner-id owner-id)))
-      (with-current-buffer buf (setq rsr/agent-keel--detach-only t))
-      (let ((rsr/agent-keel--detach-only t)
-            (kill-buffer-query-functions nil))
-        (kill-buffer buf)))
+      (rsr/agent-keel--kill-dead-pane buf))
     (rsr/agent-sessions--refresh-if-visible)))
+
+(defun rsr/agent-keel--kill-dead-pane (buf)
+  "Kill BUF, a pane whose terminal is gone, sending nothing to the owner."
+  ;; `--on-kill' reads the dying buffer's own value.
+  (with-current-buffer buf (setq rsr/agent-keel--detach-only t))
+  (let ((rsr/agent-keel--detach-only t)
+        (kill-buffer-query-functions nil))
+    (kill-buffer buf)))
+
+(defvar rsr/agent-keel--restarting nil
+  "The owner ids of the lost terminals with a restart pending or running.")
+
+(defun rsr/agent-keel-restart-lost (lost &optional prompt)
+  "Start the lost terminal LOST again, in place of its row.
+An agent is resumed in its worktree, given PROMPT as its first prompt when
+non-nil; a shell opens in its directory, else its group's.  Either shows
+its old terminal's output above.  Its dead pane, if one is still open, is
+replaced in every window by the new one and killed.  Windows are left as
+they were.  Returns (NEW-OWNER-ID . nil), or (nil . REASON) when nothing
+was started."
+  (let* ((old (plist-get lost :owner-id))
+         (kind (plist-get lost :kind))
+         (wt (plist-get lost :worktree))
+         (row (list :agent-sid (plist-get lost :agent-sid)
+                    :agent-type (plist-get lost :agent-type)
+                    :worktree wt
+                    :title (plist-get lost :title)
+                    :label (plist-get lost :label)
+                    :repo (plist-get lost :repo))))
+    (cond
+     ((and (eq kind 'agent) (not (and wt (file-directory-p wt))))
+      (cons nil (format "worktree is gone: %s" wt)))
+     ((and (eq kind 'agent) (rsr/agent-sessions--never-saved-p row))
+      (cons nil "nothing to resume: never used"))
+     (t
+      (let* ((cwd (plist-get lost :cwd))
+             (group (plist-get lost :group))
+             (job (if (eq kind 'agent)
+                      (list 'agent row old)
+                    (list 'shell
+                          (list :owner-id old
+                                :cwd (if (and cwd (file-directory-p cwd))
+                                         cwd
+                                       (rsr/agent-keel--group-dir group))
+                                :group group))))
+             (reason nil)
+             (new (condition-case err
+                      (let ((rsr/agent-sessions--restore-prompt prompt))
+                        (save-window-excursion (rsr/agent-keel--restore-job job)))
+                    (error (setq reason (error-message-string err))
+                           nil))))
+        (cond
+         (reason (cons nil reason))
+         ((null new) (cons nil "could not start"))
+         ;; `--restore-row' found the agent in a pane and started nothing.
+         ((equal new old) (cons nil "still has a pane"))
+         (t
+          (rsr/agent-keel--mark-ended old)
+          (setq rsr/agent-keel--lost
+                (seq-remove (lambda (l) (equal (plist-get l :owner-id) old))
+                            rsr/agent-keel--lost))
+          (when-let* ((dead (rsr/agent-keel--buffer-for-owner-id old)))
+            (when-let* ((buf (rsr/agent-keel--buffer-for-owner-id new)))
+              (dolist (w (get-buffer-window-list dead nil t))
+                (set-window-buffer w buf)))
+            (rsr/agent-keel--kill-dead-pane dead))
+          (cons new nil))))))))
 
 (defvar rsr/agent-keel--sync-timer nil "The timer running `rsr/agent-keel--sync'.")
 

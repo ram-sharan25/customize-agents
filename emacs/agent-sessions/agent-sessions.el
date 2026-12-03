@@ -6228,8 +6228,12 @@ rollout file exists."
               (null (file-expand-wildcards
                      (expand-file-name (format "*/*_%s.jsonl" sid) dir)))))))))
 
+(defvar rsr/agent-sessions--restore-prompt nil
+  "When non-nil, the first prompt `rsr/agent-sessions--restore-row' resumes with.")
+
 (defun rsr/agent-sessions--restore-row (row)
-  "Resume the session described by ROW, or jump to it if it is already open."
+  "Resume the session described by ROW, or jump to it if it is already open.
+A resumed session is given `rsr/agent-sessions--restore-prompt' when set."
   (let* ((wt (plist-get row :worktree))
          (sid (plist-get row :agent-sid))
          (type (intern (plist-get row :agent-type)))
@@ -6253,7 +6257,8 @@ rollout file exists."
                   (plist-get row :label)
                   (cons (plist-get row :label) wt))))
         (rsr/agent-sessions--restore-title
-         (rsr/agent-session-start wt type sid) row))))))
+         (rsr/agent-session-start wt type sid rsr/agent-sessions--restore-prompt)
+         row))))))
 
 ;;; The `R' picker
 
@@ -6342,11 +6347,80 @@ would scatter them."
         'filter
       (cdr (assoc choice table)))))
 
+;;; Restarting not-running rows
+
+(defun rsr/agent-sessions--lost-rows-under (section)
+  "The lost entries of the rows under SECTION, in row order."
+  (let (losts)
+    (cl-labels ((walk (s)
+                  (if (eq (oref s type) 'rsr/agent-session-row)
+                      (when-let* ((lost (rsr/agent-keel-lost-p (oref s value))))
+                        (push lost losts))
+                    (mapc #'walk (oref s children)))))
+      (walk section))
+    (nreverse losts)))
+
+(defun rsr/agent-sessions--restart-lost-rows (losts)
+  "Restart the lost terminals LOSTS, two seconds apart, then say how it went.
+One already being restarted is left alone, so nothing starts twice."
+  (let ((todo (seq-remove (lambda (l) (member (plist-get l :owner-id)
+                                              rsr/agent-keel--restarting))
+                          losts)))
+    (if (null todo)
+        (message "Already restarting %s"
+                 (mapconcat (lambda (l) (plist-get l :title)) losts ", "))
+      (let ((batch (list :left (length todo) :done 0 :failures nil))
+            (i 0))
+        (dolist (lost todo)
+          (push (plist-get lost :owner-id) rsr/agent-keel--restarting)
+          (run-at-time (* 2 i) nil #'rsr/agent-sessions--restart-lost-step lost batch)
+          (cl-incf i))))))
+
+(defun rsr/agent-sessions--restart-lost-step (lost batch)
+  "Restart LOST, one of BATCH; the last of the batch says how it went.
+BATCH is the plist (:left :done :failures) its steps share."
+  (let ((owner-id (plist-get lost :owner-id))
+        result)
+    (unwind-protect
+        (setq result (condition-case err
+                         (rsr/agent-keel-restart-lost lost)
+                       (error (cons nil (error-message-string err)))))
+      (setq rsr/agent-keel--restarting (delete owner-id rsr/agent-keel--restarting))
+      (if (car result)
+          (cl-incf (plist-get batch :done))
+        (push (format "%s: %s" (plist-get lost :title)
+                      (or (cdr result) "interrupted"))
+              (plist-get batch :failures)))
+      (when (zerop (cl-decf (plist-get batch :left)))
+        (let ((failures (reverse (plist-get batch :failures))))
+          (if failures
+              (message "Restarted %d; could not restart: %s"
+                       (plist-get batch :done) (string-join failures "; "))
+            (message "Restarted %d terminal(s)" (plist-get batch :done)))))
+      (rsr/agent-sessions--refresh-if-visible))))
+
+(defun rsr/agent-sessions--restore-picked (row)
+  "Resume the picker's ROW: in place of its not-running row when it has one."
+  (if-let* ((lost (rsr/agent-keel-lost-for-agent (plist-get row :agent-sid))))
+      (rsr/agent-sessions--restart-lost-rows (list lost))
+    (rsr/agent-sessions--restore-row row)))
+
+(defun rsr/agent-sessions--section-name (section)
+  "The name a repo or folder SECTION shows."
+  (pcase (oref section type)
+    ('rsr/agent-session-repo (plist-get (oref section value) :name))
+    (_ (or (plist-get (rsr/agent-sessions--folder (oref section value)) :name)
+           "this folder"))))
+
 ;;;###autoload
 (defun rsr/agent-sessions-restore ()
-  "Resume a session that has ended, picked from the log.
-Lists every session the log knows the end of, most recently ended first.  Each
-line shows the session's workflow state, title and the start of its agent
+  "Restart what is not running, or resume a session that has ended.
+On a not-running row, restart its terminal in place of the row.  On a repo
+or folder heading, restart every not-running row under it, two seconds
+apart.  Anywhere else, pick a session from the log to resume.
+
+The picker lists every session the log knows the end of, most recently
+ended first.  Each line shows the session's workflow state, title and the start of its agent
 session id; the annotation adds its Plans and code folders, its note, and when
 and how it ended.  Sessions with nothing to resume are dimmed.
 
@@ -6356,6 +6430,22 @@ repo; the list starts unfiltered.  A session whose terminal is
 somehow still open is switched to rather than resumed twice, and one whose
 worktree has since been deleted says so instead of failing in a shell."
   (interactive)
+  (let* ((section (and (derived-mode-p 'rsr/agent-sessions-mode)
+                       (magit-current-section)))
+         (type (and section (oref section type)))
+         (lost (and (eq type 'rsr/agent-session-row)
+                    (rsr/agent-keel-lost-p (oref section value)))))
+    (cond
+     (lost (rsr/agent-sessions--restart-lost-rows (list lost)))
+     ((memq type '(rsr/agent-session-repo rsr/agent-session-folder))
+      (if-let* ((losts (rsr/agent-sessions--lost-rows-under section)))
+          (rsr/agent-sessions--restart-lost-rows losts)
+        (message "Nothing to restart under %s"
+                 (rsr/agent-sessions--section-name section))))
+     (t (rsr/agent-sessions--restore-pick)))))
+
+(defun rsr/agent-sessions--restore-pick ()
+  "Resume a session that has ended, picked from the log."
   (let ((rows (rsr/agent-sessions--log-rows "closed_at IS NOT NULL"))
         repo choice)
     (if (null rows)
@@ -6376,7 +6466,7 @@ worktree has since been deleted says so instead of failing in a shell."
                  (seq-uniq (mapcar #'rsr/agent-sessions--log-row-repo rows))
                  nil t))))
       (when choice
-        (rsr/agent-sessions--restore-row choice)))))
+        (rsr/agent-sessions--restore-picked choice)))))
 
 ;;;###autoload
 (defun rsr/agent-sessions-restore-previous ()
