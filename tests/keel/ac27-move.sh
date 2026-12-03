@@ -105,7 +105,8 @@ claude_settle
 pane_run "$kbuf" "What word did I ask you to remember? Reply with it spelled backwards in capitals, nothing else."
 wait_for "[ \"\$(row_field $ksid status)\" = running ]" 60 || { pane_text "$koid" >&2; fail AC27 "the question never ran in keel (status: $(row_field "$ksid" status))"; }
 wait_for "[ \"\$(row_field $ksid status)\" != running ]" 120 || fail AC27 "the answer in keel never finished"
-wait_for "pane_all $koid | grep -q NACILEP" 10 || { pane_all "$koid" >&2; fail AC27 "the keel pane did not answer from the earlier conversation"; }
+# From the transcript: emacsclient can split a long pane_all reply mid-word.
+wait_for "grep -q NACILEP '$transcript'" 10 || { pane_all "$koid" >&2; fail AC27 "the keel pane did not answer from the earlier conversation"; }
 echo "AC27: the keel pane resumed the conversation (NACILEP)"
 
 # 4. keel -> tmux.
