@@ -30,6 +30,8 @@ case "$(printf '%s' "$rest" | tr -d ' \t\n')" in
   *) sep="," ;;
 esac
 printf '{"hook_event_name":"%s"%s%s' "$event" "$sep" "$rest" > "$emacs_hook_payload_file"
+# Emacs is down or unreachable: hold the event for `rsr/agent-sessions-spool-replay'.
+spool=${EMACS_AGENT_SPOOL:-$HOME/.emacs.d/agent-sessions-spool}
 emacsclient --no-wait -e "(rsr/agent-hook-notify \"${EMACS_AGENT_SESSION_ID}\" \"agy\" \"${emacs_hook_payload_file}\")" >/dev/null 2>&1 \
-  || rm -f "$emacs_hook_payload_file"
+  || { mkdir -p "$spool/hooks" && mv "$emacs_hook_payload_file" "$(mktemp "$spool/hooks/${EMACS_AGENT_SESSION_ID}.agy.XXXXXX")" 2>/dev/null || rm -f "$emacs_hook_payload_file"; }
 exit 0

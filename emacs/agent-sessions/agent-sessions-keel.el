@@ -15,6 +15,7 @@
 (require 'json)
 (require 'subr-x)
 (require 'ghostel nil t)
+(require 'agent-sessions-spool)
 
 (declare-function ghostel-make-terminal "ghostel")
 (declare-function ghostel-write-output "ghostel")
@@ -33,7 +34,6 @@
 (declare-function rsr/agent-sessions--buffer-repo-info "agent-sessions")
 (declare-function rsr/agent-sessions--folder-hydrate "agent-sessions")
 (declare-function rsr/agent-orchestration--hydrate "agent-sessions")
-(declare-function rsr/agent-sessions-spool-replay "agent-sessions")
 (declare-function rsr/agent-keel-restore-layout "agent-sessions-keel")
 (declare-function rsr/agent-tmux-checkout "agent-sessions-tmux")
 (declare-function rsr/agent-tmux-session-name "agent-sessions-tmux")
@@ -347,10 +347,6 @@ nil when the owner cannot be reached."
 (defvar rsr/agent-keel--group-override nil "A group name bound by a caller that knows it.")
 (defvar rsr/agent-keel--seed nil
   "An old owner id whose file seeds the next terminal opened (Task 28).")
-
-(defvar rsr/agent-sessions-spool-directory
-  (expand-file-name "agent-sessions-spool" user-emacs-directory)
-  "Where mail and hook events wait while Emacs is down.")
 
 (defun rsr/agent-keel-group-of (dir)
   "The dashboard group a terminal in DIR belongs to.

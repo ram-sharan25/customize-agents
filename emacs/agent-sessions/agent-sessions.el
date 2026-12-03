@@ -23,6 +23,7 @@
 ;; `rsr/agent-orchestration-launch-commands', and a spawn is the first thing
 ;; that would notice it missing — long after this file loaded cleanly.
 (require 'format-spec)
+(require 'agent-sessions-spool)
 (require 'agent-sessions-tmux)
 (require 'agent-sessions-keel)
 
@@ -8784,9 +8785,12 @@ the tmux reattach at startup, and starting the Emacs server
   ;; The other side of that: tmux agents outlive Emacs, so pick them back up.
   ;; Only for the tmux backend, so other setups never shell out to tmux.
   (when (eq rsr/agent-sessions-terminal 'tmux)
-    (if after-init-time
-        (run-at-time 0 nil #'rsr/agent-sessions-tmux-reattach)
-      (add-hook 'emacs-startup-hook #'rsr/agent-sessions-tmux-reattach)))
+    (let ((startup (lambda ()
+                     (rsr/agent-sessions-tmux-reattach)
+                     (rsr/agent-sessions-spool-replay))))
+      (if after-init-time
+          (run-at-time 0 nil startup)
+        (add-hook 'emacs-startup-hook startup))))
   ;; keel terminals outlive Emacs too; pick them up and keep them in sync.
   (when (eq rsr/agent-sessions-terminal 'keel)
     (if after-init-time

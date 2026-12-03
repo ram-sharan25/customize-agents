@@ -12,6 +12,8 @@ if [ -z "$EMACS_AGENT_SESSION_ID" ] || ! command -v emacsclient >/dev/null 2>&1;
 fi
 emacs_hook_payload_file=$(mktemp "${TMPDIR:-/tmp}/emacs-agent-hook.XXXXXX")
 printf '%s' "$payload" > "$emacs_hook_payload_file"
+# Emacs is down or unreachable: hold the event for `rsr/agent-sessions-spool-replay'.
+spool=${EMACS_AGENT_SPOOL:-$HOME/.emacs.d/agent-sessions-spool}
 emacsclient --no-wait -e "(rsr/agent-hook-notify \"${EMACS_AGENT_SESSION_ID}\" \"codex\" \"${emacs_hook_payload_file}\")" >/dev/null 2>&1 \
-  || rm -f "$emacs_hook_payload_file"
+  || { mkdir -p "$spool/hooks" && mv "$emacs_hook_payload_file" "$(mktemp "$spool/hooks/${EMACS_AGENT_SESSION_ID}.codex.XXXXXX")" 2>/dev/null || rm -f "$emacs_hook_payload_file"; }
 exit 0

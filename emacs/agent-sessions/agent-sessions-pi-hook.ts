@@ -10,12 +10,14 @@
  * emacsclient — the same channel the Claude/Codex shell forwarders use —
  * with pi's event names translated into the Claude vocabulary the
  * dashboard's status table keys on (SessionStart / UserPromptSubmit /
- * Stop / SessionEnd). The temp file is cleaned up here when emacsclient
- * fails; when it succeeds, the Elisp side deletes it after reading.
+ * Stop / SessionEnd). When emacsclient fails the payload is moved into the
+ * spool ($EMACS_AGENT_SPOOL/hooks) for `rsr/agent-sessions-spool-replay'; if
+ * that fails too the temp file is cleaned up here. When emacsclient
+ * succeeds, the Elisp side deletes the file after reading.
  */
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, writeFileSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { mkdtempSync, writeFileSync, rmSync, renameSync, mkdirSync } from "node:fs";
+import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 
 export default function (pi) {
@@ -50,7 +52,15 @@ export default function (pi) {
 				{ stdio: "ignore" },
 			);
 			if (result.error || result.status !== 0) {
-				throw new Error("emacsclient failed");
+				const spool =
+					process.env.EMACS_AGENT_SPOOL ||
+					join(homedir(), ".emacs.d", "agent-sessions-spool");
+				const suffix = Math.random().toString(36).slice(2, 8);
+				mkdirSync(join(spool, "hooks"), { recursive: true });
+				renameSync(
+					payloadFile,
+					join(spool, "hooks", `${terminalId}.pi.${suffix}`),
+				);
 			}
 		} catch {
 			if (tempDir) {
