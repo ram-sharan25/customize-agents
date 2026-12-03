@@ -411,10 +411,11 @@ pane_key() {
                   (call-interactively (key-binding (kbd \"@K@\"))) t)" B "$1" K "$(elisp_str "$2")" >/dev/null
 }
 
-# win_record: one line per window: the buffer's name and the window's edges.
+# win_record: one line per window: the buffer's name and the window's edges,
+# from the frame's first window, so a change of selection is no change.
 win_record() {
   ev '(mapconcat (lambda (w) (format "%s %S" (buffer-name (window-buffer w)) (window-edges w)))
-                 (window-list nil (quote nomini)) "\n")' \
+                 (window-list nil (quote nomini) (frame-first-window)) "\n")' \
     | LC_ALL=C sed -e 's/\\n/\
 /g' -e 's/\\"/"/g' -e 's/^"//' -e 's/"$//'
 }
