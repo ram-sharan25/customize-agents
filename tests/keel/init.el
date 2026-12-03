@@ -16,4 +16,8 @@
 (rsr/agent-session-setup)
 (rsr/agent-sessions-list)
 (setq confirm-kill-emacs nil)
+;; The graphical pass opens this Emacs on the user's screen: say what it is.
+(when (getenv "KEEL_TEST_GUI")
+  (setq frame-title-format "keel test Emacs (safe to ignore)")
+  (dolist (f (frame-list)) (set-frame-parameter f 'title frame-title-format)))
 ;;; init.el ends here

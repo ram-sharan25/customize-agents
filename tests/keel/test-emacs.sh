@@ -28,9 +28,18 @@ case $cmd in
           AGENT_SESSIONS_WORKTREE="$KEEL_WORKTREE"
           KEEL_EMACS_SERVER="$KEEL_EMACS_SERVER" KEEL_TMUX_SOCKET="$KEEL_TMUX_SOCKET")
     if [ $gui = 1 ]; then
-      (cd "$KEEL_WORKTREE" && scrub env "${envs[@]}" "$EMACS_APP/Emacs" \
-         --init-directory "$DIR/emacs" -l tests/keel/init.el \
-         >"$DIR/emacs.log" 2>&1 </dev/null & echo $! > "$DIR/emacs.pid")
+      # A separate graphical Emacs on the user's screen: `open -g' leaves it in
+      # the background, and launchd's environment (not this shell's) is what
+      # it inherits, so only the names given here reach it.  Its frame says
+      # "keel test Emacs (safe to ignore)" (init.el); its pid is read back over
+      # its server below, and `stop' ends it.
+      genv=()
+      for e in "${envs[@]}" KEEL_TEST_GUI=1 PATH="$PATH" HOME="$HOME"; do genv+=(--env "$e"); done
+      open -g -n -a "$(dirname "$(dirname "$EMACS_APP")")" "${genv[@]}" \
+        --stdout "$DIR/emacs.log" --stderr "$DIR/emacs.log" \
+        --args --init-directory "$DIR/emacs" -l "$KEEL_WORKTREE/tests/keel/init.el" || exit 1
+      # A tmux server a script makes for the tmux backend goes at `stop' too.
+      touch "$DIR/tmux-started-here"
     else
       scrub tmux -L "$KEEL_TMUX_SOCKET" -f /dev/null new-session -d -s e -x 160 -y 50 \
         -c "$KEEL_WORKTREE" \
@@ -39,7 +48,10 @@ case $cmd in
       scrub "${T[@]}" display-message -p -t e '#{pane_pid}' > "$DIR/emacs.pid"
     fi
     for _ in $(seq 150); do
-      [ "$(ev t 2>/dev/null)" = t ] && exit 0
+      if [ "$(ev t 2>/dev/null)" = t ]; then
+        [ $gui = 1 ] && ev '(emacs-pid)' > "$DIR/emacs.pid"
+        exit 0
+      fi
       sleep 0.2
     done
     echo "test-emacs: Emacs did not answer; see $DIR/emacs.log" >&2

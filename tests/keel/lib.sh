@@ -95,7 +95,8 @@ owner_stop() {
   bash "$KEEL_SRC/scripts/test-owner.sh" stop "$keel_dir"
 }
 
-emacs_start() { bash "$KEEL_TESTS/test-emacs.sh" start "$@" "$keel_dir"; }
+# KEEL_TEST_GUI=1 makes it a graphical Emacs (Q10's graphical pass).
+emacs_start() { bash "$KEEL_TESTS/test-emacs.sh" start ${KEEL_TEST_GUI:+--gui} "$@" "$keel_dir"; }
 emacs_stop()  { bash "$KEEL_TESTS/test-emacs.sh" stop "$keel_dir"; }
 emacs_crash() { bash "$KEEL_TESTS/test-emacs.sh" crash "$keel_dir"; }
 
