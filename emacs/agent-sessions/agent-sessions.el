@@ -6507,7 +6507,8 @@ no longer exist, and what is left is shown for confirmation before anything
 is spawned."
   (interactive)
   (if (eq rsr/agent-sessions-terminal 'keel)
-      (call-interactively #'rsr/agent-keel-restore-previous)
+      ;; Under keel the lost terminals are already rows; R restarts them.
+      (message "The terminals are on the dashboard; R restarts a not-running row, a folder or a repository")
     ;; Agents still running in tmux would otherwise be offered for a second
     ;; copy; reattaching first makes them count as open.
     (when (eq rsr/agent-sessions-terminal 'tmux)

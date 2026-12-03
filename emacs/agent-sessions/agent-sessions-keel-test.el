@@ -2683,5 +2683,18 @@ row, closed by a crash.  `rsr/agent-keel-test--reconcile' makes it lost."
     (insert-file-contents (locate-library "agent-sessions.el" t))
     (should-not (search-forward "rsr/agent-keel-other-window" nil t))))
 
+(ert-deftest rsr/agent-sessions-restore-previous-under-keel-says-where-the-rows-are ()
+  (rsr/agent-keel-test--with-fake-owner
+    (let ((said nil))
+      (cl-letf (((symbol-function 'y-or-n-p)
+                 (lambda (&rest _) (error "restore-previous asked")))
+                ((symbol-function 'message)
+                 (lambda (fmt &rest args)
+                   (push (apply #'format-message fmt args) said))))
+        (rsr/agent-sessions-restore-previous))
+      (should (= 1 (length said)))
+      (should (string-match-p "dashboard" (car said)))
+      (should-not (rsr/agent-keel-test--starts)))))
+
 (provide 'agent-sessions-keel-test)
 ;;; agent-sessions-keel-test.el ends here
