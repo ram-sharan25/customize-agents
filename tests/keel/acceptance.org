@@ -153,9 +153,10 @@ One heading per criterion of =requirements.org= (AC1 to AC29). A script is run w
 - Result: PASS on 2026-12-03 (Task 30, owner binary at d1636a2).
 
 * AC27. Moving one
-- Script: not yet (added by a later task, or by hand).
-- Where: to be filled in by the task that adds it.
-- Result:
+- Script: =tests/keel/ac27-move.sh=
+- Where: terminal Emacs (private tmux server =keel-test-tmux-<run>=), test owner, test Emacs =keel-test-<run>=. A real Claude, in =$KEEL_PROJECT=, first in a tmux window of the private server.
+- Terminal Emacs. Claude in tmux is told to remember a word; its row gets a title, a note and a mail. =rsr/agent-keel-move-from-tmux= with point on its dashboard row (=y-or-n-p= answered yes): the tmux window is gone, a keel pane holds the same agent session id, keeps the title, the note and the mail (hydrated into its inbox, then read so it does not start a turn of its own), and answers "what word" with the word spelled backwards (=NACILEP=), so the conversation was resumed. =rsr/agent-keel-move-to-tmux= then ends and forgets the keel terminal and resumes the same conversation in a new tmux window, with the title and note. The agent is ended and the private server killed. The resumed Claude is sent a focus-in (=ESC [ I=) before the question, and Enter again if the first is lost: the test Emacs's tty frame has no focus, so ghostel reports focus-out, and an unfocused resumed Claude took Enter as a newline.
+- Result: PASS on 2026-12-03 (Task 31, owner binary at d1636a2).
 
 * AC28. tmux removal prepared
 - Script: not yet (added by a later task, or by hand).

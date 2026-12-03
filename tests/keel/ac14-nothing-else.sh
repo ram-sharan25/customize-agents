@@ -28,7 +28,7 @@ done
 # 5. E18: the adapter reaches the owner only by `rsr/agent-keel--call' and the
 # attach connection: exactly two make-network-process call sites in its files.
 A=$KEEL_WORKTREE/emacs/agent-sessions
-files=(agent-sessions.el agent-sessions-spool.el agent-sessions-keel.el agent-sessions-keel-layout.el)
+files=(agent-sessions.el agent-sessions-spool.el agent-sessions-keel.el agent-sessions-keel-layout.el agent-sessions-keel-move.el)
 n=$(cat "${files[@]/#/$A/}" | grep -c 'make-network-process') || true
 [ "$n" = 2 ] || bad "make-network-process appears $n times in the adapter, wanted 2"
 sites=$(grep -n 'make-network-process' "$A/agent-sessions-keel.el" | wc -l | tr -d ' ')

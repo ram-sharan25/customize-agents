@@ -27,6 +27,7 @@
 (require 'agent-sessions-tmux)
 (require 'agent-sessions-keel)
 (require 'agent-sessions-keel-layout)
+(require 'agent-sessions-keel-move)
 
 (defconst rsr/agent-sessions--dir
   (file-name-directory (or load-file-name buffer-file-name
