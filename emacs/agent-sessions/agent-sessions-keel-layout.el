@@ -57,38 +57,35 @@
       out)))
 
 ;;; States
+
 (defun rsr/agent-keel--state-rename (state fn)
-  "STATE with each buffer name in it replaced by (FN NAME KIND).
-KIND is `buffer' for a window's buffer, `prev' for its history.  A history
-entry FN maps to nil is dropped."
+  "STATE with each window's buffer name replaced by (FN NAME), history dropped."
   (cond
    ((not (consp state)) state)
    ((and (eq (car state) 'buffer) (stringp (cadr state)))
-    (cons 'buffer (cons (funcall fn (cadr state) 'buffer) (cddr state))))
-   ((memq (car state) '(prev-buffers next-buffers))
-    (cons (car state)
-          (delq nil (mapcar (lambda (entry)
-                              (let* ((name (if (consp entry) (car entry) entry))
-                                     (new (and (stringp name) (funcall fn name 'prev))))
-                                (cond ((null new) nil)
-                                      ((consp entry) (cons new (cdr entry)))
-                                      (t new))))
-                            (cdr state)))))
+    (cons 'buffer (cons (funcall fn (cadr state)) (cddr state))))
    (t (let ((out nil) (rest state))
         (while (consp rest)
-          (push (rsr/agent-keel--state-rename (car rest) fn) out)
+          (unless (memq (car-safe (car rest)) '(prev-buffers next-buffers))
+            (push (rsr/agent-keel--state-rename (car rest) fn) out))
           (setq rest (cdr rest)))
         (nconc (nreverse out) rest)))))
 
 (defun rsr/agent-keel--state-get (root)
-  "The writable state of window ROOT, panes named \"keel:<owner-id>\"."
-  (rsr/agent-keel--state-rename
-   (window-state-get root t)
-   (lambda (name _kind)
-     (let ((buf (get-buffer name)))
-       (if (rsr/agent-keel-pane-p buf)
-           (concat "keel:" (buffer-local-value 'rsr/agent-keel--id buf))
-         name)))))
+  "The writable state of window ROOT, panes named \"keel:<owner-id>\".
+A pane shown twice is kept in its first window only."
+  (let ((seen nil))
+    (rsr/agent-keel--state-rename
+     (window-state-get root t)
+     (lambda (name)
+       (let ((buf (get-buffer name)))
+         (if (not (rsr/agent-keel-pane-p buf))
+             name
+           (setq name (concat "keel:" (buffer-local-value 'rsr/agent-keel--id buf)))
+           (if (member name seen)
+               "keel: shown twice"
+             (push name seen)
+             name)))))))
 
 (defun rsr/agent-keel--state-put (state root)
   "Put STATE into window ROOT, mapping \"keel:<id>\" names to live panes.
@@ -97,7 +94,7 @@ so `window-state-put' drops its window.  A split STATE is put as a
 combination of its own, never joined to ROOT's parent's."
   (let ((state (rsr/agent-keel--state-rename
                 state
-                (lambda (name _kind)
+                (lambda (name)
                   (if-let* (((string-prefix-p "keel:" name))
                             (buf (rsr/agent-keel--buffer-for-owner-id (substring name 5))))
                       (buffer-name buf)
@@ -109,13 +106,8 @@ combination of its own, never joined to ROOT's parent's."
 
 (defun rsr/agent-keel--state-ids (state)
   "The owner ids STATE's windows show."
-  (let ((ids nil))
-    (rsr/agent-keel--state-rename
-     state (lambda (name kind)
-             (when (and (eq kind 'buffer) (string-prefix-p "keel:" name))
-               (push (substring name 5) ids))
-             name))
-    ids))
+  (seq-keep (lambda (x) (and (stringp x) (string-prefix-p "keel:" x) (substring x 5)))
+            (flatten-tree state)))
 
 ;;; Showing a terminal
 
@@ -391,7 +383,7 @@ A detach keeps the terminal running, so it keeps its set."
                                              (list set)))))
         (let ((state (rsr/agent-keel--state-rename
                       (read text)
-                      (lambda (name _kind)
+                      (lambda (name)
                         (if (equal name (concat "keel:" old)) (concat "keel:" new) name))))
               (print-length nil) (print-level nil))
           (sqlite-execute db "UPDATE keel_sets SET state = ? WHERE set_id = ?"
@@ -451,23 +443,15 @@ A detach keeps the terminal running, so it keeps its set."
 (defun rsr/agent-keel--set-capture (set-id)
   "Save SET-ID's place as its state; return the state, or nil.
 Nil when the set has no place or a member's pane is hidden: the layout is
-kept as it was the last time the set was whole.  History is left out, and a
-pane shown twice is kept in its first window."
+kept as it was the last time the set was whole."
   (when-let* ((place (rsr/agent-keel--set-place set-id))
               ((seq-every-p (lambda (id)
                               (let ((pane (rsr/agent-keel--buffer-for-owner-id id)))
                                 (or (null pane) (get-buffer-window pane))))
                             (rsr/agent-keel--set-members set-id))))
     (puthash set-id place rsr/agent-keel--set-places)
-    (let* ((seen nil)
-           (state (rsr/agent-keel--state-rename
-                   (rsr/agent-keel--state-get place)
-                   (lambda (name kind)
-                     (cond ((not (eq kind 'buffer)) nil)
-                           ((not (string-prefix-p "keel:" name)) name)
-                           ((member name seen) "keel: shown twice")
-                           (t (push name seen) name)))))
-           (print-length nil) (print-level nil))
+    (let ((state (rsr/agent-keel--state-get place))
+          (print-length nil) (print-level nil))
       ;; Most window changes leave the set as it was: no write then.
       (unless (equal state (rsr/agent-keel--set-state set-id))
         (sqlite-execute (rsr/agent-keel--sets-db)

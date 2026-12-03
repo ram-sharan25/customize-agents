@@ -93,6 +93,8 @@
       (should (string-search "\"keel:tb\"" text))
       (should-not (string-search (buffer-name a) text))
       (should-not (string-search (buffer-name b) text))
+      ;; A state keeps no window history, which would name other buffers.
+      (should-not (string-search "prev-buffers" text))
       (let ((rsr/agent-keel--detach-only t)
             (kill-buffer-query-functions nil))
         (kill-buffer a)
