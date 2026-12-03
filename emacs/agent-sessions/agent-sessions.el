@@ -1113,11 +1113,14 @@ so idle terminals still appear in the dashboard tree."
   "Return the session plist for ID.
 Prefers a real agent session (`rsr/agent-sessions'); falls back to a
 synthesized terminal session for a plain terminal buffer that has no
-agent hook yet, or nil if no live buffer is registered for ID."
-  (or (gethash id rsr/agent-sessions)
-      (let ((buf (gethash id rsr/agent-session-id->buffer)))
-        (and (buffer-live-p buf)
-             (rsr/agent-sessions--terminal-session buf)))))
+agent hook yet, or nil if no live buffer is registered for ID.  A keel
+pane whose terminal went with the owner is no session."
+  (let ((session (or (gethash id rsr/agent-sessions)
+                     (let ((buf (gethash id rsr/agent-session-id->buffer)))
+                       (and (buffer-live-p buf)
+                            (rsr/agent-sessions--terminal-session buf))))))
+    (unless (rsr/agent-keel-gone-pane-p (plist-get session :buffer))
+      session)))
 
 (defun rsr/agent-sessions--session-for-agent-id (agent-session-id)
   "Return the live session whose durable id is AGENT-SESSION-ID.
@@ -1302,6 +1305,8 @@ closed counts as dead (`rsr/agent-sessions--sync-tmux')."
           ;; Left for its scheduled kill, whose cleanup logs the close and
           ;; needs the registry entry to do it.
           ((memq buf dead))
+          ;; Its terminal went with the owner: a lost row, not a live one.
+          ((rsr/agent-keel-gone-pane-p buf))
           ((buffer-live-p buf)
            (push (list :id id
                        :session (rsr/agent-sessions--unread-status
@@ -1320,6 +1325,7 @@ closed counts as dead (`rsr/agent-sessions--sync-tmux')."
     (maphash
      (lambda (id buf)
        (cond ((memq buf dead))
+             ((rsr/agent-keel-gone-pane-p buf))
              ((not (buffer-live-p buf))
               (remhash id rsr/agent-session-id->buffer))
              ((not (equal id (buffer-local-value 'rsr/agent-session-id buf))))
@@ -6023,18 +6029,20 @@ INITIAL-PROMPT is non-nil, submit it as the resumed session's first prompt."
   "Return the live buffer running the agent session SESSION-ID, or nil.
 Prefer an identity confirmed by an agent hook in `rsr/agent-sessions'.  During
 startup, before Codex's first hook, also recognize the resume identity recorded
-on its terminal buffer in `rsr/agent-session--resuming-session-id'."
+on its terminal buffer in `rsr/agent-session--resuming-session-id'.  A keel
+pane whose terminal went with the owner never counts."
   (catch 'found
     (maphash
      (lambda (_id session)
        (when (equal (plist-get session :agent-session-id) session-id)
          (let ((buf (plist-get session :buffer)))
-           (when (buffer-live-p buf)
+           (when (and (buffer-live-p buf) (not (rsr/agent-keel-gone-pane-p buf)))
              (throw 'found buf)))))
      rsr/agent-sessions)
     (maphash
      (lambda (_id buf)
        (when (and (buffer-live-p buf)
+                  (not (rsr/agent-keel-gone-pane-p buf))
                   (equal (buffer-local-value
                           'rsr/agent-session--resuming-session-id buf)
                          session-id))
