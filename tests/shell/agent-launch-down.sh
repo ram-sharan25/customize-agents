@@ -31,5 +31,26 @@ check test -e "$tmp/tmux.log"
 check grep -q 'new-window' "$tmp/tmux.log"
 check grep -q 'plain tmux' "$tmp/err2"
 
+# Emacs answered but refused: its reason is reported, not "not running".
+printf '#!/bin/sh\nprintf "%%s\\n" "\\"No Emacs terminal registered for session id 9-9\\""\n' > "$tmp/fake/emacsclient"
+env -u TMUX -u TMUX_PANE PATH="$tmp/fake:/usr/bin:/bin" \
+  sh "$bin" --top --skill understand --task "$tmp/task" >/dev/null 2>"$tmp/err3"; rc=$?
+check test "$rc" -ne 0
+check grep -q 'Emacs declined: No Emacs terminal registered for session id 9-9' "$tmp/err3"
+check test "$(grep -c 'not running' "$tmp/err3")" -eq 0
+
+# Emacs answered with an error (emacsclient fails, yet `-e t' answers).
+cat > "$tmp/fake/emacsclient" <<'SH'
+#!/bin/sh
+[ "$2" = t ] && { echo t; exit 0; }
+echo '*ERROR*: Symbol’s function definition is void: rsr/agent-sessions-launch-spawn'
+exit 1
+SH
+env -u TMUX -u TMUX_PANE PATH="$tmp/fake:/usr/bin:/bin" \
+  sh "$bin" --top --skill understand --task "$tmp/task" >/dev/null 2>"$tmp/err4"; rc=$?
+check test "$rc" -ne 0
+check grep -q 'Emacs refused: .*void: rsr/agent-sessions-launch-spawn' "$tmp/err4"
+check test "$(grep -c 'not running' "$tmp/err4")" -eq 0
+
 if (( fail == 0 )); then echo "agent-launch-down: PASS"; else echo "agent-launch-down: FAIL"; fi
 exit $fail

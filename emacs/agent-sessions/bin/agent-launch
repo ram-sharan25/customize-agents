@@ -266,9 +266,10 @@ via=tmux; window=""; index="?"
 elisp_esc() { printf '%s' "$1" | sed -e 's/\\/\\\\/g' -e 's/"/\\"/g'; }
 elisp_unquote() { printf '%s' "$1" | sed -e 's/^"//' -e 's/"$//' -e 's/\\"/"/g' -e 's/\\\\/\\/g'; }
 # Outside tmux (a keel terminal carries no TMUX) there is no fallback, so say
-# so and stop; inside tmux, note that plain tmux is tried next.
+# why and stop; inside tmux, note that plain tmux is tried next.  REASON is
+# what a keel terminal's caller is told: Emacs's own words when it answered.
 emacs_down() {
-  [ -n "$session" ] || die "Emacs is not running (no Emacs answered); nothing opened" 2
+  [ -n "$session" ] || die "$2; nothing opened" "${3:-1}"
   printf 'agent-launch: %s; opening with plain tmux\n' "$1" >&2
 }
 open_through_emacs() {
@@ -283,13 +284,19 @@ open_through_emacs() {
 \"$(elisp_esc "$cwd")\" \"$(elisp_esc "$name")\" \"$(elisp_esc "$attach")\" \
 \"$(elisp_esc "$title")\" \"$(elisp_esc "$cmd")\" \"$(elisp_esc "$child_env")\" \
 $detached \"$(elisp_esc "${attach_label:-brief}")\" \"$(elisp_esc "$opener")\")" 2>&1) || {
-    emacs_down "Emacs did not answer ($reply)"
+    # An error in Emacs fails emacsclient too; only no answer at all is "down".
+    if emacsclient -e t >/dev/null 2>&1; then
+      emacs_down "Emacs refused ($reply)" "Emacs refused: $reply"
+    else
+      emacs_down "Emacs did not answer ($reply)" \
+        "Emacs is not running (no Emacs answered)" 2
+    fi
     return 1
   }
   reply=$(elisp_unquote "$reply")
   case "$reply" in
     Opened\ *) ;;   # a tmux window id ("@3") or, under keel, the owner's terminal id
-    *) emacs_down "Emacs declined ($reply)"
+    *) emacs_down "Emacs declined ($reply)" "Emacs declined: $reply"
        return 1 ;;
   esac
   window=$(printf '%s' "$reply" | cut -d' ' -f2)
