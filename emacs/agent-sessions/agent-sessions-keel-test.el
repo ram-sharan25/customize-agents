@@ -547,6 +547,64 @@ backend, and tears everything down (panes, server, directory, database)."
                               rsr/agent-keel-test--requests))
         (should (rsr/agent-keel-test--term "t1"))))))
 
+(defun rsr/agent-keel-test--drop (id)
+  "Close every viewer of ID from the owner's side, as a full queue does."
+  (mapc #'delete-process (rsr/agent-keel-test--viewers-of id)))
+
+(ert-deftest rsr/agent-keel-dropped-connection-reconnects ()
+  (rsr/agent-keel-test--with-ghostel
+    (rsr/agent-keel-test--with-fake-owner
+      (let* ((buf (rsr/agent-keel-test--attached "t1" '((?o . "kept\r\n"))))
+             (old (buffer-local-value 'rsr/agent-keel--proc buf)))
+        (rsr/agent-keel-test--drop "t1")
+        (should (rsr/agent-keel-test--wait
+                 (lambda () (and (rsr/agent-keel-test--viewers-of "t1")
+                                 (not (buffer-local-value 'rsr/agent-keel--replaying buf))))))
+        (with-current-buffer buf
+          (should-not (eq rsr/agent-keel--proc old))
+          (should (process-live-p rsr/agent-keel--proc))
+          (should-not rsr/agent-keel--exit)
+          (should ghostel--pty-out-function)
+          (should rsr/agent-keel-pane-mode)
+          (should (memq #'rsr/agent-keel--on-detach kill-buffer-hook))
+          (should-not ghostel-notification-functions))
+        ;; The replay went into a reset terminal, not after the old screen.
+        (let ((text (rsr/agent-keel-test--text buf)))
+          (should (= 2 (length (split-string text "kept")))))
+        (with-current-buffer buf (ghostel-send-string "ls\r"))
+        (should (rsr/agent-keel-test--wait
+                 (lambda () (member '("t1" . "ls\r") rsr/agent-keel-test--inputs))))))))
+
+(ert-deftest rsr/agent-keel-send-to-dropped-pane-is-never-lost ()
+  (rsr/agent-keel-test--with-ghostel
+    (rsr/agent-keel-test--with-fake-owner
+      (let* ((buf (rsr/agent-keel-test--open (rsr/agent-keel-test--repo dir)))
+             (id (buffer-local-value 'rsr/agent-keel--id buf)))
+        ;; The drop happens while the owner cannot be reached: no new connection.
+        (let ((rsr/agent-keel-socket (expand-file-name "dead.sock" dir)))
+          (rsr/agent-keel-test--drop id)
+          (rsr/agent-keel-test--wait #'ignore 0.3)
+          (should-not (process-live-p (buffer-local-value 'rsr/agent-keel--proc buf)))
+          ;; A send that cannot reach the terminal says so.
+          (should-error (rsr/agent-sessions--terminal-send buf "lost")
+                        :type 'rsr/agent-keel-error))
+        ;; Reachable again: a send reconnects first, and arrives.
+        (rsr/agent-sessions--terminal-send buf "echo hi")
+        (should (rsr/agent-keel-test--wait
+                 (lambda () (member (cons id "echo hi") rsr/agent-keel-test--inputs))))
+        (should-not (member (cons id "lost") rsr/agent-keel-test--inputs))
+        ;; The sync reconnects a dropped pane too.
+        (let ((rsr/agent-keel-socket (expand-file-name "dead.sock" dir)))
+          (rsr/agent-keel-test--drop id)
+          (rsr/agent-keel-test--wait #'ignore 0.3))
+        (should-not (rsr/agent-keel-test--viewers-of id))
+        (rsr/agent-keel--sync)
+        (should (rsr/agent-keel-test--wait
+                 (lambda () (rsr/agent-keel-test--viewers-of id))))
+        (should (= 1 (length (seq-filter
+                              (lambda (b) (equal (buffer-local-value 'rsr/agent-keel--id b) id))
+                              (rsr/agent-keel--panes)))))))))
+
 (ert-deftest rsr/agent-keel-fake-speaks-the-protocol ()
   (rsr/agent-keel-test--with-fake-owner
     (rsr/agent-keel-test--add-terminal "t1")

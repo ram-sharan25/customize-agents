@@ -41,6 +41,7 @@
 (declare-function rsr/agent-tmux-checkout "agent-sessions-tmux")
 (declare-function rsr/agent-tmux-session-name "agent-sessions-tmux")
 (declare-function ghostel-window-size "ghostel")
+(declare-function ghostel-terminal-size "ghostel")
 (defvar ghostel--pty-out-function)
 (defvar ghostel-notification-functions)
 (defvar ghostel-bell-functions)
@@ -155,6 +156,8 @@ Also records the owner's instance id in `rsr/agent-keel--instance'."
   "The window this pane was last typed into; its size wins.")
 (defvar-local rsr/agent-keel--attached-at nil "`float-time' of the attach request.")
 (defvar-local rsr/agent-keel--replayed-at nil "`float-time' of the `r' frame.")
+(defvar-local rsr/agent-keel--reconnected-at nil
+  "`float-time' of the last new connection after a drop, or nil.")
 
 (defvar rsr/agent-keel-pane-mode-map (make-sparse-keymap)
   "Keys of `rsr/agent-keel-pane-mode'.")
@@ -229,40 +232,87 @@ into last wins instead."
 The buffer is not displayed.  SIZE, (COLS . ROWS), is the size until the
 replay's size frame; BUFFER-NAME defaults to \"*keel:OWNER-ID*\".  Returns
 nil when the owner cannot be reached."
-  (let ((buf (generate-new-buffer (or buffer-name (format "*keel:%s*" owner-id))))
-        (proc nil))
-    (ghostel-make-terminal
-     buf :size (or size '(80 . 24))
-     :send (lambda (bytes) (rsr/agent-keel--frame rsr/agent-keel--proc ?i bytes))
-     :resize #'rsr/agent-keel--resize)
-    (setq proc (condition-case nil
-                   (make-network-process
-                    :name (format "keel:%s" owner-id) :family 'local
-                    :service rsr/agent-keel-socket :coding 'binary :noquery t
-                    :filter #'rsr/agent-keel--filter
-                    :sentinel #'rsr/agent-keel--sentinel)
-                 (error nil)))
-    (if (not proc)
+  (let ((buf (generate-new-buffer (or buffer-name (format "*keel:%s*" owner-id)))))
+    (rsr/agent-keel--make-terminal buf (or size '(80 . 24)))
+    (if (not (rsr/agent-keel--connect buf owner-id))
         (progn (let ((kill-buffer-query-functions nil)) (kill-buffer buf)) nil)
-      (process-put proc 'pane buf)
       (with-current-buffer buf
         ;; After `ghostel-make-terminal': its major mode would clear these.
         (rsr/agent-keel-pane-mode 1)
-        (setq rsr/agent-keel--id owner-id
-              rsr/agent-keel--proc proc
-              rsr/agent-keel--pending ""
-              rsr/agent-keel--replaying t
-              rsr/agent-keel--attached-at (float-time))
-        ;; Old notifications, bells and clipboard writes must not replay.
         (setq-local ghostel-notification-functions nil)
-        (setq-local ghostel-bell-functions nil)
-        (setq-local ghostel-enable-osc52 nil)
         (setq-local mode-line-format rsr/agent-keel-mode-line-format)
         (add-hook 'post-command-hook #'rsr/agent-keel--note-typing nil t)
         (add-hook 'kill-buffer-hook #'rsr/agent-keel--on-detach nil t))
-      (process-send-string
-       proc (concat (json-encode `((op . "attach") (id . ,owner-id))) "\n"))
       buf)))
+
+(defun rsr/agent-keel--make-terminal (buf size)
+  "Make BUF a bridged ghostel terminal of SIZE whose I/O goes to its connection.
+On a pane that is one already, the terminal is replaced by an empty one and
+the pane's own variables are kept."
+  (ghostel-make-terminal
+   buf :size size
+   :send (lambda (bytes) (rsr/agent-keel--frame rsr/agent-keel--proc ?i bytes))
+   :resize #'rsr/agent-keel--resize))
+
+(defun rsr/agent-keel--connect (buf owner-id)
+  "Open an attach connection from pane BUF to the owner's terminal OWNER-ID.
+Returns the connection, or nil when the owner cannot be reached."
+  (when-let* ((proc (condition-case nil
+                        (make-network-process
+                         :name (format "keel:%s" owner-id) :family 'local
+                         :service rsr/agent-keel-socket :coding 'binary :noquery t
+                         :filter #'rsr/agent-keel--filter
+                         :sentinel #'rsr/agent-keel--sentinel)
+                      (error nil))))
+    (process-put proc 'pane buf)
+    (with-current-buffer buf
+      (setq rsr/agent-keel--id owner-id
+            rsr/agent-keel--proc proc
+            rsr/agent-keel--pending ""
+            rsr/agent-keel--replaying t
+            rsr/agent-keel--attached-at (float-time))
+      ;; Old bells and clipboard writes must not replay.
+      (setq-local ghostel-bell-functions nil)
+      (setq-local ghostel-enable-osc52 nil))
+    (process-send-string
+     proc (concat (json-encode `((op . "attach") (id . ,owner-id))) "\n"))
+    proc))
+
+(defun rsr/agent-keel--reconnect (buf &optional wait)
+  "Give pane BUF, whose connection dropped, a new one on the same terminal.
+The screen is replayed into an emptied terminal.  With WAIT, return only
+once the replay is in, for at most 2 seconds.  Returns non-nil when BUF
+has a live connection after it; nil, changing nothing, when the owner
+cannot be reached."
+  (with-current-buffer buf
+    (cond
+     ((process-live-p rsr/agent-keel--proc) t)
+     ((or rsr/agent-keel--exit (not rsr/agent-keel--id)) nil)
+     (t
+      (let ((size (or (ignore-errors (ghostel-terminal-size)) '(80 . 24))))
+        ;; Connect first: an unreachable owner leaves the old screen alone.
+        (when-let* ((proc (rsr/agent-keel--connect buf rsr/agent-keel--id)))
+          (setq rsr/agent-keel--pending "" rsr/agent-keel--replaying t)
+          (rsr/agent-keel--make-terminal buf size)
+          (setq rsr/agent-keel--reconnected-at (float-time))
+          (when wait
+            (let ((deadline (+ (float-time) 2)))
+              (while (and rsr/agent-keel--replaying (process-live-p proc)
+                          (< (float-time) deadline))
+                (accept-process-output proc 0.05))))
+          (process-live-p proc)))))))
+
+(defun rsr/agent-keel-ensure-connected (buf)
+  "Make sure pane BUF can reach its terminal before input is sent to it.
+A dropped connection is replaced first.  Signals `rsr/agent-keel-error'
+when the terminal cannot be reached, so input is never counted as sent
+when it went nowhere.  Does nothing for a buffer that is not a pane."
+  (when (rsr/agent-keel-pane-p buf)
+    (with-current-buffer buf
+      (unless (or rsr/agent-keel--exit (rsr/agent-keel--reconnect buf t))
+        (signal 'rsr/agent-keel-error
+                (list (format "terminal %s: no connection to the owner at %s"
+                              rsr/agent-keel--id rsr/agent-keel-socket)))))))
 
 (defun rsr/agent-keel--reply (line)
   "Read the attach reply LINE into the current pane."
@@ -271,8 +321,9 @@ nil when the owner cannot be reached."
                                     :object-type 'alist :array-type 'list
                                     :null-object nil :false-object nil))))
     (if (not (eq (alist-get 'ok reply) t))
-        (message "keel: cannot attach %s: %s" rsr/agent-keel--id
-                 (or (alist-get 'error reply) "bad reply"))
+        (progn (process-put rsr/agent-keel--proc 'refused t)
+               (message "keel: cannot attach %s: %s" rsr/agent-keel--id
+                        (or (alist-get 'error reply) "bad reply")))
       (setq rsr/agent-keel--pid (alist-get 'pid reply))
       (when-let* ((title (alist-get 'title reply)))
         (setq-local rsr/agent-session-title title))
@@ -302,7 +353,8 @@ nil when the owner cannot be reached."
 (defun rsr/agent-keel--filter (proc chunk)
   "Read the owner's reply line, then its frames, from CHUNK for PROC's pane."
   (let ((buf (process-get proc 'pane)))
-    (when (buffer-live-p buf)
+    (when (and (buffer-live-p buf)
+               (eq proc (buffer-local-value 'rsr/agent-keel--proc buf)))
       (with-current-buffer buf
         (let ((data (concat rsr/agent-keel--pending chunk))
               (pos 0)
@@ -328,11 +380,25 @@ nil when the owner cannot be reached."
             (setq rsr/agent-keel--pending (substring data pos))))))))
 
 (defun rsr/agent-keel--sentinel (proc _event)
-  "End PROC's pane when the connection to the owner is gone."
+  "Act on PROC's connection to the owner being gone.
+A pane whose terminal still runs gets a new connection at once, unless
+the last one was made moments ago (then the sync timer retries).  A
+pane that was detached, or whose terminal ended, is left as it is."
   (let ((buf (process-get proc 'pane)))
-    (when (and (not (process-live-p proc)) (buffer-live-p buf))
+    (when (and (not (process-live-p proc)) (buffer-live-p buf)
+               (eq proc (buffer-local-value 'rsr/agent-keel--proc buf)))
       (with-current-buffer buf
-        (when ghostel--pty-out-function (ghostel-end-terminal))))))
+        (when ghostel--pty-out-function (ghostel-end-terminal))
+        (unless (or rsr/agent-keel--exit (process-get proc 'detached)
+                    (process-get proc 'refused)
+                    (and rsr/agent-keel--reconnected-at
+                         (< (- (float-time) rsr/agent-keel--reconnected-at) 5)))
+          (run-at-time 0 nil #'rsr/agent-keel--reconnect-if-dropped buf))))))
+
+(defun rsr/agent-keel--reconnect-if-dropped (buf)
+  "Reconnect pane BUF when it is still live and without a connection."
+  (when (buffer-live-p buf)
+    (ignore-errors (rsr/agent-keel--reconnect buf))))
 
 (defun rsr/agent-keel-sync-screen (buf)
   "Draw pane BUF's screen into its text now; nil when BUF is not a pane."
@@ -342,6 +408,7 @@ nil when the owner cannot be reached."
 (defun rsr/agent-keel--on-detach ()
   "Close this pane's connection; the terminal keeps running."
   (when (process-live-p rsr/agent-keel--proc)
+    (process-put rsr/agent-keel--proc 'detached t)
     (delete-process rsr/agent-keel--proc)))
 
 ;;; Opening a terminal
@@ -699,6 +766,7 @@ longer lists read as gone.  Nothing escapes: an unreachable owner is nil."
                       (setq default-directory (file-name-as-directory cwd)))
                     (when-let* ((title (alist-get 'title info)))
                       (setq-local rsr/agent-session-title title))
+                    (rsr/agent-keel--reconnect buf)
                     (rsr/agent-keel--record buf info))
                 (push info orphans)))
             (rsr/agent-keel--take-up (nreverse orphans)))

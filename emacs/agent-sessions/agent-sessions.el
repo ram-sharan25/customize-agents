@@ -5379,6 +5379,7 @@ conversation AGENT-SID of AGENT-TYPE, when there is one, is resumed there."
 
 (defun rsr/agent-sessions--terminal-send (buf string)
   "Send STRING followed by Enter to the terminal in BUF."
+  (rsr/agent-keel-ensure-connected buf)
   (with-current-buffer buf
     (pcase (rsr/agent-sessions--terminal-backend buf)
       ('tmux (rsr/agent-tmux-send-text rsr/agent-tmux-window string)
@@ -5391,6 +5392,7 @@ conversation AGENT-SID of AGENT-TYPE, when there is one, is resumed there."
 
 (defun rsr/agent-sessions--terminal-paste (buf string)
   "Bracket-paste STRING into the terminal in BUF without submitting it."
+  (rsr/agent-keel-ensure-connected buf)
   (with-current-buffer buf
     (cond
      ((derived-mode-p 'vterm-mode) (vterm-send-string string t))
@@ -6864,6 +6866,7 @@ live human draft and left untouched."
 
 (defun rsr/agent-orchestration--terminal-input (buf string)
   "Send raw terminal input STRING to BUF without paste handling or Enter."
+  (rsr/agent-keel-ensure-connected buf)
   (with-current-buffer buf
     (cond
      ((derived-mode-p 'vterm-mode) (vterm-send-string string))
