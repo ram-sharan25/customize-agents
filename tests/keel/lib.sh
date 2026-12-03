@@ -34,6 +34,7 @@ scrub() {
 # run's names.
 keel_dir() {
   if [ -z "${keel_dir:-}" ]; then
+    [ -n "${KEEL_TEST_DIR:-}" ] || keel_dir_made=1
     keel_dir=${KEEL_TEST_DIR:-$(mktemp -d "$(printf %s "${TMPDIR:-/tmp}" | sed "s|/*\$||")/kt.XXXXXX")}
     keel_dir=${keel_dir%/}
     mkdir -p "$keel_dir"
@@ -163,6 +164,13 @@ pass() {
     diff <(echo "$snap_before") <(echo "$after") | head -6
   fi
   echo "$1: PASS (user tmux snapshot compared)"
+  # A scratch directory this run made goes with it; a given KEEL_TEST_DIR stays.
+  # An agent ended by the clean-up still sends its last hook into the spool
+  # (Emacs is gone), so give that a moment before removing the directory.
+  if [ -n "${keel_dir_made:-}" ]; then
+    sleep 3
+    case $keel_dir in */kt.*) rm -rf -- "$keel_dir" ;; esac
+  fi
 }
 
 # A throwaway git repository under the scratch directory.
