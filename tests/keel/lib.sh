@@ -358,3 +358,122 @@ tmux_open_terminal() {
 
 # tmux_text WINDOW: the visible text of a tmux window on the private server.
 tmux_text() { tmux_p capture-pane -p -J -t "$1"; }
+
+# --- helpers added with the fluid-panes scripts -------------------------------
+
+# dash_goto SID: point on the row of SID in *Agent Sessions*; fails when absent.
+dash_goto() {
+  [ "$(ev_with '(with-current-buffer "*Agent Sessions*"
+                   (and (rsr/agent-sessions--goto-session-id "@S@") t))' S "$1")" = t ]
+}
+
+# dash_key SID KEY: dash_goto, then KEY's command with the dashboard's window selected.
+dash_key() {
+  dash_goto "$1" || return 1
+  ev_with '(let ((w (or (get-buffer-window "*Agent Sessions*" t)
+                        (progn (switch-to-buffer "*Agent Sessions*") (selected-window)))))
+             (select-window w)
+             (with-current-buffer "*Agent Sessions*"
+               (call-interactively (key-binding (kbd "@K@"))))
+             t)' K "$(elisp_str "$2")" >/dev/null
+}
+
+# dash_heading_key NAME KEY: point on the first repository or folder heading
+# whose line contains NAME, then KEY's command; fails when there is none.
+dash_heading_key() {
+  [ "$(ev_with '(with-current-buffer "*Agent Sessions*"
+                   (goto-char (point-min))
+                   (let (found)
+                     (while (and (not found) (not (eobp)))
+                       (let ((s (magit-section-at)))
+                         (if (and s (memq (oref s type) (quote (rsr/agent-session-repo rsr/agent-session-folder)))
+                                  (string-search "@N@" (buffer-substring-no-properties
+                                                        (line-beginning-position) (line-end-position))))
+                             (setq found t)
+                           (forward-line 1))))
+                     found))' N "$(elisp_str "$1")")" = t ] || return 1
+  ev_with '(let ((w (or (get-buffer-window "*Agent Sessions*" t)
+                        (progn (switch-to-buffer "*Agent Sessions*") (selected-window)))))
+             (select-window w)
+             (with-current-buffer "*Agent Sessions*"
+               (call-interactively (key-binding (kbd "@K@"))))
+             t)' K "$(elisp_str "$2")" >/dev/null
+}
+
+# pane_key BUF KEY: select BUF's window (or switch to it), then KEY's command.
+pane_key() {
+  ev_with "(progn (select-window (or (get-buffer-window \"@B@\" t) (progn (switch-to-buffer \"@B@\") (selected-window))))
+                  (call-interactively (key-binding (kbd \"@K@\"))) t)" B "$1" K "$(elisp_str "$2")" >/dev/null
+}
+
+# win_record: one line per window: the buffer's name and the window's edges.
+win_record() {
+  ev '(mapconcat (lambda (w) (format "%s %S" (buffer-name (window-buffer w)) (window-edges w)))
+                 (window-list nil (quote nomini)) "\n")' \
+    | LC_ALL=C sed -e 's/\\n/\
+/g' -e 's/\\"/"/g' -e 's/^"//' -e 's/"$//'
+}
+
+# shown_panes: the names of the pane buffers in windows, in window order.
+shown_panes() {
+  ev '(mapconcat (lambda (w) (buffer-name (window-buffer w)))
+                 (seq-filter (lambda (w) (rsr/agent-keel-pane-p (window-buffer w)))
+                             (window-list nil (quote nomini))) " ")' | tr -d '"'
+}
+
+# lost_ids: the owner id of each entry of rsr/agent-keel--lost.
+lost_ids() {
+  ev '(mapconcat (lambda (e) (format "%s" (plist-get e :owner-id))) rsr/agent-keel--lost " ")' | tr -d '"'
+}
+
+# lost_row_p SID: t when rsr/agent-keel-lost-p finds SID.
+lost_row_p() { ev_with '(and (rsr/agent-keel-lost-p "@S@") t)' S "$1"; }
+
+# row_glyph SID: the first non-blank character of the row's line and its face.
+row_glyph() {
+  ev_with '(with-current-buffer "*Agent Sessions*"
+             (and (rsr/agent-sessions--goto-session-id "@S@")
+                  (save-excursion
+                    (beginning-of-line) (skip-chars-forward " \t")
+                    (format "%c %s" (char-after) (get-text-property (point) (quote font-lock-face))))))' S "$1" | tr -d '"'
+}
+
+# set_of BUF: the split set of the pane BUF.
+set_of() { ev "(rsr/agent-keel-set-of (get-buffer \"$1\"))"; }
+
+# pick_window BUF: the test Emacs's aw-select returns BUF's window.
+pick_window() {
+  ev "(progn (setq keel-test-pick \"$1\")
+             (defun aw-select (&rest _) (get-buffer-window keel-test-pick t)) t)" >/dev/null
+}
+
+# pick_split BUF: aw-select returns a new window split to the right of BUF's window.
+pick_split() {
+  ev "(progn (setq keel-test-pick \"$1\")
+             (defun aw-select (&rest _) (split-window (get-buffer-window keel-test-pick t) nil (quote right))) t)" >/dev/null
+}
+
+# stub_read VALUE / unstub_read: completing-read returns VALUE (an advice
+# reading keel-test-read) until unstubbed.
+stub_read() {
+  ev_with '(progn (defvar keel-test-read nil)
+                  (setq keel-test-read "@V@")
+                  (defun keel-test-read-advice (orig &rest args)
+                    (if keel-test-read keel-test-read (apply orig args)))
+                  (advice-add (quote completing-read) :around (function keel-test-read-advice))
+                  t)' V "$(elisp_str "$1")" >/dev/null
+}
+unstub_read() {
+  ev '(progn (setq keel-test-read nil)
+             (advice-remove (quote completing-read) (function keel-test-read-advice)) t)' >/dev/null
+}
+
+# owner_restart: end the terminals, stop the owner, start it again.
+owner_restart() {
+  local id
+  for id in $(keel_ids); do keel kill "$id" >/dev/null 2>&1; done
+  sleep 1
+  bash "$KEEL_SRC/scripts/test-owner.sh" stop "$keel_dir"
+  sleep 1
+  owner_start
+}

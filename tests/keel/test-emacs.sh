@@ -26,7 +26,8 @@ case $cmd in
     envs=(KEEL_SOCKET="$DIR/sock" EMACS_AGENT_SPOOL="$DIR/spool"
           AGENT_SESSIONS_TEST_DB="$DIR/agent-sessions.db"
           AGENT_SESSIONS_WORKTREE="$KEEL_WORKTREE"
-          KEEL_EMACS_SERVER="$KEEL_EMACS_SERVER" KEEL_TMUX_SOCKET="$KEEL_TMUX_SOCKET")
+          KEEL_EMACS_SERVER="$KEEL_EMACS_SERVER" KEEL_TMUX_SOCKET="$KEEL_TMUX_SOCKET"
+          KEEL_TEST_DIR="$DIR")
     if [ $gui = 1 ]; then
       # A separate graphical Emacs on the user's screen: `open -g' leaves it in
       # the background, and launchd's environment (not this shell's) is what

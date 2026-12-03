@@ -1,4 +1,9 @@
 ;;; init.el --- the test Emacs: reads the user's packages, never their init  -*- lexical-binding: t -*-
+;; Projectile's list and Magit's repositories are the user's: point them into the
+;; test directory (before anything loads) so a test never reads or writes theirs.
+(setq projectile-known-projects-file
+      (expand-file-name "projectile-bookmarks.eld" (getenv "KEEL_TEST_DIR"))
+      magit-repository-directories nil)
 (setq package-user-dir (expand-file-name "~/.emacs.d/elpa"))
 (package-initialize)
 (add-to-list 'load-path
