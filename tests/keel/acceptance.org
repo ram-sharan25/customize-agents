@@ -116,14 +116,14 @@ Run with =KEEL_TEST_GUI=1 bash tests/keel/<name>.sh=: =lib.sh='s =emacs_start= p
 - Terminal Emacs, a clean quit and a new Emacs. Three terminals in two groups: two by the dashboard's function, one by =C-b %= with a pane selected. A title, a note, a folder and a mail go on the terminal that was given an agent identity by the hook script's entry point (a bare shell has no agent session id to file them under, and its title is not kept in the log). After the restart: the rows are there under new dashboard ids, the title, note, folder and mail are back, the two panes of the group are in two windows as before, and the shells show what they printed. Two things differ and the script allows them: the new Emacs shows its own start window (closed before the comparison), and the restored windows are 79 and 81 columns wide for 80 and 80, so a long prompt line wraps differently; the comparison is on what the shells printed, not on the prompt lines.
 - Earlier result (before the fluid-panes work): PASS on 2026-12-03 (Task 29, owner at f1f3604). Rechecked on 2026-12-03 (fix-phase3c): the 79/81 columns for 80/80 are not the restore. The new test Emacs shows its start window (45 columns) beside the area; the arrangement is put back in proportion into the other 115 (57/58), and closing the start window lets Emacs's =delete-window= share its columns out (79/81). The terminal never keeps another size: after the restart each shown pane's window size (as the adapter computes it), the owner's size and =stty size= in the pane agree, and the script now checks that and the two halves.
 - Fluid panes: AC4 of the fluid-panes requirements (the Emacs restart: nothing on screen after the restart, rows back under new dashboard ids, =RET= on a set member brings the set back as it was left). The script was rewritten for them in Tasks 12 to 15.
-- Result: pending (Task 18)
+- Result: PASS on 2026-12-03 (Task 18, fluid-panes integration, owner at 8c7567b); checks A over C in the same proportion as left (track C review LOW 9).
 * AC20. Reboot
 - Script: =tests/keel/ac20-reboot.sh=
 - Where: terminal Emacs (private tmux server =keel-test-tmux-<run>=), test owner, test Emacs =keel-test-<run>=.
 - Terminal Emacs. Owner stopped and started empty (terminals ended without =--forget=, files kept), a new Emacs, =rsr/agent-keel-restore-previous= with the confirmations bound. Checked: the offer names the agent and 2 shells; the layout is back (two panes); the shell that had =cd /tmp= starts in =/tmp= and answers; the agent's pane has =claude --resume <id>= typed (the command runs a real =claude= with =CLAUDE_CONFIG_DIR= set to a scratch directory: no account, nothing of =~/.claude=). Not met: the shells' old output is not in the restored panes. The owner's replay of each new terminal has the old lines (counted with =strings=), and the pane's buffer holds only the screen with the new prompt at its top; the old lines are gone from it, scrollback included. The same happens with a seeded terminal adopted by =rsr/agent-keel--sync= (no restore involved). My reading, not confirmed: the new zsh redraws its multi-line prompt with cursor-up and erase-below, assuming it started at the top of an empty screen, and so overwrites the seed's lines. With vim's terminal as the seed (AC9) the old lines stay. Also seen: the exit record writes the pane's =default-directory=, which the sync (every 60 s) updates; a shell that =cd='d less than a minute before the quit is recorded in its old directory (the script runs the sync first, as the timer would have).
 - Earlier result (before the fluid-panes work): FAIL on 2026-12-03 (Task 29, owner at f1f3604): the shells' old output is not shown above the fresh prompt. Then PASS on 2026-12-03 (fix-phase3c, owner at d8a3cfa), with no soft allowance and with no sync run before the quit. The cause was the owner's seed: its reset began with =CSI r=, which homes the cursor (and =CSI ? 1049 l= restores a saved one), so the new shell's erase-below at its first prompt wiped the old lines; the reset is now wrapped in save and restore cursor and ends on a new line. The exit record, a layout save and the restore now ask the owner for each terminal's directory (one =list= call), so a =cd= just before the quit counts.
 - Fluid panes: AC5 and AC12 of the fluid-panes requirements (the reboot: not-running rows with the =◌= glyph, =RET= opens nothing, =R= on a row, on a repository heading and on a second press, the folder heading's count, =N= skipping lost rows, =R= on a live row opens the picker, and =rsr/agent-sessions-restore-previous= only points to the dashboard). The script was rewritten for them in Tasks 12 to 15.
-- Result: pending (Task 18)
+- Result: PASS on 2026-12-03 (Task 18, fluid-panes integration, owner at 8c7567b); the restarted agent row is waited for (up to 15 s) to join its folder.
 * AC21. Replay without side effects
 - Script: =tests/keel/ac21-replay-side-effects.sh=
 - Where: terminal Emacs (private tmux server =keel-test-tmux-<run>=), test owner, test Emacs =keel-test-<run>=. It saves the user's clipboard first and puts it back in an =EXIT= trap.
@@ -138,7 +138,7 @@ Run with =KEEL_TEST_GUI=1 bash tests/keel/<name>.sh=: =lib.sh='s =emacs_start= p
 
 - Graphical: not run (Task 31's graphical pass stopped at AC3).
 - Fluid panes: AC6 and AC9 of the fluid-panes requirements (the keys: =C-b c=, =n= and =p= as terminals of the repository; the sessionizer's lists from Magit's repositories and Projectile's known projects, no disk search, and its speed). The script was rewritten for them in Tasks 12 to 15.
-- Result: pending (Task 18)
+- Result: PASS on 2026-12-03 (Task 18, fluid-panes integration, owner at 8c7567b).
 * AC23. Side by side
 - Script: =tests/keel/ac23-side-by-side.sh=
 - Where: terminal Emacs (private tmux server =keel-test-tmux-<run>=), test owner, test Emacs =keel-test-<run>=.
@@ -147,14 +147,14 @@ Run with =KEEL_TEST_GUI=1 bash tests/keel/<name>.sh=: =lib.sh='s =emacs_start= p
 
 - Graphical: not run (Task 31's graphical pass stopped at AC3).
 - Fluid panes: AC3 of the fluid-panes requirements (=o= on a set member makes room for the whole set beside the window). The script was rewritten for them in Tasks 12 to 15.
-- Result: pending (Task 18)
+- Result: PASS on 2026-12-03 (Task 18, fluid-panes integration, owner at 8c7567b).
 * AC24. Switching
 - Script: =tests/keel/ac24-switching.sh=
 - Where: terminal Emacs (private tmux server =keel-test-tmux-<run>=), test owner, test Emacs =keel-test-<run>=.
 - Terminal Emacs. Code window, dashboard and area in a row. RET on a row of the first group shows its pane in the area; =C-b c= adds an arrangement, =C-b p= and =C-b n= cycle between the two; RET on a row of the second group shows its pane; the chooser back to the first group shows its second arrangement as it was left; the code window and the dashboard are unchanged after every step. With no pane on screen RET puts a pane in the most recently used window other than the dashboard's, not in one chosen with ace-window (the script makes the area's window that one).
 - Earlier result (before the fluid-panes work): PASS on 2026-12-03 (Task 29, owner at f1f3604).
 - Fluid panes: AC1, AC2, AC7, AC7a and AC8 of the fluid-panes requirements (the picture: one place, a set replaced whole and back as left, a hand-placed window, the rule for several members on screen). The script was rewritten for them in Tasks 12 to 15.
-- Result: pending (Task 18)
+- Result: PASS on 2026-12-03 (Task 18, fluid-panes integration, owner at 8c7567b). AC7 as built: after =C-x 0=, =RET= on the member still on screen only jumps to it; =RET= on the hidden member brings the pair back. AC7a: a window placed while a member is hidden is not saved; the set returns as last saved whole. AC7 and AC7a start from terminals of their own (S ended by =C-b x=; a new A).
 * AC25. Pi and Antigravity
 - Script: =tests/keel/ac25-pi-agy.sh=
 - Where: terminal Emacs (private tmux server =keel-test-tmux-<run>=), test owner, test Emacs =keel-test-<run>=. Real conversations on the user's account, in =$KEEL_PROJECT=; Pi's extension and agy's hooks are the user's installed ones.
@@ -189,16 +189,16 @@ Run with =KEEL_TEST_GUI=1 bash tests/keel/<name>.sh=: =lib.sh='s =emacs_start= p
 - Script: =tests/keel/ac30-owner-restart.sh=
 - Where: terminal Emacs (private tmux server =keel-test-tmux-<run>=), test owner, test Emacs =keel-test-<run>=. The agent is a hook-identified Claude entry with a scratch =CLAUDE_CONFIG_DIR= jsonl (no account).
 - Checks AC5a and AC5b of the fluid-panes requirements. A set of two (A, S) on screen beside =notes.txt=, a lone shell L in =beta=, an agent B with a title and a folder. The owner is stopped and started empty while Emacs runs and the sync follows: windows unchanged, each pane still shows its last lines, four not-running rows. =R= on L restarts it with its title, windows unchanged. Mail sent to B from L's new pane restarts B (=claude --resume= and the message typed), one row with the title and folder, B's dead pane replaced in its window. =k= on S ends its row and takes it out of the set; A's dead pane stays.
-- Result: pending (Task 18)
+- Result: PASS on 2026-12-03 (Task 18, fluid-panes integration, owner at 8c7567b); the owner is stopped as a crash does (=owner_restart= no longer kills the terminals through Emacs).
 
 * AC31. Nothing else moves
 - Script: =tests/keel/ac31-nothing-moves.sh=
 - Where: terminal Emacs (private tmux server =keel-test-tmux-<run>=), test owner, test Emacs =keel-test-<run>=.
 - Checks AC10 of the fluid-panes requirements. A set on screen beside =notes.txt=; after a spawn, a hook event, a sync that adopts a terminal, a layout save and =R= on a not-running row elsewhere, the windows (buffers and edges) are identical, and the owner's terminal list changes only for the spawn, the adoption and the restart.
-- Result: pending (Task 18)
+- Result: PASS on 2026-12-03 (Task 18, fluid-panes integration, owner at 8c7567b).
 
 * AC32. Old layouts and records
 - Script: =tests/keel/ac32-old-layouts.sh=
 - Where: terminal Emacs (private tmux server =keel-test-tmux-<run>=), test owner, test Emacs =keel-test-<run>=.
 - Checks AC11 of the fluid-panes requirements. The test database is given the old tables (=keel_layouts= with eight one-window states, =keel_terminals= rows the owner does not list, without the newer columns), then Emacs starts: no error in =*Messages*=, nothing on screen, no not-running rows, =keel_layouts= dropped, every old record ended.
-- Result: pending (Task 18)
+- Result: PASS on 2026-12-03 (Task 18, fluid-panes integration, owner at 8c7567b).
