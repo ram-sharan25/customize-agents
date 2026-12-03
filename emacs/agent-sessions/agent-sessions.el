@@ -6445,9 +6445,10 @@ or folder heading, restart every not-running row under it, two seconds
 apart.  Anywhere else, pick a session from the log to resume.
 
 The picker lists every session the log knows the end of, most recently
-ended first.  Each line shows the session's workflow state, title and the start of its agent
-session id; the annotation adds its Plans and code folders, its note, and when
-and how it ended.  Sessions with nothing to resume are dimmed.
+ended first.  Each line shows the session's workflow state, title and the
+start of its agent session id; the annotation adds its Plans and code
+folders, its note, and when and how it ended.  Sessions with nothing to
+resume are dimmed.
 
 \\<rsr/agent-sessions-restore-minibuffer-map>\\[rsr/agent-sessions-restore-filter-repo] \
 narrows the list to one repo, and pressed again lists every

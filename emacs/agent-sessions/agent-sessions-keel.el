@@ -672,7 +672,8 @@ CONTEXT is (SOCKET DB-FILE DB) from `rsr/agent-keel--adopt-later'."
   "The database handle `keel_terminals' was last made sure of in.")
 
 (defun rsr/agent-keel--db-ensure ()
-  "Make sure table `keel_terminals' is current and `keel_layouts' gone; return the db."
+  "Make sure table `keel_terminals' is current and `keel_layouts' gone.
+Return the database."
   (let ((db (rsr/agent-sessions--db)))
     (unless (eq db rsr/agent-keel--db-ensured)
       (sqlite-execute db "CREATE TABLE IF NOT EXISTS keel_terminals (
@@ -1072,7 +1073,8 @@ An agent is resumed in its worktree, given PROMPT as its first prompt when
 non-nil; a shell opens in its directory, else its checkout, else its
 group's.  Either shows its old terminal's output above and takes its row's
 title and note.  Its dead pane, if one is still open, is replaced in every
-window by the new one and killed.  Windows are left as they were.  Returns (NEW-OWNER-ID . nil), or (nil . REASON) when nothing
+window by the new one and killed.  Windows are left as they were.
+Returns (NEW-OWNER-ID . nil), or (nil . REASON) when nothing
 was started."
   (let* ((old (plist-get lost :owner-id))
          (kind (plist-get lost :kind))
