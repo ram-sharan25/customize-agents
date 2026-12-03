@@ -1,8 +1,7 @@
-;;; agent-sessions-keel-layout-test.el --- Tests for keel groups and the area  -*- lexical-binding: t; -*-
+;;; agent-sessions-keel-layout-test.el --- Tests for keel panes in the place  -*- lexical-binding: t; -*-
 
-;; Batch Emacs has one frame; each test lays it out with a *scratch* window
-;; on the left and the panes of a group on the right.  Panes come from the
-;; fake owner of agent-sessions-keel-test.el.
+;; Batch Emacs has one frame; each test lays it out from one *scratch*
+;; window.  Panes come from the fake owner of agent-sessions-keel-test.el.
 
 (require 'ert)
 (require 'cl-lib)
@@ -30,13 +29,11 @@
     buf))
 
 (defmacro rsr/agent-keel-layout-test--with (&rest body)
-  "Run BODY with the fake owner, fresh group tables and one window."
+  "Run BODY with the fake owner, no last-used panes and one window."
   (declare (indent 0) (debug t))
   `(rsr/agent-keel-test--with-ghostel
      (rsr/agent-keel-test--with-fake-owner
-       (let ((rsr/agent-keel--last-group nil)
-             (rsr/agent-keel--arrangements (make-hash-table :test 'equal))
-             (rsr/agent-keel--arrangement-index (make-hash-table :test 'equal)))
+       (let ((rsr/agent-keel--last-used (make-hash-table :test 'equal)))
          (save-window-excursion
            (delete-other-windows)
            (set-window-buffer (selected-window) (get-buffer-create "*scratch*"))
@@ -58,51 +55,36 @@
          (eq (window-next-sibling wa) wb)
          (window-combined-p wa))))
 
-(ert-deftest rsr/agent-keel-area-is-the-pane-subtree ()
-  (rsr/agent-keel-layout-test--with
-    (let* ((a (rsr/agent-keel-layout-test--pane "ta" "g1"))
-           (b (rsr/agent-keel-layout-test--pane "tb" "g1")))
-      (rsr/agent-keel-layout-test--a-over-b a b)
-      (let ((root (rsr/agent-keel--area-root (get-buffer-window a))))
-        (should (eq root (window-parent (get-buffer-window a))))
-        (should (eq root (window-parent (get-buffer-window b))))
-        (should-not (eq root (frame-root-window)))
-        (should-not (window-live-p root))))))
+(defun rsr/agent-keel-layout-test--notes-and (buf)
+  "Lay out *scratch* on the left, BUF on the right; return the left window."
+  (let* ((left (selected-window))
+         (right (split-window-right)))
+    (set-window-buffer left (get-buffer-create "*scratch*"))
+    (set-window-buffer right buf)
+    (select-window left)
+    left))
 
-(ert-deftest rsr/agent-keel-area-excludes-foreign-window ()
-  (rsr/agent-keel-layout-test--with
-    (let* ((a (rsr/agent-keel-layout-test--pane "ta" "g1"))
-           (b (rsr/agent-keel-layout-test--pane "tb" "g1")))
-      (rsr/agent-keel-layout-test--a-over-b a b)
-      (set-window-buffer (get-buffer-window b) "*scratch*")
-      (should (eq (rsr/agent-keel--area-root (get-buffer-window a))
-                  (get-buffer-window a))))))
+(defun rsr/agent-keel-layout-test--edges (window)
+  "WINDOW's edges."
+  (window-edges window))
 
-(ert-deftest rsr/agent-keel-switch-replaces-only-the-area ()
-  (rsr/agent-keel-layout-test--with
-    (let* ((a (rsr/agent-keel-layout-test--pane "ta" "g1"))
-           (b (rsr/agent-keel-layout-test--pane "tb" "g1"))
-           (c (rsr/agent-keel-layout-test--pane "tc" "g2"))
-           (left (rsr/agent-keel-layout-test--a-over-b a b)))
-      (should (equal (rsr/agent-keel-current-group) "g1"))
-      (rsr/agent-keel-show c)
-      (should (equal (rsr/agent-keel-current-group) "g2"))
-      (should (= 1 (length (gethash "g2" rsr/agent-keel--arrangements))))
-      (should (= 2 (length (window-list nil 'nomini))))
-      (should (eq (window-buffer left) (get-buffer "*scratch*")))
-      (should (rsr/agent-keel-switch-group "g1"))
-      (should (rsr/agent-keel-layout-test--a-above-b-p a b))
-      (should (= 3 (length (window-list nil 'nomini))))
-      (should (window-live-p left))
-      (should (eq (window-buffer left) (get-buffer "*scratch*")))
-      (should-not (get-buffer-window c)))))
+(defun rsr/agent-keel-layout-test--shown ()
+  "The names of the buffers the frame's windows show, in window order."
+  (mapcar (lambda (w) (buffer-name (window-buffer w))) (window-list nil 'nomini)))
+
+(defun rsr/agent-keel-layout-test--new-pane ()
+  "The pane of the newest `start' the fake received."
+  (rsr/agent-keel--buffer-for-owner-id
+   (alist-get 'id (car (last (rsr/agent-keel-test--starts))))))
+
+;;; States
 
 (ert-deftest rsr/agent-keel-state-round-trip ()
   (rsr/agent-keel-layout-test--with
     (let* ((a (rsr/agent-keel-layout-test--pane "ta" "g1"))
            (b (rsr/agent-keel-layout-test--pane "tb" "g1"))
            (left (rsr/agent-keel-layout-test--a-over-b a b))
-           (root (rsr/agent-keel--area-root (get-buffer-window a)))
+           (root (window-parent (get-buffer-window a)))
            (text (let ((print-length nil) (print-level nil))
                    (prin1-to-string (rsr/agent-keel--state-get root))))
            (state (read text)))
@@ -122,215 +104,241 @@
         (should (rsr/agent-keel-layout-test--a-above-b-p a2 b2))
         (should (eq (window-buffer left) (get-buffer "*scratch*")))))))
 
-(ert-deftest rsr/agent-keel-state-put-missing-id-is-a-placeholder ()
+(ert-deftest rsr/agent-keel-state-put-drops-a-missing-terminal ()
   (rsr/agent-keel-layout-test--with
     (let* ((a (rsr/agent-keel-layout-test--pane "ta" "g1"))
            (win (progn (set-window-buffer (selected-window) a) (selected-window)))
            (state (rsr/agent-keel--state-get win)))
       (setq state (cl-subst "keel:gone1" "keel:ta" state :test #'equal))
       (rsr/agent-keel--state-put state win)
-      (let ((gone (get-buffer "*keel: gone gone1*")))
-        (should gone)
-        (should (get-buffer-window gone))
-        (with-current-buffer gone
-          (should (derived-mode-p 'special-mode))
-          (should (string-search "terminal gone1 is gone" (buffer-string))))))))
+      (should-not (get-buffer "*keel: gone gone1*"))
+      (should (eq (window-buffer win) a))
+      (should (= 1 (length (window-list nil 'nomini)))))))
 
-(ert-deftest rsr/agent-keel-show-uses-the-area ()
+(ert-deftest rsr/agent-keel-state-put-nests-in-a-same-direction-split ()
   (rsr/agent-keel-layout-test--with
     (let* ((a (rsr/agent-keel-layout-test--pane "ta" "g1"))
            (b (rsr/agent-keel-layout-test--pane "tb" "g1"))
-           (left (rsr/agent-keel-layout-test--a-over-b a b))
-           (d (rsr/agent-keel-layout-test--pane "td" "g1"))
-           (count (length (window-list nil 'nomini))))
-      (select-window (get-buffer-window b))
-      (let ((win (rsr/agent-keel-show d)))
-        (should (eq win (selected-window)))
-        (should (eq (window-buffer win) d))
-        (should-not (get-buffer-window b))
-        (should (get-buffer-window a))
-        (should (= count (length (window-list nil 'nomini)))))
-      (select-window left)
-      (set-window-buffer (get-buffer-window d) b)
-      (let ((win (rsr/agent-keel-show d t)))
-        (should (eq (selected-window) left))
-        (should (eq (window-buffer win) d))
-        (should (eq (window-buffer left) (get-buffer "*scratch*")))
-        (should (= count (length (window-list nil 'nomini))))))))
-
-(defun rsr/agent-keel-layout-test--other-window (buf beside)
-  "Show BUF as the dashboard's `o' does, the picked window a split of BESIDE."
-  (let ((rsr/agent-keel-other-window t)
-        (display-buffer-overriding-action
-         (list (lambda (buffer alist)
-                 (window--display-buffer buffer (split-window-right nil (get-buffer-window beside))
-                                         'window alist)))))
-    (rsr/agent-keel-show buf)))
-
-(ert-deftest rsr/agent-keel-other-window-shows-beside-the-group ()
-  ;; `o' on a pane of the group on screen: both panes stay in view.
-  (rsr/agent-keel-layout-test--with
-    (let* ((a (rsr/agent-keel-layout-test--pane "ta" "g1"))
-           (b (rsr/agent-keel-layout-test--pane "tb" "g1"))
-           (_left (rsr/agent-keel-layout-test--a-over-b a b))
-           (d (rsr/agent-keel-layout-test--pane "td" "g1")))
-      (rsr/agent-keel--capture-current)
-      (let ((saved (copy-tree (gethash "g1" rsr/agent-keel--arrangements)))
-            (win (rsr/agent-keel-layout-test--other-window d b)))
-        (should (eq win (selected-window)))
-        (should (eq (window-buffer win) d))
-        (should (get-buffer-window a))
-        (should (get-buffer-window b))
-        (should (equal saved (gethash "g1" rsr/agent-keel--arrangements)))))))
-
-(ert-deftest rsr/agent-keel-other-window-keeps-another-group-outside ()
-  ;; `o' on a pane of another group: no group switch, neither arrangement
-  ;; changes, and later captures and switches neither swallow nor lose it.
-  (rsr/agent-keel-layout-test--with
-    (let* ((a (rsr/agent-keel-layout-test--pane "ta" "g1"))
-           (b (rsr/agent-keel-layout-test--pane "tb" "g1"))
-           (c (rsr/agent-keel-layout-test--pane "tc" "g2"))
-           (e (rsr/agent-keel-layout-test--pane "te" "g3"))
-           (left (rsr/agent-keel-layout-test--a-over-b a b)))
-      (rsr/agent-keel--capture-current)
-      (let ((saved (copy-tree (gethash "g1" rsr/agent-keel--arrangements)))
-            (win (rsr/agent-keel-layout-test--other-window c b)))
-        (should (eq (window-buffer win) c))
-        (should (eq win (selected-window)))
-        (should (get-buffer-window a))
-        (should (get-buffer-window b))
-        (should (equal (rsr/agent-keel-current-group) "g1"))
-        (should (equal saved (gethash "g1" rsr/agent-keel--arrangements)))
-        (should-not (gethash "g2" rsr/agent-keel--arrangements))
-        ;; C's window sits inside g1's subtree, but is not part of its area.
-        (should-not (memq win (rsr/agent-keel--area-windows (rsr/agent-keel--area-root))))
-        (rsr/agent-keel--capture-current)
-        (should (equal saved (gethash "g1" rsr/agent-keel--arrangements)))
-        ;; RET on g3's pane from C's window replaces g1's area, not C,
-        ;; which moves beside the area.
-        (rsr/agent-keel-show e)
-        (should (equal (rsr/agent-keel-current-group) "g3"))
-        (setq win (get-buffer-window c))
-        (should (rsr/agent-keel--loose-p win))
-        (should-not (get-buffer-window a))
-        (should (eq (window-buffer left) (get-buffer "*scratch*")))
-        ;; And back to g1: its panes return, C is still beside them.
-        (should (rsr/agent-keel-switch-group "g1"))
-        (should (rsr/agent-keel-layout-test--a-above-b-p a b))
-        (should (eq (window-buffer win) c))
-        (should (equal saved (gethash "g1" rsr/agent-keel--arrangements)))
-        (should-not (string-search "keel:tc" (prin1-to-string
-                                              (gethash "g1" rsr/agent-keel--arrangements))))
-        (should-not (string-search "keel:tc" (prin1-to-string
-                                              (gethash "g3" rsr/agent-keel--arrangements))))
-        ;; RET on C itself takes it into g2's area: one window shows it.
-        (rsr/agent-keel-show c)
-        (should (equal (rsr/agent-keel-current-group) "g2"))
-        (should (= 1 (length (get-buffer-window-list c 'nomini))))
-        (should-not (rsr/agent-keel--loose-p (get-buffer-window c)))
-        (should (eq (window-buffer left) (get-buffer "*scratch*")))))))
-
-(ert-deftest rsr/agent-keel-arrangements-cycle ()
-  (rsr/agent-keel-layout-test--with
-    (let* ((repo (rsr/agent-keel-test--repo dir))
-           (a (rsr/agent-keel-layout-test--pane "ta" "g1" repo))
-           (b (rsr/agent-keel-layout-test--pane "tb" "g1" repo))
-           (left (rsr/agent-keel-layout-test--a-over-b a b)))
-      (rsr/agent-keel-new-arrangement)
-      (let* ((start (car (last (rsr/agent-keel-test--starts))))
-             (new (rsr/agent-keel--buffer-for-owner-id (alist-get 'id start))))
-        (should (equal (file-name-as-directory (alist-get 'cwd start)) repo))
-        (should (rsr/agent-keel-pane-p new))
-        (should (equal (buffer-local-value 'rsr/agent-keel--group new) "g1"))
-        (should (= 2 (length (window-list nil 'nomini))))
-        (should (eq (window-buffer (rsr/agent-keel--area-root)) new))
-        (should (= 2 (length (gethash "g1" rsr/agent-keel--arrangements))))
-        (rsr/agent-keel-next-arrangement)
-        (should (rsr/agent-keel-layout-test--a-above-b-p a b))
-        (should-not (get-buffer-window new))
-        (rsr/agent-keel-previous-arrangement)
-        (should (= 2 (length (window-list nil 'nomini))))
-        (should (get-buffer-window new))
-        (should (eq (window-buffer left) (get-buffer "*scratch*")))))))
-
-;;; Saved layouts
-
-(defun rsr/agent-keel-layout-test--two-arrangements ()
-  "Put g1 on screen with two arrangements: A/B (current) and C alone.
-Return (A B C LEFT)."
-  (let* ((a (rsr/agent-keel-layout-test--pane "ta" "g1"))
-         (b (rsr/agent-keel-layout-test--pane "tb" "g1"))
-         (c (rsr/agent-keel-layout-test--pane "tc" "g1"))
-         (left (rsr/agent-keel-layout-test--a-over-b a b))
-         (root (rsr/agent-keel--area-root (get-buffer-window a))))
-    (puthash "g1" (list (rsr/agent-keel--state-get root)
-                        (save-window-excursion
-                          (rsr/agent-keel--state-get (rsr/agent-keel--fill c root))))
-             rsr/agent-keel--arrangements)
-    (puthash "g1" 0 rsr/agent-keel--arrangement-index)
-    (list a b c left)))
-
-(defun rsr/agent-keel-layout-test--rows ()
-  "The `keel_layouts' rows as (GROUP ARRANGEMENT CURRENT STATE UPDATED-AT)."
-  (sqlite-select (rsr/agent-keel--db-ensure)
-                 "SELECT group_name, arrangement, current, state, updated_at
-                    FROM keel_layouts ORDER BY group_name, arrangement"))
-
-(ert-deftest rsr/agent-keel-save-writes-rows ()
-  (rsr/agent-keel-layout-test--with
-    (rsr/agent-keel-layout-test--two-arrangements)
-    (rsr/agent-keel-save-layout)
-    (let ((rows (rsr/agent-keel-layout-test--rows)))
-      (should (= 2 (length rows)))
-      (should (seq-every-p (lambda (r) (equal (car r) "g1")) rows))
-      (should (equal (mapcar #'caddr rows) '(1 0)))
-      (should (string-search "\"keel:ta\"" (nth 3 (car rows))))
-      (should (string-search "\"keel:tb\"" (nth 3 (car rows))))
-      (should (string-search "\"keel:tc\"" (nth 3 (cadr rows)))))
-    (should (equal (rsr/agent-sessions--meta-get (rsr/agent-keel--db-ensure)
-                                                 "keel_current_group")
-                   "g1"))))
-
-(ert-deftest rsr/agent-keel-restore-puts-the-current-arrangement ()
-  (rsr/agent-keel-layout-test--with
-    (pcase-let ((`(,a ,b ,_c ,_left) (rsr/agent-keel-layout-test--two-arrangements)))
-      (rsr/agent-keel-save-layout)
-      (clrhash rsr/agent-keel--arrangements)
-      (clrhash rsr/agent-keel--arrangement-index)
-      ;; Emacs restarted: no pane on screen, *scratch* beside an empty window.
+           (c (rsr/agent-keel-layout-test--pane "tc" "g1"))
+           (state (progn (rsr/agent-keel-layout-test--a-over-b a b)
+                         (rsr/agent-keel--state-get (window-parent (get-buffer-window a))))))
       (delete-other-windows)
       (set-window-buffer (selected-window) "*scratch*")
-      (let ((left (selected-window))
-            (right (split-window-right)))
-        (set-window-buffer right (get-buffer-create "*Messages*"))
-        (rsr/agent-keel-restore-layout)
-        (should (rsr/agent-keel-layout-test--a-above-b-p a b))
-        (should (window-live-p left))
-        (should (eq (window-buffer left) (get-buffer "*scratch*")))
-        (should (= 3 (length (window-list nil 'nomini))))
-        (should (equal rsr/agent-keel--last-group "g1"))
-        (should (= 2 (length (gethash "g1" rsr/agent-keel--arrangements))))
-        (should (= 0 (gethash "g1" rsr/agent-keel--arrangement-index)))))))
+      (let* ((top (selected-window))
+             (bottom (split-window-below)))
+        (set-window-buffer bottom c)
+        (let ((edges (rsr/agent-keel-layout-test--edges top)))
+          (rsr/agent-keel--state-put state bottom)
+          (let ((parent (window-parent (get-buffer-window a))))
+            (should-not (eq parent (frame-root-window)))
+            (should (eq (window-parent parent) (frame-root-window))))
+          (should (window-live-p top))
+          (should (equal edges (rsr/agent-keel-layout-test--edges top))))))))
 
-(ert-deftest rsr/agent-keel-restore-with-no-live-pane-does-nothing ()
+;;; Show
+
+(ert-deftest rsr/agent-keel-show-uses-the-selected-window ()
   (rsr/agent-keel-layout-test--with
-    (pcase-let ((`(,a ,b ,c ,_left) (rsr/agent-keel-layout-test--two-arrangements)))
-      (rsr/agent-keel-save-layout)
+    (let ((a (rsr/agent-keel-layout-test--pane "ta" "g1"))
+          (b (rsr/agent-keel-layout-test--pane "tb" "g1")))
+      (rsr/agent-keel-show a)
+      (should (eq (window-buffer (selected-window)) a))
+      (should (= 1 (length (window-list nil 'nomini))))
+      (set-window-buffer (selected-window) "*scratch*")
+      (let ((left (rsr/agent-keel-layout-test--notes-and b)))
+        (rsr/agent-keel-show a)
+        (should (eq (window-buffer left) a))
+        (should (equal (rsr/agent-keel-layout-test--shown) (list (buffer-name a) (buffer-name b))))
+        (should (eq (selected-window) left))))))
+
+(ert-deftest rsr/agent-keel-show-jumps-to-a-pane-on-screen ()
+  (rsr/agent-keel-layout-test--with
+    (let* ((a (rsr/agent-keel-layout-test--pane "ta" "g1"))
+           (left (selected-window))
+           (right (split-window-right)))
+      (set-window-buffer left a)
+      (set-window-buffer right "*scratch*")
+      (select-window right)
+      (should (eq (rsr/agent-keel-show a) left))
+      (should (eq (selected-window) left))
+      (should (equal (rsr/agent-keel-layout-test--shown) (list (buffer-name a) "*scratch*")))
+      (select-window right)
+      (should (eq (rsr/agent-keel-show a t) left))
+      (should (eq (selected-window) right)))))
+
+(ert-deftest rsr/agent-keel-show-from-a-side-window-uses-the-other-window ()
+  (rsr/agent-keel-layout-test--with
+    (let* ((a (rsr/agent-keel-layout-test--pane "ta" "g1"))
+           (main (selected-window))
+           (dash (display-buffer-in-side-window (get-buffer-create "*dash*") '((side . left)))))
+      (unwind-protect
+          (progn
+            (select-window dash)
+            (rsr/agent-keel-show a)
+            (should (eq (window-buffer main) a))
+            (should (eq (window-buffer dash) (get-buffer "*dash*")))
+            (should (= 2 (length (window-list nil 'nomini)))))
+        (when (window-live-p dash) (delete-window dash))))))
+
+(ert-deftest rsr/agent-keel-show-honours-an-overriding-action ()
+  (rsr/agent-keel-layout-test--with
+    (let* ((a (rsr/agent-keel-layout-test--pane "ta" "g1"))
+           (b (rsr/agent-keel-layout-test--pane "tb" "g1"))
+           (left (rsr/agent-keel-layout-test--notes-and b))
+           (right (get-buffer-window b))
+           (display-buffer-overriding-action
+            (list (lambda (buffer alist)
+                    (window--display-buffer buffer right 'reuse alist)
+                    right))))
+      (rsr/agent-keel-show a)
+      (should (eq (window-buffer right) a))
+      (should (eq (window-buffer left) (get-buffer "*scratch*"))))))
+
+(ert-deftest rsr/agent-keel-show-with-display-keeps-the-selection ()
+  (rsr/agent-keel-layout-test--with
+    (let* ((a (rsr/agent-keel-layout-test--pane "ta" "g1"))
+           (b (rsr/agent-keel-layout-test--pane "tb" "g1"))
+           (left (rsr/agent-keel-layout-test--notes-and b))
+           (right (get-buffer-window b)))
+      (should (eq (rsr/agent-keel-show a t) right))
+      (should (eq (window-buffer right) a))
+      (should (eq (selected-window) left))
+      (should (eq (window-buffer left) (get-buffer "*scratch*"))))))
+
+;;; Terminals of a repository
+
+(ert-deftest rsr/agent-keel-new-terminal-opens-in-this-window ()
+  (rsr/agent-keel-layout-test--with
+    (let* ((a (rsr/agent-keel-layout-test--pane "ta" "g1" "/private/tmp"))
+           (left (selected-window))
+           (right (split-window-right))
+           (dir (rsr/agent-keel--group-dir "g1")))
+      (set-window-buffer left a)
+      (set-window-buffer right "*scratch*")
+      (select-window left)
+      (with-current-buffer a (rsr/agent-keel-new-terminal))
+      (should (= 1 (length (rsr/agent-keel-test--starts))))
+      (should (equal (file-name-as-directory dir)
+                     (file-name-as-directory
+                      (alist-get 'cwd (car (rsr/agent-keel-test--starts))))))
+      (let ((new (rsr/agent-keel-layout-test--new-pane)))
+        (should (equal "g1" (buffer-local-value 'rsr/agent-keel--group new)))
+        (should (eq (window-buffer left) new))
+        (should (eq (window-buffer right) (get-buffer "*scratch*")))
+        (should (= 2 (length (window-list nil 'nomini))))
+        (should-not (get-buffer-window a))
+        (should (buffer-live-p a))))))
+
+(defun rsr/agent-keel-layout-test--next (n)
+  "Step N terminals from the pane in the selected window."
+  (with-current-buffer (window-buffer (selected-window))
+    (if (> n 0) (rsr/agent-keel-next-terminal) (rsr/agent-keel-previous-terminal))))
+
+(ert-deftest rsr/agent-keel-next-terminal-steps-through-the-repository ()
+  (rsr/agent-keel-layout-test--with
+    (let* ((a (rsr/agent-keel-layout-test--pane "ta" "g1"))
+           (b (rsr/agent-keel-layout-test--pane "tb" "g1"))
+           (c (rsr/agent-keel-layout-test--pane "tc" "g1"))
+           (d (rsr/agent-keel-layout-test--pane "td" "g2"))
+           (left (selected-window))
+           (right (split-window-right)))
+      (set-window-buffer left a)
+      (set-window-buffer right "*scratch*")
+      (select-window left)
+      (dolist (step `((1 . ,b) (1 . ,c) (1 . ,a) (-1 . ,c)))
+        (rsr/agent-keel-layout-test--next (car step))
+        (should (eq (window-buffer left) (cdr step)))
+        (should (eq (window-buffer right) (get-buffer "*scratch*")))
+        (should-not (get-buffer-window d)))
+      (set-window-buffer left a)
+      (set-window-buffer right b)
+      (select-window left)
+      (rsr/agent-keel-layout-test--next 1)
+      (should (eq (selected-window) right))
+      (should (eq (window-buffer right) b))
+      (should (eq (window-buffer left) a))
+      (should (= 2 (length (window-list nil 'nomini)))))))
+
+(ert-deftest rsr/agent-keel-next-terminal-alone-says-so ()
+  (rsr/agent-keel-layout-test--with
+    (let ((a (rsr/agent-keel-layout-test--pane "ta" "g1"))
+          (said nil))
+      (set-window-buffer (selected-window) a)
+      (let ((before (rsr/agent-keel-layout-test--shown)))
+        ;; Batch Emacs has no echo area for `current-message' to read.
+        (cl-letf (((symbol-function 'message)
+                   (lambda (fmt &rest args) (setq said (apply #'format fmt args)))))
+          (should-not (rsr/agent-keel-layout-test--next 1)))
+        (should (string-search "No other terminal" said))
+        (should (equal before (rsr/agent-keel-layout-test--shown)))))))
+
+(ert-deftest rsr/agent-keel-choose-goes-to-the-last-used-terminal ()
+  (rsr/agent-keel-layout-test--with
+    (let* ((a (rsr/agent-keel-layout-test--pane "ta" "g1"))
+           (b (rsr/agent-keel-layout-test--pane "tb" "g1"))
+           (left (selected-window))
+           (right (split-window-right))
+           (cands nil))
+      (sqlite-execute (rsr/agent-keel--db-ensure)
+                      "INSERT INTO keel_terminals (owner_id, id, group_name, cwd, updated_at)
+                       VALUES ('old9', 'old9', 'g9', '/tmp', 1)")
+      (set-window-buffer right "*scratch*")
+      (select-window left)
+      (rsr/agent-keel-show a)
+      (rsr/agent-keel-show b)
+      (should (eq (window-buffer left) b))
+      ;; B is no longer on screen, but is still the last used of g1.
+      (set-window-buffer left "*Messages*")
+      (select-window right)
+      (cl-letf (((symbol-function 'completing-read)
+                 (lambda (_p coll &rest _)
+                   (setq cands (all-completions "" coll))
+                   "repository g1")))
+        (rsr/agent-keel-choose))
+      (should (eq (window-buffer right) b))
+      (should (equal (sort (copy-sequence cands) #'string<)
+                     (sort (list "repository g1"
+                                 (format "terminal %s [g1]"
+                                         (or (buffer-local-value 'rsr/agent-session-title a)
+                                             (buffer-name a)))
+                                 (format "terminal %s [g1]"
+                                         (or (buffer-local-value 'rsr/agent-session-title b)
+                                             (buffer-name b))))
+                           #'string<)))
+      (clrhash rsr/agent-keel--last-used)
+      (set-window-buffer right "*scratch*")
+      (set-window-buffer left "*Messages*")
+      (select-window right)
+      (cl-letf (((symbol-function 'completing-read) (lambda (&rest _) "repository g1")))
+        (rsr/agent-keel-choose))
+      (should (eq (window-buffer right) (car (rsr/agent-keel--repo-terminals "g1")))))))
+
+(ert-deftest rsr/agent-keel-terminal-shows-the-last-used-or-opens-a-shell ()
+  (rsr/agent-keel-layout-test--with
+    ;; `default-directory' is buffer-local and showing a pane changes the
+    ;; current buffer, so it is bound around each call.
+    (let* ((repo (rsr/agent-keel-test--repo dir))
+           (group (rsr/agent-keel-group-of repo))
+           (a (rsr/agent-keel-layout-test--pane "ta" group repo)))
+      (let ((default-directory repo)) (rsr/agent-keel-terminal))
+      (should (eq (window-buffer (selected-window)) a))
+      (should-not (rsr/agent-keel-test--starts))
+      (set-window-buffer (selected-window) "*scratch*")
       (let ((rsr/agent-keel--detach-only t)
             (kill-buffer-query-functions nil))
-        (mapc #'kill-buffer (list a b c)))
+        (kill-buffer a))
       (rsr/agent-keel-test--cancel-timers)
-      (let ((before (window-state-get (frame-root-window) t))
-            (buffers (buffer-list)))
-        (rsr/agent-keel-restore-layout)
-        (should (equal before (window-state-get (frame-root-window) t)))
-        (should (equal buffers (buffer-list)))
-        (should-not (seq-find (lambda (buf) (string-prefix-p "*keel: gone" (buffer-name buf)))
-                              (buffer-list)))))))
+      (let ((default-directory repo)) (rsr/agent-keel-terminal))
+      (should (= 1 (length (rsr/agent-keel-test--starts))))
+      (should (equal repo (file-name-as-directory
+                           (alist-get 'cwd (car (rsr/agent-keel-test--starts))))))
+      (should (eq (window-buffer (selected-window)) (rsr/agent-keel-layout-test--new-pane))))))
+
+;;; Saving
 
 (ert-deftest rsr/agent-keel-layout-change-debounces ()
   (rsr/agent-keel-layout-test--with
-    (rsr/agent-keel-layout-test--two-arrangements)
+    (set-window-buffer (selected-window) (rsr/agent-keel-layout-test--pane "ta" "g1"))
     (let ((rsr/agent-keel--layout-timer nil)
           (saves 0)
           (save (symbol-function 'rsr/agent-keel-save-layout)))
@@ -350,8 +358,7 @@ Return (A B C LEFT)."
                 (timer-event-handler timer)
                 (should (= 1 saves))
                 (should-not rsr/agent-keel--layout-timer)
-                (should-not (memq timer timer-list))
-                (should (= 2 (length (rsr/agent-keel-layout-test--rows))))))
+                (should-not (memq timer timer-list))))
           (when (timerp rsr/agent-keel--layout-timer)
             (cancel-timer rsr/agent-keel--layout-timer)))))))
 
@@ -364,9 +371,9 @@ Return (A B C LEFT)."
                     ("C-b s" . rsr/agent-keel-choose)
                     ("C-b f" . rsr/agent-keel-sessionizer)
                     ("C-b C-b" . rsr/agent-keel-send-prefix)
-                    ("C-b n" . rsr/agent-keel-next-arrangement)
-                    ("C-b p" . rsr/agent-keel-previous-arrangement)
-                    ("C-b c" . rsr/agent-keel-new-arrangement)
+                    ("C-b n" . rsr/agent-keel-next-terminal)
+                    ("C-b p" . rsr/agent-keel-previous-terminal)
+                    ("C-b c" . rsr/agent-keel-new-terminal)
                     ("C-b x" . rsr/agent-keel-kill-pane)))
       (should (eq (cdr pair) (lookup-key rsr/agent-keel-pane-mode-map (kbd (car pair))))))
     (let ((a (rsr/agent-keel-layout-test--pane "ta" "g1")))
@@ -410,7 +417,6 @@ Return (A B C LEFT)."
   (rsr/agent-keel-layout-test--with
     (let* ((a (rsr/agent-keel-layout-test--pane "ta" "g1" "/private/tmp")))
       (rsr/agent-keel-test--update "ta" 'cwd "/private/tmp")
-      ;; Alone in the frame, so the two panes share one subtree.
       (set-window-buffer (selected-window) a)
       (with-current-buffer a (rsr/agent-keel-split-right))
       (should (equal "/private/tmp/"
@@ -419,10 +425,9 @@ Return (A B C LEFT)."
       (let ((new (window-buffer (selected-window))))
         (should-not (eq new a))
         (should (equal "g1" (buffer-local-value 'rsr/agent-keel--group new)))
-        (should (memq (get-buffer-window new)
-                      (rsr/agent-keel--subtree-windows (rsr/agent-keel--area-root))))
-        (should (memq (get-buffer-window a)
-                      (rsr/agent-keel--subtree-windows (rsr/agent-keel--area-root))))))))
+        (should (eq (window-parent (get-buffer-window new))
+                    (window-parent (get-buffer-window a))))
+        (should (window-combined-p (get-buffer-window a) t))))))
 
 (ert-deftest rsr/agent-keel-split-that-cannot-open-leaves-the-windows ()
   (rsr/agent-keel-layout-test--with
@@ -471,12 +476,16 @@ Return (A B C LEFT)."
                            (with-temp-buffer
                              (insert-file-contents (locate-library "agent-sessions-keel-layout.el"))
                              (buffer-string))))
+              (rsr/agent-keel-layout-test--pane "ta" "g1")
+              (should (member "repository g1" (rsr/agent-keel--sessionizer-candidates)))
               (cl-letf (((symbol-function 'completing-read)
                          (lambda (&rest _) (format "project %s/a" (abbreviate-file-name root)))))
                 (rsr/agent-keel-sessionizer))
               (should (equal (file-name-as-directory (concat root "/a"))
                              (file-name-as-directory
-                              (alist-get 'cwd (car (last (rsr/agent-keel-test--starts)))))))))
+                              (alist-get 'cwd (car (last (rsr/agent-keel-test--starts)))))))
+              (should (eq (window-buffer (selected-window))
+                          (rsr/agent-keel-layout-test--new-pane)))))
         (delete-directory root t)))))
 
 (ert-deftest rsr/agent-keel-sessionizer-without-projectile ()
@@ -492,7 +501,7 @@ Return (A B C LEFT)."
             (let* ((magit-repository-directories (list (cons root 1)))
                    (cands (rsr/agent-keel--sessionizer-candidates)))
               (should (equal (sort (copy-sequence cands) #'string<)
-                             (sort (list "group g1"
+                             (sort (list "repository g1"
                                          (concat "project " (abbreviate-file-name root) "/m"))
                                    #'string<)))))
         (when had (setq projectile-known-projects saved))
@@ -515,202 +524,6 @@ Return (A B C LEFT)."
                          0.1))
               (should (= (length cands) (+ 1 81 91)))))
         (delete-directory root t)))))
-
-(ert-deftest rsr/agent-keel-choose-switches-group ()
-  (rsr/agent-keel-layout-test--with
-    (let* ((a (rsr/agent-keel-layout-test--pane "ta" "g1"))
-           (b (rsr/agent-keel-layout-test--pane "tb" "g1"))
-           (c (rsr/agent-keel-layout-test--pane "tc" "g2")))
-      (rsr/agent-keel-layout-test--a-over-b a b)
-      (rsr/agent-keel-show c)
-      (should (equal "g2" (rsr/agent-keel-current-group)))
-      (cl-letf (((symbol-function 'completing-read)
-                 (lambda (_p cands &rest _)
-                   (should (member "group g1" cands))
-                   (should (member "group g2" cands))
-                   "group g1")))
-        (rsr/agent-keel-choose))
-      (should (equal "g1" (rsr/agent-keel-current-group)))
-      (should (rsr/agent-keel-layout-test--a-above-b-p a b)))))
-
-;;; The reboot
-
-(defun rsr/agent-keel-layout-test--rebooted (terminals)
-  "Leave the state of a reboot: an empty owner, and the database's memory.
-The owner is a new instance listing nothing.  `keel_terminals' holds
-TERMINALS, each (OWNER-ID ID CWD), all in group g1; g1's one arrangement
-is 99999-1 above 99999-2 and g1 is the current group."
-  (let* ((a (rsr/agent-keel-layout-test--pane "99999-1" "g1"))
-         (b (rsr/agent-keel-layout-test--pane "99999-2" "g1"))
-         (state (progn (rsr/agent-keel-layout-test--a-over-b a b)
-                       (rsr/agent-keel--area-state
-                        (rsr/agent-keel--area-root (get-buffer-window a)))))
-         (db (rsr/agent-keel--db-ensure)))
-    (let ((rsr/agent-keel--detach-only t)
-          (kill-buffer-query-functions nil))
-      (kill-buffer a)
-      (kill-buffer b))
-    (rsr/agent-keel-test--cancel-timers)
-    (delete-other-windows)
-    (set-window-buffer (selected-window) (get-buffer-create "*scratch*"))
-    (setq rsr/agent-keel-test--terminals nil
-          rsr/agent-keel-test--instance "fake-2"
-          rsr/agent-keel-test--requests nil
-          rsr/agent-keel-test--inputs nil)
-    (clrhash rsr/agent-keel--arrangements)
-    (clrhash rsr/agent-keel--arrangement-index)
-    (setq rsr/agent-keel--last-group nil)
-    (sqlite-execute db "DELETE FROM keel_terminals")
-    (pcase-dolist (`(,owner-id ,id ,cwd) terminals)
-      (sqlite-execute db "INSERT INTO keel_terminals (owner_id, id, group_name, cwd, updated_at)
-                          VALUES (?, ?, 'g1', ?, 1)"
-                      (list owner-id id cwd)))
-    (let ((print-length nil) (print-level nil))
-      (sqlite-execute db "INSERT INTO keel_layouts (group_name, arrangement, current, state, updated_at)
-                          VALUES ('g1', 0, 1, ?, 1)"
-                      (list (prin1-to-string state))))
-    (rsr/agent-sessions--meta-set db "keel_current_group" "g1")))
-
-(defun rsr/agent-keel-layout-test--closed-row (emacs-sid agent-sid worktree reason closed)
-  "Insert a `sessions' row of EMACS-SID running AGENT-SID, closed with REASON at CLOSED."
-  (sqlite-execute (rsr/agent-sessions--db)
-                  "INSERT INTO sessions (emacs_sid, agent_sid, agent_type, worktree,
-                     label, title, opened_at, closed_at, close_reason)
-                   VALUES (?, ?, 'claude', ?, 'wt', 'work', ?, ?, ?)"
-                  (list emacs-sid agent-sid worktree (- closed 10) closed reason)))
-
-(defun rsr/agent-keel-layout-test--run-restore-timers ()
-  "Run the restore's pending steps, oldest first, until none is left."
-  (let (timer)
-    (while (setq timer (seq-find (lambda (tm) (eq (timer--function tm)
-                                                  'rsr/agent-keel--restore-step))
-                                 timer-list))
-      (cancel-timer timer)
-      (apply (timer--function timer) (timer--args timer)))))
-
-(defun rsr/agent-keel-layout-test--restore (expect-agent-input)
-  "Run the restore with y-or-n-p yes; return the new panes, agent's first.
-EXPECT-AGENT-INPUT is the command the agent's pane must receive."
-  (cl-letf (((symbol-function 'y-or-n-p) (lambda (&rest _) t))
-            ((symbol-function 'rsr/agent-sessions--never-saved-p) #'ignore)
-            ((symbol-function 'process-attributes) #'ignore))
-    (rsr/agent-keel-restore-previous)
-    (rsr/agent-keel-layout-test--run-restore-timers))
-  (let* ((starts (rsr/agent-keel-test--starts))
-         (agent (seq-find (lambda (r) (equal (alist-get 'history r) "99999-1")) starts))
-         (shell (seq-find (lambda (r) (equal (alist-get 'history r) "99999-2")) starts)))
-    (should (= 2 (length starts)))
-    (should agent)
-    (should shell)
-    (should (equal (file-name-as-directory (alist-get 'cwd shell)) "/private/tmp/"))
-    (should (rsr/agent-keel-test--wait
-             (lambda () (= 2 (length (rsr/agent-keel-test--input-frames
-                                      (alist-get 'id agent)))))))
-    (should (equal (rsr/agent-keel-test--input-frames (alist-get 'id agent))
-                   (list expect-agent-input "\r")))
-    (should-not (rsr/agent-keel-test--input-frames (alist-get 'id shell)))
-    (list agent shell)))
-
-(defun rsr/agent-keel-layout-test--relaid-out (agent shell)
-  "Check the saved layout and the area name the new terminals AGENT and SHELL."
-  (let* ((new-a (alist-get 'id agent))
-         (new-b (alist-get 'id shell))
-         (text (caar (sqlite-select (rsr/agent-keel--db-ensure)
-                                    "SELECT state FROM keel_layouts WHERE group_name = 'g1'"))))
-    (should (string-search (format "\"keel:%s\"" new-a) text))
-    (should (string-search (format "\"keel:%s\"" new-b) text))
-    (should-not (string-search "\"keel:99999-1\"" text))
-    (should-not (string-search "\"keel:99999-2\"" text))
-    (should (rsr/agent-keel-layout-test--a-above-b-p
-             (rsr/agent-keel--buffer-for-owner-id new-a)
-             (rsr/agent-keel--buffer-for-owner-id new-b)))))
-
-(ert-deftest rsr/agent-keel-restore-previous-seeds-and-relays-out ()
-  (rsr/agent-keel-layout-test--with
-    (let ((wt (rsr/agent-keel-test--repo dir)))
-      (rsr/agent-keel-layout-test--rebooted
-       '(("99999-1" "99999-1" nil) ("99999-2" "99999-2" "/private/tmp")))
-      (rsr/agent-keel-layout-test--closed-row "99999-1" "sid-a" wt "crash" 1000)
-      (pcase-let ((`(,agent ,shell)
-                   (rsr/agent-keel-layout-test--restore "claude --resume sid-a")))
-        (should (equal (file-name-as-directory (alist-get 'cwd agent)) wt))
-        (rsr/agent-keel-layout-test--relaid-out agent shell)))))
-
-(ert-deftest rsr/agent-keel-restore-after-a-reattached-agent ()
-  (rsr/agent-keel-layout-test--with
-    (let ((wt (rsr/agent-keel-test--repo dir))
-          (later (format "%d-40" (emacs-pid))))
-      (rsr/agent-keel-layout-test--rebooted
-       `(("99999-1" ,later nil) ("99999-2" "99999-2" "/private/tmp")))
-      (rsr/agent-keel-layout-test--closed-row "99999-1" "sid-a" wt "emacs-exit" 900)
-      (rsr/agent-keel-layout-test--closed-row later "sid-b" wt "crash" 1000)
-      (pcase-let ((`(,agent ,shell)
-                   (rsr/agent-keel-layout-test--restore "claude --resume sid-b")))
-        (should (equal (file-name-as-directory (alist-get 'cwd agent)) wt))
-        (rsr/agent-keel-layout-test--relaid-out agent shell)))))
-
-;; Reboot, start Emacs, open a terminal of the group, then R: the old
-;; shells must still be offered, and the new pane must not be lost.
-(ert-deftest rsr/agent-keel-new-pane-before-restore-keeps-the-old-shells ()
-  (rsr/agent-keel-layout-test--with
-    (rsr/agent-keel-layout-test--rebooted
-     '(("99999-1" "99999-1" "/private/tmp") ("99999-2" "99999-2" "/private/tmp")))
-    ;; Startup: nothing of the arrangement is live, so nothing is put.
-    (rsr/agent-keel-restore-layout)
-    (let ((new (rsr/agent-keel-layout-test--pane "new-1" "g1")))
-      (rsr/agent-keel-show new)
-      (should (eq (window-buffer (selected-window)) new))
-      (should-not (seq-find (lambda (w) (string-prefix-p "*keel: gone"
-                                                         (buffer-name (window-buffer w))))
-                            (window-list nil 'nomini)))
-      ;; The debounced save.
-      (rsr/agent-keel-save-layout)
-      (cl-letf (((symbol-function 'y-or-n-p) (lambda (&rest _) t))
-                ((symbol-function 'process-attributes) #'ignore))
-        (rsr/agent-keel-restore-previous)
-        (rsr/agent-keel-layout-test--run-restore-timers))
-      (let ((seeded (mapcar (lambda (r) (alist-get 'history r))
-                            (rsr/agent-keel-test--starts))))
-        (should (member "99999-1" seeded))
-        (should (member "99999-2" seeded)))
-      ;; The new pane's arrangement is kept too, and nothing still names
-      ;; the old terminals.
-      (let ((text (mapconcat #'car (sqlite-select (rsr/agent-keel--db-ensure)
-                                                  "SELECT state FROM keel_layouts
-                                                    WHERE group_name = 'g1'")
-                             "\n")))
-        (should (string-search "\"keel:new-1\"" text))
-        (should-not (string-search "\"keel:99999-1\"" text))
-        (should-not (string-search "\"keel:99999-2\"" text)))
-      (should-not (rsr/agent-keel--restore-pending)))))
-
-;; Every arrangement comes back after a reboot, as tmux-resurrect brings
-;; back every window (requirement E10): not only each group's current one.
-(ert-deftest rsr/agent-keel-restore-brings-back-every-arrangement ()
-  (rsr/agent-keel-layout-test--with
-    (rsr/agent-keel-layout-test--rebooted
-     '(("99999-1" "99999-1" "/private/tmp") ("99999-2" "99999-2" "/private/tmp")
-       ("99999-3" "99999-3" "/private/tmp") ("99999-4" "99999-4" "/private/tmp")))
-    ;; A second arrangement, not the current one: 99999-3 above 99999-4.
-    (let* ((db (rsr/agent-keel--db-ensure))
-           (first (caar (sqlite-select db "SELECT state FROM keel_layouts")))
-           (second (replace-regexp-in-string
-                    "99999-2" "99999-4"
-                    (replace-regexp-in-string "99999-1" "99999-3" first))))
-      (sqlite-execute db "INSERT INTO keel_layouts (group_name, arrangement, current, state, updated_at)
-                          VALUES ('g1', 1, 0, ?, 1)"
-                      (list second)))
-    (rsr/agent-keel-restore-layout)
-    (cl-letf (((symbol-function 'y-or-n-p) (lambda (&rest _) t))
-              ((symbol-function 'process-attributes) #'ignore))
-      (rsr/agent-keel-restore-previous)
-      (rsr/agent-keel-layout-test--run-restore-timers))
-    (should (equal (mapcar (lambda (r) (alist-get 'history r)) (rsr/agent-keel-test--starts))
-                   '("99999-1" "99999-2" "99999-3" "99999-4")))
-    (let ((text (mapconcat #'car (sqlite-select (rsr/agent-keel--db-ensure)
-                                                "SELECT state FROM keel_layouts")
-                           "\n")))
-      (should-not (string-match-p "\"keel:99999-[1-4]\"" text)))))
 
 (ert-deftest rsr/agent-keel-open-retries-without-history ()
   (rsr/agent-keel-layout-test--with
@@ -742,16 +555,29 @@ EXPECT-AGENT-INPUT is the command the agent's pane must receive."
           (should-not (assq 'history (cadr starts)))
           (should (member "keel: no old output for x; starting fresh" messages)))))))
 
-(ert-deftest rsr/agent-sessions-restore-previous-delegates-on-keel ()
-  ;; The fake owner for its throwaway database: the body this replaces
-  ;; would read the session log, and must never reach the real one.
-  (rsr/agent-keel-test--with-fake-owner
-    (let ((calls 0))
-      (cl-letf (((symbol-function 'rsr/agent-keel-restore-previous)
-                 (lambda () (interactive) (cl-incf calls)))
-                ((symbol-function 'y-or-n-p) #'ignore))
-        (rsr/agent-sessions-restore-previous))
-      (should (= 1 calls)))))
+(ert-deftest rsr/agent-keel-deleted-names-are-gone ()
+  (dolist (sym '(rsr/agent-keel--pane-window-p rsr/agent-keel--loose-p
+                 rsr/agent-keel--area-pane-window-p rsr/agent-keel--area-pane-windows
+                 rsr/agent-keel--group-of-window rsr/agent-keel-current-group
+                 rsr/agent-keel--area-root rsr/agent-keel--area-windows
+                 rsr/agent-keel--lift-loose rsr/agent-keel--area-window
+                 rsr/agent-keel--placeholder rsr/agent-keel--area-state
+                 rsr/agent-keel--capture-current rsr/agent-keel--current-state
+                 rsr/agent-keel--state-live-p rsr/agent-keel--restore-pending
+                 rsr/agent-keel--set-restore-pending rsr/agent-keel--kept-for-restore-p
+                 rsr/agent-keel-switch-group rsr/agent-keel--fill
+                 rsr/agent-keel--show-beside rsr/agent-keel--show-in-area
+                 rsr/agent-keel-new-arrangement rsr/agent-keel--cycle-arrangement
+                 rsr/agent-keel-next-arrangement rsr/agent-keel-previous-arrangement
+                 rsr/agent-keel-load-layouts rsr/agent-keel-restore-layout
+                 rsr/agent-keel--owner-id-for-agent rsr/agent-keel--shell-rows-to-restore
+                 rsr/agent-keel--remap-arrangements rsr/agent-keel--restore-step
+                 rsr/agent-keel-restore-previous rsr/agent-keel--enter-group
+                 rsr/agent-keel--group-has-panes-p rsr/agent-keel--open-in-group))
+    (should-not (fboundp sym)))
+  (dolist (sym '(rsr/agent-keel--last-group rsr/agent-keel--arrangements
+                 rsr/agent-keel--arrangement-index rsr/agent-keel-other-window))
+    (should-not (boundp sym))))
 
 (provide 'agent-sessions-keel-layout-test)
 ;;; agent-sessions-keel-layout-test.el ends here
