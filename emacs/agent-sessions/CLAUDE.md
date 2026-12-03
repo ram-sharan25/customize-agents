@@ -578,6 +578,17 @@ a letter addressed to an old id still lands on the new pane. A new id skips any
 id an alias already holds. Layouts name panes `keel:<owner-id>`, the one name
 that outlives a restart.
 
+**A move is an end and a resume, and it asks once.** A program cannot change
+terminals, so `agent-sessions-keel-move.el` ends the agent and resumes its
+conversation under the other backend. It clears the terminal's own kill
+question in the buffer first (`rsr/agent-keel--move-end`): a tmux proxy asks
+"Close tmux window?" from a buffer-local hook that a `let` of the global one
+does not reach, and from a timer that second question is a modal dialog that
+stops Emacs. The moved agent gets a new dashboard id, so its old id is kept as
+an alias and its workers' `rsr/agent-orchestration-coordinator` is rewritten,
+or `emacs-agent list` would lose them. `rsr/agent-keel-move-all-from-tmux`
+moves only agents at rest (not running, no turn open), a few seconds apart.
+
 **A group lives in one area, and only the area is rearranged.** A group (the
 repository) owns the largest window subtree whose windows all show its panes.
 Switching groups saves that subtree as the old group's arrangement and puts the
