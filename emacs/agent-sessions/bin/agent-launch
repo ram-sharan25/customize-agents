@@ -288,7 +288,7 @@ $detached \"$(elisp_esc "${attach_label:-brief}")\" \"$(elisp_esc "$opener")\")"
   }
   reply=$(elisp_unquote "$reply")
   case "$reply" in
-    Opened\ @*) ;;
+    Opened\ *) ;;   # a tmux window id ("@3") or, under keel, the owner's terminal id
     *) emacs_down "Emacs declined ($reply)"
        return 1 ;;
   esac
