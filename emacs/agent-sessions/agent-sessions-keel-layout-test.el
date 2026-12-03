@@ -364,7 +364,8 @@ Return (A B C LEFT)."
                     ("C-b C-b" . rsr/agent-keel-send-prefix)
                     ("C-b n" . rsr/agent-keel-next-arrangement)
                     ("C-b p" . rsr/agent-keel-previous-arrangement)
-                    ("C-b c" . rsr/agent-keel-new-arrangement)))
+                    ("C-b c" . rsr/agent-keel-new-arrangement)
+                    ("C-b x" . rsr/agent-keel-kill-pane)))
       (should (eq (cdr pair) (lookup-key rsr/agent-keel-pane-mode-map (kbd (car pair))))))
     (let ((a (rsr/agent-keel-layout-test--pane "ta" "g1")))
       (with-current-buffer a
@@ -373,6 +374,35 @@ Return (A B C LEFT)."
         (unwind-protect
             (should (eq 'ignore (key-binding (kbd "C-b z"))))
           (define-key rsr/agent-keel-prefix-map (kbd "z") nil))))))
+
+(ert-deftest rsr/agent-keel-kill-pane-ends-the-terminal-and-closes-its-window ()
+  (rsr/agent-keel-layout-test--with
+    (let* ((a (rsr/agent-keel-layout-test--pane "ta" "g1"))
+           (b (rsr/agent-keel-layout-test--pane "tb" "g1"))
+           (asked 0))
+      (set-window-buffer (selected-window) a)
+      (set-window-buffer (split-window-right) b)
+      (let ((before (length (window-list nil 'nomini))))
+        ;; "n" changes nothing.
+        (cl-letf (((symbol-function 'y-or-n-p) (lambda (&rest _) (setq asked (1+ asked)) nil)))
+          (with-selected-window (get-buffer-window a)
+            (rsr/agent-keel-kill-pane)))
+        (should (buffer-live-p a))
+        (should-not (rsr/agent-keel-test--kills))
+        ;; "y" ends the program, as tmux's prefix x does, and asks only once.
+        (setq asked 0)
+        (cl-letf (((symbol-function 'y-or-n-p) (lambda (&rest _) (setq asked (1+ asked)) t))
+                  ((symbol-function 'yes-or-no-p) (lambda (&rest _) (setq asked (1+ asked)) t)))
+          (with-selected-window (get-buffer-window a)
+            (rsr/agent-keel-kill-pane)))
+        (should (= 1 asked))
+        (should-not (buffer-live-p a))
+        (let ((kills (rsr/agent-keel-test--kills)))
+          (should (= 1 (length kills)))
+          (should (equal "ta" (alist-get 'id (car kills))))
+          (should (eq t (alist-get 'forget (car kills)))))
+        (should (= (1- before) (length (window-list nil 'nomini))))
+        (should (get-buffer-window b))))))
 
 (ert-deftest rsr/agent-keel-split-opens-in-the-same-cwd-and-group ()
   (rsr/agent-keel-layout-test--with

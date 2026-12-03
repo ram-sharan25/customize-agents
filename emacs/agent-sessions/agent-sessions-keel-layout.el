@@ -670,11 +670,36 @@ are the other terminals of every group's arrangements."
     (define-key m (kbd "p") #'rsr/agent-keel-previous-arrangement)
     (define-key m (kbd "s") #'rsr/agent-keel-choose)
     (define-key m (kbd "f") #'rsr/agent-keel-sessionizer)
+    (define-key m (kbd "x") #'rsr/agent-keel-kill-pane)
     (define-key m (kbd "C-b") #'rsr/agent-keel-send-prefix)
     m)
   "The C-b prefix inside keel panes.  Add bindings with `define-key' in your config.")
 
 (define-key rsr/agent-keel-pane-mode-map (kbd "C-b") rsr/agent-keel-prefix-map)
+
+(defun rsr/agent-keel-kill-pane ()
+  "End this pane's program and close its window, as tmux's prefix x does.
+Asks once.  Unlike \\[kill-buffer], which offers to leave the terminal running
+with no pane, this always ends it.  The window is closed when another pane is
+on screen to take its place; a pane alone keeps its window."
+  (interactive)
+  (unless (rsr/agent-keel-pane-p)
+    (user-error "Not a keel pane"))
+  (let ((buf (current-buffer))
+        (win (selected-window)))
+    (when (y-or-n-p (format "End %s and its program? " (buffer-name buf)))
+      (with-current-buffer buf
+        (setq-local rsr/agent-keel--detach-only nil)
+        ;; This command asked; the pane's own question must not follow.
+        (setq-local kill-buffer-query-functions nil))
+      (let ((kill-buffer-query-functions nil))
+        (kill-buffer buf))
+      (when (and (window-live-p win)
+                 (seq-some (lambda (w)
+                             (and (not (eq w win))
+                                  (rsr/agent-keel-pane-p (window-buffer w))))
+                           (window-list nil 'nomini)))
+        (ignore-errors (delete-window win))))))
 
 (defun rsr/agent-keel--pane-cwd ()
   "The cwd of this pane's terminal, from one `list' call, else `default-directory'."
