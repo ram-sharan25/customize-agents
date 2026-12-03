@@ -24,6 +24,7 @@
 ;; that would notice it missing — long after this file loaded cleanly.
 (require 'format-spec)
 (require 'agent-sessions-tmux)
+(require 'agent-sessions-keel)
 
 (defconst rsr/agent-sessions--dir
   (file-name-directory (or load-file-name buffer-file-name
@@ -167,14 +168,17 @@ and existing-session identities are never changed by this preference."
 
 (defcustom rsr/agent-sessions-terminal 'vterm
   "Terminal emulator backend used for agent sessions.
-One of `vterm', `eat', `ghostel' or `tmux'.  Only the selected package needs to
-be installed; it is loaded lazily the first time a session terminal is created.
+One of `vterm', `eat', `ghostel', `tmux' or `keel'.  Only the selected package
+needs to be installed; it is loaded lazily the first time a session terminal is created.
 `tmux' opens each terminal as a window in the repository's tmux session (see
-agent-sessions-tmux.el), shown in Emacs through ghostel."
+agent-sessions-tmux.el), shown in Emacs through ghostel.
+`keel' runs each terminal under the keel owner and shows it in a ghostel pane;
+see agent-sessions-keel.el."
   :type '(choice (const :tag "vterm" vterm)
                  (const :tag "eat" eat)
                  (const :tag "ghostel" ghostel)
-                 (const :tag "tmux" tmux)))
+                 (const :tag "tmux" tmux)
+                 (const :tag "keel" keel)))
 
 (defcustom rsr/agent-session-notify-on-attention t
   "When non-nil, show a desktop notification when a session needs attention.
