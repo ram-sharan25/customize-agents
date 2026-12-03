@@ -1,0 +1,280 @@
+;;; agent-sessions-keel-layout.el --- keel groups, the area and arrangements -*- lexical-binding: t -*-
+
+;;; Commentary:
+
+;; A group (the repository, as `rsr/agent-keel-group-of' names it) lives in
+;; one area of the frame: the largest window subtree around a pane window
+;; whose windows all show panes of that group.  Switching group saves the
+;; area's state as the old group's current arrangement and puts the new
+;; group's into the area root, so no window outside the area is touched.
+;; States name panes as "keel:<owner-id>", which survives an Emacs restart.
+
+;;; Code:
+
+(require 'cl-lib)
+(require 'seq)
+(require 'subr-x)
+(require 'agent-sessions-keel)
+
+(declare-function rsr/agent-sessions--create-terminal "agent-sessions")
+(declare-function rsr/agent-tmux-checkout "agent-sessions-tmux")
+(defvar rsr/agent-sessions--tmux-window-options)
+
+(defvar rsr/agent-keel--last-group nil
+  "The group switched to last; the current group when no pane is on screen.")
+(defvar rsr/agent-keel--arrangements (make-hash-table :test 'equal)
+  "Group -> its arrangements, writable `window-state-get' states.")
+(defvar rsr/agent-keel--arrangement-index (make-hash-table :test 'equal)
+  "Group -> the index of its arrangement on screen.")
+
+;;; The area
+
+(defun rsr/agent-keel--pane-window-p (window)
+  "Non-nil when WINDOW is live and shows a pane."
+  (and (window-live-p window) (rsr/agent-keel-pane-p (window-buffer window))))
+
+(defun rsr/agent-keel--pane-windows (&optional frame)
+  "The live windows of FRAME showing panes, most recently used first."
+  (sort (seq-filter #'rsr/agent-keel--pane-window-p (window-list frame 'nomini))
+        (lambda (a b) (> (window-use-time a) (window-use-time b)))))
+
+(defun rsr/agent-keel--group-of-window (window)
+  "The group of the pane WINDOW shows."
+  (buffer-local-value 'rsr/agent-keel--group (window-buffer window)))
+
+(defun rsr/agent-keel-current-group (&optional frame)
+  "The group on screen in FRAME, else the one switched to last."
+  (let ((sel (frame-selected-window frame)))
+    (cond ((rsr/agent-keel--pane-window-p sel) (rsr/agent-keel--group-of-window sel))
+          ((car (rsr/agent-keel--pane-windows frame))
+           (rsr/agent-keel--group-of-window (car (rsr/agent-keel--pane-windows frame))))
+          (t rsr/agent-keel--last-group))))
+
+(defun rsr/agent-keel--subtree-windows (window)
+  "The live windows of the subtree rooted at WINDOW."
+  (if (window-live-p window)
+      (list window)
+    (let ((child (window-child window)) (out nil))
+      (while child
+        (setq out (nconc out (rsr/agent-keel--subtree-windows child))
+              child (window-next-sibling child)))
+      out)))
+
+(defun rsr/agent-keel--area-root (&optional window)
+  "The root of the area around WINDOW, or nil when no pane is on screen.
+WINDOW defaults to the selected window when it shows a pane, else the most
+recently used pane window.  The area is the highest window whose live
+windows all show panes of WINDOW's group; side windows are never in it."
+  (let ((w (or window
+               (and (rsr/agent-keel--pane-window-p (selected-window)) (selected-window))
+               (car (rsr/agent-keel--pane-windows)))))
+    (when (and (rsr/agent-keel--pane-window-p w)
+               (not (window-parameter w 'window-side)))
+      (let ((group (rsr/agent-keel--group-of-window w))
+            (top w)
+            (parent (window-parent w)))
+        (while (and parent
+                    (seq-every-p (lambda (lw)
+                                   (and (rsr/agent-keel--pane-window-p lw)
+                                        (not (window-parameter lw 'window-side))
+                                        (equal (rsr/agent-keel--group-of-window lw) group)))
+                                 (rsr/agent-keel--subtree-windows parent)))
+          (setq top parent parent (window-parent parent)))
+        top))))
+
+(defun rsr/agent-keel--area-window ()
+  "The area root, or with no pane on screen the window a pane would take."
+  (or (rsr/agent-keel--area-root)
+      (let ((w (selected-window)))
+        (if (and (not (window-parameter w 'window-side)) (not (window-minibuffer-p w)))
+            (or (get-mru-window nil nil t) w)
+          (or (get-mru-window nil nil t) (window-main-window))))))
+
+;;; States
+
+(defun rsr/agent-keel--state-rename (state fn)
+  "STATE with each buffer name in it replaced by (FN NAME KIND).
+KIND is `buffer' for a window's buffer, `prev' for its history.  A history
+entry FN maps to nil is dropped."
+  (cond
+   ((not (consp state)) state)
+   ((and (eq (car state) 'buffer) (stringp (cadr state)))
+    (cons 'buffer (cons (funcall fn (cadr state) 'buffer) (cddr state))))
+   ((memq (car state) '(prev-buffers next-buffers))
+    (cons (car state)
+          (delq nil (mapcar (lambda (entry)
+                              (let* ((name (if (consp entry) (car entry) entry))
+                                     (new (and (stringp name) (funcall fn name 'prev))))
+                                (cond ((null new) nil)
+                                      ((consp entry) (cons new (cdr entry)))
+                                      (t new))))
+                            (cdr state)))))
+   (t (let ((out nil) (rest state))
+        (while (consp rest)
+          (push (rsr/agent-keel--state-rename (car rest) fn) out)
+          (setq rest (cdr rest)))
+        (nconc (nreverse out) rest)))))
+
+(defun rsr/agent-keel--state-get (root)
+  "The writable state of window ROOT, panes named \"keel:<owner-id>\"."
+  (rsr/agent-keel--state-rename
+   (window-state-get root t)
+   (lambda (name _kind)
+     (let ((buf (get-buffer name)))
+       (if (rsr/agent-keel-pane-p buf)
+           (concat "keel:" (buffer-local-value 'rsr/agent-keel--id buf))
+         name)))))
+
+(defun rsr/agent-keel--placeholder (id)
+  "A buffer standing in for terminal ID, which the owner no longer has."
+  (let ((buf (get-buffer-create (format "*keel: gone %s*" id))))
+    (with-current-buffer buf
+      (unless (derived-mode-p 'special-mode) (special-mode))
+      (let ((inhibit-read-only t))
+        (erase-buffer)
+        (insert (format "terminal %s is gone (the owner no longer has it)\n" id))))
+    buf))
+
+(defun rsr/agent-keel--state-put (state root)
+  "Put STATE into window ROOT, mapping \"keel:<id>\" names to live panes.
+A terminal with no pane shows as a placeholder; in a window's history it
+is dropped."
+  (window-state-put
+   (rsr/agent-keel--state-rename
+    state
+    (lambda (name kind)
+      (if-let* (((string-prefix-p "keel:" name))
+                (id (substring name 5)))
+          (if-let* ((buf (rsr/agent-keel--buffer-for-owner-id id)))
+              (buffer-name buf)
+            (and (eq kind 'buffer) (buffer-name (rsr/agent-keel--placeholder id))))
+        name)))
+   root 'safe))
+
+;;; Arrangements
+
+(defun rsr/agent-keel--capture-current ()
+  "Store the area's state as the current group's current arrangement."
+  (when-let* ((group (rsr/agent-keel-current-group))
+              (root (rsr/agent-keel--area-root))
+              ((equal (rsr/agent-keel--group-of-window
+                       (car (rsr/agent-keel--subtree-windows root)))
+                      group)))
+    (let ((states (gethash group rsr/agent-keel--arrangements))
+          (index (gethash group rsr/agent-keel--arrangement-index 0))
+          (state (rsr/agent-keel--state-get root)))
+      (if (< index (length states))
+          (setf (nth index states) state)
+        (setq index (length states)
+              states (append states (list state))))
+      (puthash group states rsr/agent-keel--arrangements)
+      (puthash group index rsr/agent-keel--arrangement-index))))
+
+(defun rsr/agent-keel--current-state (group)
+  "GROUP's arrangement on screen, or nil."
+  (nth (gethash group rsr/agent-keel--arrangement-index 0)
+       (gethash group rsr/agent-keel--arrangements)))
+
+(defun rsr/agent-keel-switch-group (group)
+  "Make GROUP the one in the area.  Non-nil when a state was put."
+  (unless (equal group (rsr/agent-keel-current-group))
+    (rsr/agent-keel--capture-current)
+    (setq rsr/agent-keel--last-group group)
+    (when-let* ((state (rsr/agent-keel--current-state group)))
+      (rsr/agent-keel--state-put state (or (rsr/agent-keel--area-root)
+                                           (rsr/agent-keel--area-window)))
+      t)))
+
+(defun rsr/agent-keel--fill (buf root)
+  "Make the subtree ROOT one window showing BUF; return that window."
+  (let ((win (if (window-live-p root)
+                 root
+               (car (rsr/agent-keel--subtree-windows root)))))
+    (set-window-buffer win buf)
+    (unless (eq win root)
+      (window-state-put (window-state-get win t) root 'safe))
+    (get-buffer-window buf)))
+
+(defun rsr/agent-keel-show (buf &optional display)
+  "Show pane BUF in its group's area and select it, unless DISPLAY.
+Returns the window."
+  (let* ((group (buffer-local-value 'rsr/agent-keel--group buf))
+         (before (selected-window))
+         (put (rsr/agent-keel-switch-group group))
+         (root (rsr/agent-keel--area-root))
+         (area (and root (rsr/agent-keel--subtree-windows root)))
+         (win (seq-find (lambda (w) (eq (window-buffer w) buf)) area)))
+    ;; A put state may select one of its windows.
+    (when (and display (window-live-p before))
+      (select-window before))
+    (unless win
+      (setq win
+            (cond
+             ;; The area is another group's and GROUP has no arrangement.
+             ((and area (not put)
+                   (not (equal (rsr/agent-keel--group-of-window (car area)) group)))
+              (rsr/agent-keel--fill buf root))
+             (t (let ((target (cond ((memq (selected-window) area) (selected-window))
+                                    (area (car (sort (copy-sequence area)
+                                                     (lambda (a b) (> (window-use-time a)
+                                                                      (window-use-time b))))))
+                                    (t (rsr/agent-keel--area-window)))))
+                  (window--display-buffer buf target 'reuse nil)
+                  target)))))
+    (unless display (select-window win))
+    (rsr/agent-keel--capture-current)
+    win))
+
+(defun rsr/agent-keel--group-dir (group)
+  "The directory a new shell of GROUP starts in."
+  (or (when-let* ((pane (seq-find (lambda (b) (equal (buffer-local-value 'rsr/agent-keel--group b)
+                                                     group))
+                                  (rsr/agent-keel--panes))))
+        (nth 3 (rsr/agent-tmux-checkout (buffer-local-value 'default-directory pane))))
+      (caar (sqlite-select (rsr/agent-keel--db-ensure)
+                           "SELECT cwd FROM keel_terminals WHERE group_name = ?
+                              ORDER BY updated_at DESC LIMIT 1"
+                           (list group)))
+      default-directory))
+
+(defun rsr/agent-keel-new-arrangement ()
+  "Add an arrangement to the current group: one window, a new shell."
+  (interactive)
+  (rsr/agent-keel--capture-current)
+  (let* ((group (rsr/agent-keel-current-group))
+         (buf (let ((rsr/agent-keel--group-override group)
+                    (rsr/agent-sessions--tmux-window-options '(:silent t)))
+                (rsr/agent-sessions--create-terminal (rsr/agent-keel--group-dir group))))
+         (win (rsr/agent-keel--fill buf (rsr/agent-keel--area-window)))
+         (states (append (gethash group rsr/agent-keel--arrangements)
+                         (list (rsr/agent-keel--state-get win)))))
+    (select-window win)
+    (setq rsr/agent-keel--last-group group)
+    (puthash group states rsr/agent-keel--arrangements)
+    (puthash group (1- (length states)) rsr/agent-keel--arrangement-index)
+    win))
+
+(defun rsr/agent-keel--cycle-arrangement (step)
+  "Put the current group's arrangement STEP away from the one on screen."
+  (rsr/agent-keel--capture-current)
+  (when-let* ((group (rsr/agent-keel-current-group))
+              (states (gethash group rsr/agent-keel--arrangements)))
+    (let ((index (mod (+ step (gethash group rsr/agent-keel--arrangement-index 0))
+                      (length states))))
+      (puthash group index rsr/agent-keel--arrangement-index)
+      (rsr/agent-keel--state-put (nth index states)
+                                 (or (rsr/agent-keel--area-root)
+                                     (rsr/agent-keel--area-window))))))
+
+(defun rsr/agent-keel-next-arrangement ()
+  "Show the current group's next arrangement."
+  (interactive)
+  (rsr/agent-keel--cycle-arrangement 1))
+
+(defun rsr/agent-keel-previous-arrangement ()
+  "Show the current group's previous arrangement."
+  (interactive)
+  (rsr/agent-keel--cycle-arrangement -1))
+
+(provide 'agent-sessions-keel-layout)
+;;; agent-sessions-keel-layout.el ends here

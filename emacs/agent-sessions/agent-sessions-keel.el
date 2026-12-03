@@ -35,6 +35,7 @@
 (declare-function rsr/agent-sessions--folder-hydrate "agent-sessions")
 (declare-function rsr/agent-orchestration--hydrate "agent-sessions")
 (declare-function rsr/agent-keel-restore-layout "agent-sessions-keel")
+(declare-function rsr/agent-keel-show "agent-sessions-keel-layout")
 (declare-function rsr/agent-tmux-checkout "agent-sessions-tmux")
 (declare-function rsr/agent-tmux-session-name "agent-sessions-tmux")
 (declare-function ghostel-window-size "ghostel")
@@ -52,7 +53,6 @@
 (defvar rsr/agent-sessions)
 (defvar rsr/agent-sessions--tmux-window-options)
 (defvar rsr/agent-tmux-unset-environment)
-(defvar rsr/agent-tmux-other-window-action)
 (defvar server-socket-dir)
 (defvar server-name)
 (defvar server-use-tcp)
@@ -437,10 +437,6 @@ Returns the pane."
       (rsr/agent-keel-show buf))
     (rsr/agent-sessions--refresh-if-visible)
     buf))
-
-(defun rsr/agent-keel-show (buf)
-  "Show pane BUF."
-  (pop-to-buffer buf rsr/agent-tmux-other-window-action))
 
 (defun rsr/agent-keel--query-kill ()
   "Ask whether killing this pane also ends its terminal; always allow the kill.

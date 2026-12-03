@@ -26,6 +26,7 @@
 (require 'agent-sessions-spool)
 (require 'agent-sessions-tmux)
 (require 'agent-sessions-keel)
+(require 'agent-sessions-keel-layout)
 
 (defconst rsr/agent-sessions--dir
   (file-name-directory (or load-file-name buffer-file-name
@@ -4517,13 +4518,17 @@ window selected, and count that as looking at the session.  Switching the
 window of a *tmux: S* already on screen changes no Emacs window, so the
 on-screen mark is moved here as well."
   (prog1
-      (if (rsr/agent-tmux-proxy-p buf)
-          (progn
-            (rsr/agent-tmux-show-proxy buf display)
-            (rsr/agent-session--clear-attention buf))
+      (cond
+       ((rsr/agent-tmux-proxy-p buf)
+        (rsr/agent-tmux-show-proxy buf display)
+        (rsr/agent-session--clear-attention buf))
+       ((rsr/agent-keel-pane-p buf)
+        (rsr/agent-keel-show buf display)
+        (rsr/agent-session--clear-attention buf))
+       (t
         (if display
             (display-buffer buf rsr/agent-tmux-other-window-action)
-          (rsr/agent-sessions--pop-to-other-window buf)))
+          (rsr/agent-sessions--pop-to-other-window buf))))
     (rsr/agent-sessions--mark-on-screen-soon)))
 
 (defun rsr/agent-sessions--last-agent-buffer ()
