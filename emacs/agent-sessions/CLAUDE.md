@@ -547,6 +547,62 @@ window (`--display-buffer-here`), never the dashboard. Known lag: a move made
 with tmux's own keys inside `*tmux: S*` isn't stamped until Emacs's next focus
 change, so `C-c i l` may go one agent further back.
 
+## The keel backend — terminals owned outside Emacs
+
+Files: `agent-sessions-keel.el` (the pane, the socket, adoption),
+`agent-sessions-keel-layout.el` (groups, the area, arrangements),
+`agent-sessions-keel-move.el` (tmux <-> keel), `agent-sessions-spool.el` (held
+events). The owner is the separate `keel` program; its protocol is in its own
+`docs/PROTOCOL.md`. `tests/keel/leanness.sh` counts what this backend added.
+
+**Every terminal has a hidden pane, so the rest of the file is unchanged.** As
+with the tmux proxy, everything here keys on a buffer, so each keel terminal
+gets a ghostel buffer (`rsr/agent-keel-pane-p`) fed from the socket. Unlike a
+proxy it is a real terminal buffer: ghostel draws it, there is no `capture-pane`
+read-back and no liveness polling (the owner says when a terminal ends). A pane
+a person is not looking at still exists, hidden, so hooks, mail and
+`emacs-agent` reach it without a window. Killing a pane asks once whether to
+end the terminal too (`rsr/agent-keel--query-kill`): "n" detaches, the terminal
+keeps running under the owner and gets a new hidden pane at once; "y" ends it.
+The question is on the global query hook because a programmatic kill binds that
+hook to nil, and such a kill must never ask. The default of "n" is the point of
+the backend: closing a window never costs a running agent.
+
+**Two ids per terminal: the owner's survives, the dashboard's does not.** The
+owner names a terminal for its life (`rsr/agent-keel--id`). The dashboard id
+(`<emacs-pid>-<counter>`, `rsr/agent-keel--new-id`) is what hooks and mail carry
+and is new after every Emacs restart. `keel_terminals` maps owner id -> the
+identity (agent, title, status) kept in the session log, and the ids a terminal
+had before are kept as *aliases* in `rsr/agent-session-id->buffer`, so a hook or
+a letter addressed to an old id still lands on the new pane. A new id skips any
+id an alias already holds. Layouts name panes `keel:<owner-id>`, the one name
+that outlives a restart.
+
+**A group lives in one area, and only the area is rearranged.** A group (the
+repository) owns the largest window subtree whose windows all show its panes.
+Switching groups saves that subtree as the old group's arrangement and puts the
+new group's into it; no window outside it is touched, so the dashboard and
+magit stay where they are. `o` shows a pane as a *loose* window beside the
+area: it may sit in the subtree but is never recorded, and a switch moves it
+out instead of covering it. Use `--area-windows`, not `--subtree-windows`,
+wherever "the area's windows" is meant.
+
+**Held events are files, written whole, replayed in order.** While Emacs is
+down the hook scripts and `emacs-agent` write the payload to `<spool>/tmp/`
+and rename it onto a name reserved in `hooks/` or `mail/`; the replay at
+startup reads in write order and treats an empty file as still being written.
+Anything new that writes into the spool must do the same. Replay resolves a
+letter's address through the aliases, so mail sent before a restart still finds
+its terminal. An unreachable owner reads as "unknown" (`rsr/agent-keel--call`
+returns nil), never as an error in a hook or a render.
+
+**Leanness is reported, not gated.** The backend adds about 2.1k lines of Lisp
+against the tmux backend's 953, but those lines carry what tmux did through
+other programs (persistence, replay after a reboot, held events, layouts); the
+removal of tmux deletes the rest. `tests/keel/leanness.sh` prints the numbers and
+asserts the old workarounds did not come back (no proxy buffer, no `~view-`
+session, no `env` for PATH, no resurrect hook).
+
 ## Orchestration — an agent spawning and talking to other agents
 
 `bin/emacs-agent` lets an agent start another agent in another worktree and
