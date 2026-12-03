@@ -5080,8 +5080,10 @@ them, a cycle is a poor way to reach a particular one."
 ;; Shared by `F' and `+', so moving a session and placing a new one offer the
 ;; same choices.
 (defun rsr/agent-sessions--folder-occupancy (folders)
-  "Return an alist of FOLDERS' names to their live session counts."
-  (let ((entries (rsr/agent-sessions--live-entries)))
+  "Return an alist of FOLDERS' names to their live session counts.
+A not-running row is not a live session, so it is not counted."
+  (let ((entries (seq-remove (lambda (e) (plist-get e :lost))
+                             (rsr/agent-sessions--live-entries))))
     (mapcar (lambda (folder)
               (cons (plist-get folder :name)
                     (length (rsr/agent-sessions--folder-entries folder entries))))

@@ -2695,6 +2695,16 @@ row, closed by a crash.  `rsr/agent-keel-test--reconcile' makes it lost."
                              (mapcar (lambda (m) (plist-get m :subject))
                                      (rsr/agent-orchestration--pending new-id)))))))))))
 
+(ert-deftest rsr/agent-sessions-folder-occupancy-counts-no-not-running-row ()
+  (cl-letf (((symbol-function 'rsr/agent-sessions--live-entries)
+             (lambda () (list (list :session '(:id "live"))
+                              (list :session '(:id "lost") :lost t))))
+            ((symbol-function 'rsr/agent-sessions--folder-for-session)
+             (lambda (_session) 7)))
+    (should (equal '(("work" . 1))
+                   (rsr/agent-sessions--folder-occupancy
+                    (list (list :id 7 :name "work")))))))
+
 (ert-deftest rsr/agent-keel-mail-to-a-live-terminal-does-not-restart ()
   (rsr/agent-keel-test--with-ghostel
     (rsr/agent-keel-test--with-fake-owner
