@@ -1052,6 +1052,23 @@ backend, and tears everything down (panes, server, directory, database)."
             (should (= 1 (length bufs)))
             (should (eq (rsr/agent-keel--buffer-for-owner-id "88888-5") (car bufs)))))))))
 
+(ert-deftest rsr/agent-keel-sync-skips-live-emacs ()
+  (rsr/agent-keel-test--with-ghostel
+    (rsr/agent-keel-test--with-fake-owner
+      ;; 88888 stands for a second Emacs that is still running.
+      (cl-letf (((symbol-function 'process-attributes)
+                 (lambda (pid) (and (= pid 88888) '((comm . "Emacs"))))))
+        (let ((wt (rsr/agent-keel-test--repo dir)))
+          (rsr/agent-keel-test--log-row "88888-5" "sid-c" wt "other")
+          (sqlite-execute (rsr/agent-keel--db-ensure)
+                          "INSERT INTO keel_terminals (owner_id, id, updated_at)
+                           VALUES ('88888-5', '88888-5', 0)")
+          (rsr/agent-keel-test--add-terminal-in "88888-5" wt)
+          (should (rsr/agent-keel--sync))
+          (should-not (rsr/agent-keel--buffer-for-owner-id "88888-5"))
+          (should-not (rsr/agent-keel-test--viewers-of "88888-5"))
+          (should (equal (plist-get (rsr/agent-keel--recorded "88888-5") :id) "88888-5")))))))
+
 (ert-deftest rsr/agent-keel-sync-marks-restart-as-gone ()
   (rsr/agent-keel-test--with-ghostel
     (rsr/agent-keel-test--with-fake-owner

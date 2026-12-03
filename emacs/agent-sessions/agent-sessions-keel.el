@@ -766,7 +766,8 @@ Terminals another running Emacs holds are left to it.  Returns the new panes."
 (defun rsr/agent-keel--sync ()
   "Bring the panes in line with the owner's terminals; the sync timer's body.
 A changed instance id means the owner restarted: panes on terminals it no
-longer lists read as gone.  Nothing escapes: an unreachable owner is nil."
+longer lists read as gone.  Terminals another running Emacs holds are left
+to it.  Nothing escapes: an unreachable owner is nil."
   (condition-case err
       ;; Not `rsr/agent-keel-list': an empty owner must not read as unreachable.
       (when-let* ((reply (rsr/agent-keel--call '((op . "list")))))
@@ -794,7 +795,8 @@ longer lists read as gone.  Nothing escapes: an unreachable owner is nil."
                     (rsr/agent-keel--reconnect buf)
                     (rsr/agent-keel--record buf info))
                 (push info orphans)))
-            (rsr/agent-keel--take-up (nreverse orphans)))
+            ;; Only `rsr/agent-keel-adopt-all' takes another live Emacs's.
+            (rsr/agent-keel--take-up (nreverse orphans) t))
           (rsr/agent-sessions--refresh-if-visible)
           t))
     (error (message "keel: sync failed: %s" (error-message-string err))
