@@ -877,21 +877,26 @@ A is the pane \"ta\"; b is made from it by C-b \"."
         (should-not (rsr/agent-keel-save-layout))
         (should (equal row (rsr/agent-keel-layout-test--row set)))))))
 
-(ert-deftest rsr/agent-keel-member-missing-from-the-layout-is-added-below ()
+(ert-deftest rsr/agent-keel-member-the-layout-never-held-is-added-below ()
   (rsr/agent-keel-layout-test--with
     (rsr/agent-keel-layout-test--picture)
     (let ((a (rsr/agent-keel-layout-test--a))
           (b (rsr/agent-keel-layout-test--b))
           (c (rsr/agent-keel-layout-test--pane "tc" "g2")))
       (rsr/agent-keel-save-layout)
+      ;; b hidden, then n joins from a: the set is never whole on screen.
       (delete-window (get-buffer-window b))
-      ;; b is hidden, so this keeps the layout of a above b.
-      (should-not (rsr/agent-keel-save-layout))
-      (rsr/agent-keel-layout-test--from (get-buffer-window a) c)
-      (rsr/agent-keel-layout-test--from (get-buffer-window c) b)
-      (should (rsr/agent-keel-layout-test--a-above-b-p a b))
-      (should (eq (window-buffer (selected-window)) b))
-      (should (= 3 (length (window-list nil 'nomini)))))))
+      (let ((n (with-current-buffer a (rsr/agent-keel-split-below))))
+        (should-not (rsr/agent-keel-save-layout))
+        (rsr/agent-keel-layout-test--from (get-buffer-window a) c)
+        (should (equal (list "*scratch*" (buffer-name c)) (rsr/agent-keel-layout-test--shown)))
+        (rsr/agent-keel-layout-test--from (get-buffer-window c) a)
+        (should (equal (list "*scratch*" (buffer-name a) (buffer-name b) (buffer-name n))
+                       (rsr/agent-keel-layout-test--shown)))
+        (should (rsr/agent-keel-layout-test--a-above-b-p a b))
+        (should (eq (window-next-sibling (window-parent (get-buffer-window a)))
+                    (get-buffer-window n)))
+        (should (eq (window-buffer (selected-window)) a))))))
 
 (ert-deftest rsr/agent-keel-set-survives-an-emacs-restart ()
   (rsr/agent-keel-layout-test--with
@@ -907,8 +912,9 @@ A is the pane \"ta\"; b is made from it by C-b \"."
                   set)))
       (let ((right (split-window-right)))
         (set-window-buffer right a)
-        (set-window-buffer (let ((window-combination-limit t)) (split-window-below nil right)) b))
-      (rsr/agent-keel-save-layout)
+        (set-window-buffer (let ((window-combination-limit t)) (split-window-below nil right)) b)
+        (puthash set (window-parent (get-buffer-window b)) rsr/agent-keel--set-places))
+      (should (rsr/agent-keel-save-layout))
       (let ((rsr/agent-keel--detach-only t)
             (kill-buffer-query-functions nil))
         (kill-buffer a)
@@ -916,7 +922,7 @@ A is the pane \"ta\"; b is made from it by C-b \"."
       (rsr/agent-keel-test--cancel-timers)
       (delete-other-windows)
       ;; A new Emacs remembers no place.
-      (clrhash rsr/agent-keel--set-roots)
+      (clrhash rsr/agent-keel--set-places)
       (let ((a2 (rsr/agent-keel-layout-test--pane "ta" "g1"))
             (b2 (rsr/agent-keel-layout-test--pane bid "g1")))
         (should (equal '("*scratch*") (rsr/agent-keel-layout-test--shown)))
@@ -927,7 +933,7 @@ A is the pane \"ta\"; b is made from it by C-b \"."
         (should (equal set (rsr/agent-keel-set-of b2)))
         ;; The put recorded the place, so a window put in it by hand is kept.
         (let ((place (window-parent (get-buffer-window a2))))
-          (should (eq place (gethash set rsr/agent-keel--set-roots)))
+          (should (eq place (gethash set rsr/agent-keel--set-places)))
           (with-selected-window (get-buffer-window a2)
             (set-window-buffer (split-window-right) (get-buffer-create "file.txt")))
           (should (eq place (rsr/agent-keel--set-place set)))
@@ -944,7 +950,7 @@ A is the pane \"ta\"; b is made from it by C-b \"."
         (set-window-buffer (split-window-right) (get-buffer-create "file.txt")))
       (should (rsr/agent-keel--set-place set))
       ;; As after a restart, with the windows still laid out so.
-      (clrhash rsr/agent-keel--set-roots)
+      (clrhash rsr/agent-keel--set-places)
       (should-not (rsr/agent-keel--set-place set))
       (should-not (rsr/agent-keel-save-layout))
       ;; Collapsed by hand and put again, it has its place back.
@@ -952,7 +958,7 @@ A is the pane \"ta\"; b is made from it by C-b \"."
       (rsr/agent-keel-layout-test--from (get-buffer-window a) c)
       (rsr/agent-keel-layout-test--from (get-buffer-window c) a)
       (should (rsr/agent-keel--set-place set))
-      (should (gethash set rsr/agent-keel--set-roots))
+      (should (gethash set rsr/agent-keel--set-places))
       (kill-buffer "file.txt"))))
 
 (ert-deftest rsr/agent-keel-dashboard-pick-inside-a-set-takes-the-place ()
@@ -998,14 +1004,16 @@ A is the pane \"ta\"; b is made from it by C-b \"."
         (rsr/agent-keel-layout-test--from (get-buffer-window a) c)
         (should (equal (list (buffer-name b) "*notes*" (buffer-name c))
                        (rsr/agent-keel-layout-test--shown)))
-        ;; b alone, in a window that never held the set while one of its
-        ;; place still stands, is no place: the saved layout is kept.
-        (should-not (rsr/agent-keel--set-place set))
+        ;; b alone is the place, wherever it is; a and d are hidden, so
+        ;; the saved layout is kept.
+        (should (eq (get-buffer-window b) (rsr/agent-keel--set-place set)))
         (should-not (rsr/agent-keel-save-layout))
         (should (equal row (rsr/agent-keel-layout-test--row set)))
+        ;; d opened: the set comes back together around b, c stays.
         (rsr/agent-keel-layout-test--from (get-buffer-window c) d)
-        (should (equal (list (buffer-name b) "*notes*" (buffer-name d))
+        (should (equal (list (buffer-name a) (buffer-name b) (buffer-name d) "*notes*" (buffer-name c))
                        (rsr/agent-keel-layout-test--shown)))
+        (should (eq (window-buffer (selected-window)) d))
         (should (equal row (rsr/agent-keel-layout-test--row set)))))))
 
 (defun rsr/agent-keel-layout-test--once-each-p ()
