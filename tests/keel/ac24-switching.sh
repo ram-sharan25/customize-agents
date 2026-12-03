@@ -5,7 +5,8 @@
 # RET on A brings it back as it was left; RET on a pane that is showing
 # elsewhere selects that window.  AC8: the chooser lists repositories and
 # terminals, and a repository shows the pane last used there (and its set).
-# AC7: C-b n / C-b c / C-b x leave a set; RET and C-x 0 bring members back.
+# AC7: C-b n / C-b c / C-b x leave a set; after C-x 0, RET on the shown member
+# jumps to it and RET on the hidden one brings the pair back.
 # AC7a: a hand-placed window beside a member goes and comes with the set, as
 # the set was last saved whole.
 . "$(dirname "$0")/lib.sh"
@@ -113,11 +114,19 @@ echo "$cands" | grep -q 'terminal' || fail AC24 "AC8: no terminals in the choose
 echo "$cands" | grep -q 'group' && fail AC24 "AC8: the chooser still lists a group entry"
 
 # --- AC7: leaving a set ----------------------------------------------------
-# a set of three in alpha (two C-b " from A) and a lone T
+# a set of three in alpha (two C-b " from A) and a lone T.  A is still in a
+# set with S from AC1: C-b x on S ends S, and A, left alone, leaves the set.
+# T is made first: a new shell is shown where the user is, which in the set
+# would take its whole place.
+ev '(progn (fset (quote y-or-n-p) (lambda (&rest _) t)) (fset (quote yes-or-no-p) (lambda (&rest _) t)) t)' >/dev/null
+pane_key "$bs" "C-b x"
+wait_for '! keel_ids | grep -qx "$os"' 10 || fail AC24 "AC7: C-b x left S's terminal in the owner's list"
+sleep 1
+[ "$(set_of "$ba")" = nil ] || fail AC24 "AC7: A is still in a set after S ended: $(set_of "$ba")"
+new_shell "$keel_dir/alpha" || fail AC24 "no shell T in alpha"; bt=$buf
 layout; open_right "$sa"
 split_below "$ba"; b1=$buf
 split_below "$ba"; b2=$buf
-new_shell "$keel_dir/alpha" || fail AC24 "no shell T in alpha"; bt=$buf
 three=$(sorted_of "$ba" "$b1" "$b2")
 [ "$(sorted_panes)" = "$three" ] || fail AC24 "AC7: the set of three is not on screen: [$(shown_panes)]"
 notes0=$(notes_rec); box0=$(place_box); n3=$(wcount)
@@ -135,21 +144,19 @@ bn=$buf; sn=$sid
 dash_goto "$sn" || fail AC24 "AC7: the new shell has no row"
 pick_window "$bn"; ret "$sa"
 [ "$(sorted_panes)" = "$three" ] || fail AC24 "AC7: RET on A shows [$(shown_panes)], wanted the three"
-ev '(progn (fset (quote y-or-n-p) (lambda (&rest _) t)) (fset (quote yes-or-no-p) (lambda (&rest _) t)) t)' >/dev/null
 pane_key "$ba" "C-b x"
 wait_for '! keel_ids | grep -qx "$oa"' 10 || fail AC24 "AC7: C-b x left A's terminal in the owner's list"
 sleep 0.5
 [ "$(sorted_panes)" = "$(sorted_of "$b1" "$b2")" ] || fail AC24 "AC7: after C-b x [$(shown_panes)] are shown, wanted $b1 and $b2"
 [ "$(place_box)" = "$box0" ] || fail AC24 "AC7: the two panes do not fill the place: $(place_box) vs $box0"
-# C-x 0 on one, RET on the other: both back
+# C-x 0 on one: RET on the member still shown only jumps to it; RET on the
+# hidden one brings both back in that window, the asked one selected.
 s1=$(row_id "$b1"); s2=$(row_id "$b2")
 ev "(progn (delete-window (get-buffer-window \"$b1\" t)) t)" >/dev/null
 [ "$(shown_panes)" = "$b2" ] || fail AC24 "AC7: C-x 0 left [$(shown_panes)], wanted $b2"
 pick_window "$b2"; ret "$s2"
-[ "$(sorted_panes)" = "$(sorted_of "$b1" "$b2")" ] || fail AC24 "AC7: RET on the shown member shows [$(shown_panes)], wanted both"
-# RET on the hidden one while the other is on screen: both in that window, the asked one selected
-ev "(progn (delete-window (get-buffer-window \"$b1\" t)) t)" >/dev/null
-[ "$(shown_panes)" = "$b2" ] || fail AC24 "AC7: second C-x 0 left [$(shown_panes)], wanted $b2"
+[ "$(shown_panes)" = "$b2" ] || fail AC24 "AC7: RET on the shown member shows [$(shown_panes)], wanted $b2 only"
+[ "$(selected_buf)" = "$b2" ] || fail AC24 "AC7: RET on the shown member selected $(selected_buf)"
 pick_window "$b2"; ret "$s1"
 [ "$(sorted_panes)" = "$(sorted_of "$b1" "$b2")" ] || fail AC24 "AC7: RET on the hidden one shows [$(shown_panes)], wanted both"
 [ "$(selected_buf)" = "$b1" ] || fail AC24 "AC7: the cursor is in $(selected_buf), wanted $b1"
@@ -159,6 +166,8 @@ sleep 1.5
 [ "$(set_of "$b2")" = nil ] || fail AC24 "AC7: the last pane is still in a set: $(set_of "$b2")"
 
 # --- AC7a: the hand-placed window ----------------------------------------
+# A ended in AC7 (C-b x); a new shell of alpha stands in for it.
+new_shell "$keel_dir/alpha" || fail AC24 "no new shell A in alpha"; ba=$buf; sa=$sid
 layout; open_right "$sa"
 split_below "$ba"; bs=$buf
 ev_with '(progn (select-window (get-buffer-window "@S@" t)) (split-window-right) (other-window 1)
