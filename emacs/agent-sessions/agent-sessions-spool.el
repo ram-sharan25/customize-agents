@@ -5,8 +5,10 @@
 ;; replayed in the order they were written.
 
 (require 'subr-x)
+(require 'seq)
 
 (declare-function rsr/agent-hook-notify "agent-sessions")
+(declare-function rsr/agent-orchestration-send "agent-sessions")
 
 (defcustom rsr/agent-sessions-spool-directory
   (or (getenv "EMACS_AGENT_SPOOL")
@@ -37,10 +39,22 @@
     (rename-file file (expand-file-name (file-name-nondirectory file) dir) t)))
 
 (defun rsr/agent-sessions-spool--deliver-mail (file)
-  "Deliver the mail in FILE.  Task 22 replaces this."
-  (message "agent-sessions-spool: no mail delivery yet, holding %s"
-           (file-name-nondirectory file))
-  (rsr/agent-sessions-spool--fail file))
+  "Deliver the mail in FILE: seven base64 lines, from to type subject body files report.
+A result starting with \"Sent\" deletes FILE; anything else moves it to failed/."
+  (let* ((lines (with-temp-buffer
+                  (insert-file-contents file)
+                  (split-string (buffer-string) "\n")))
+         (fields (and (>= (length lines) 7)
+                      (mapcar #'base64-decode-string (seq-take lines 7)))))
+    (unless fields (error "Not a spooled mail file"))
+    (let ((result (apply #'rsr/agent-orchestration-send
+                         (mapcar (lambda (f) (decode-coding-string f 'utf-8))
+                                 fields))))
+      (if (string-prefix-p "Sent" result)
+          (delete-file file)
+        (message "agent-sessions-spool: mail %s not delivered: %s"
+                 (file-name-nondirectory file) result)
+        (rsr/agent-sessions-spool--fail file)))))
 
 (defun rsr/agent-sessions-spool--each (sub handler)
   "Call HANDLER on each file in SUB; a failure moves the file to failed/.

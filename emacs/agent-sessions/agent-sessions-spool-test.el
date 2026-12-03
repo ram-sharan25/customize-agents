@@ -75,3 +75,24 @@
 
 (provide 'agent-sessions-spool-test)
 ;;; agent-sessions-spool-test.el ends here
+
+(ert-deftest rsr/agent-sessions-spool-delivers-mail ()
+  (let* ((dir (make-temp-file "spool-test-" t))
+         (rsr/agent-sessions-spool-directory dir)
+         (enc (lambda (s) (base64-encode-string s t)))
+         (content (concat (mapconcat enc '("1-2" "1-1" "status" "S" "B" "" "") "\n") "\n"))
+         (f (rsr/agent-sessions-spool-test--put dir "mail" "m1" content))
+         (calls nil)
+         (result "Sent status to 1-1"))
+    (unwind-protect
+        (cl-letf (((symbol-function 'rsr/agent-orchestration-send)
+                   (lambda (&rest args) (push args calls) result)))
+          (should (equal '(0 . 1) (rsr/agent-sessions-spool-replay)))
+          (should (equal calls '(("1-2" "1-1" "status" "S" "B" "" ""))))
+          (should-not (file-exists-p f))
+          (setq result "No live or resumable agent session for recipient 1-1")
+          (setq f (rsr/agent-sessions-spool-test--put dir "mail" "m2" content))
+          (rsr/agent-sessions-spool-replay)
+          (should-not (file-exists-p f))
+          (should (file-exists-p (expand-file-name "failed/m2" dir))))
+      (delete-directory dir t))))

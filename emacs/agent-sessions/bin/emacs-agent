@@ -48,11 +48,27 @@ unquote() {
 /g' -e 's/\\t/	/g' -e 's/\\"/"/g' -e 's/\\\\/\\/g'
 }
 
-# call ELISP -> prints the returned string; non-zero only when Emacs is unreachable.
+spool=${EMACS_AGENT_SPOOL:-$HOME/.emacs.d/agent-sessions-spool}
+
+reachable() { emacsclient -e t >/dev/null 2>&1; }
+
+# call ELISP -> prints the returned string.  When emacsclient fails it prints
+# emacsclient's own message and returns 3 if Emacs is unreachable, 4 if Emacs
+# answered with an error.  Callers that can wait or queue handle 3; the rest
+# go through `call_or_die'.
 call() {
-  reply=$(emacsclient -e "$1" 2>&1) ||
-    die "could not reach Emacs: $reply"
+  reply=$(emacsclient -e "$1" 2>&1) || {
+    printf '%s' "$reply"
+    if reachable; then return 4; else return 3; fi
+  }
   unquote "$reply"
+}
+
+# For verbs that cannot do anything without Emacs.
+call_or_die() {
+  out_=$(call "$1"); rc_=$?
+  [ "$rc_" -eq 0 ] || die "could not reach Emacs: $out_"
+  printf '%s\n' "$out_"
 }
 
 # An entry point's failures come back as text, so recognise the shapes that
@@ -99,13 +115,30 @@ while [ $# -gt 0 ]; do
 done
 
 do_send() { # do_send TO TYPE SUBJECT BODY FILES REPORT
-  out=$(call "(rsr/agent-orchestration-send \"$(esc "$EMACS_AGENT_SESSION_ID")\" \"$(esc "$1")\" \"$(esc "$2")\" \"$(esc "$3")\" \"$(esc "$4")\" \"$(esc "$5")\" \"$(esc "$6")\")")
-  report "$out" 'Sent*'
+  out=$(call "(rsr/agent-orchestration-send \"$(esc "$EMACS_AGENT_SESSION_ID")\" \"$(esc "$1")\" \"$(esc "$2")\" \"$(esc "$3")\" \"$(esc "$4")\" \"$(esc "$5")\" \"$(esc "$6")\")"); rc=$?
+  case "$rc" in
+    0) report "$out" 'Sent*' ;;
+    3) queue_mail "$@" ;;
+    *) die "could not reach Emacs: $out" ;;
+  esac
+}
+
+# Emacs is down: park the mail for the spool replay at its next start.
+queue_mail() { # queue_mail TO TYPE SUBJECT BODY FILES REPORT
+  mkdir -p -- "$spool/mail" || die "cannot create $spool/mail"
+  f=$(mktemp "$spool/mail/m.XXXXXXXX") || die "cannot write to $spool/mail"
+  {
+    for v in "$EMACS_AGENT_SESSION_ID" "$1" "$2" "$3" "$4" "$5" "$6"; do
+      printf '%s' "$v" | base64 | tr -d '\n'
+      printf '\n'
+    done
+  } > "$f" || die "cannot write $f"
+  printf 'Queued %s to %s: Emacs is not reachable; it will be delivered when Emacs is back\n' "$2" "$1"
 }
 
 do_check() { # do_check TYPES CONSUME -> prints "messages: N" and the messages
   consume=t; [ -n "$2" ] || consume=nil
-  call "(rsr/agent-orchestration-check \"$(esc "$EMACS_AGENT_SESSION_ID")\" \"$(esc "$1")\" $consume)"
+  call_or_die "(rsr/agent-orchestration-check \"$(esc "$EMACS_AGENT_SESSION_ID")\" \"$(esc "$1")\" $consume)"
 }
 
 do_wait_check() { # do_wait_check STOP-TYPES -> state line, then all messages
@@ -120,7 +153,18 @@ wait_messages_of() { printf '%s\n' "$1" | sed '1d'; }
 poll() { # poll STOP-TYPES TIMEOUT INTERVAL
   started=$(date +%s)
   while :; do
-    out=$(do_wait_check "$1")
+    out=$(do_wait_check "$1"); rc=$?
+    if [ "$rc" -eq 4 ]; then die "could not reach Emacs: $out"; fi
+    if [ "$rc" -eq 3 ]; then
+      now=$(date +%s)
+      elapsed=$((now - started))
+      [ "$elapsed" -lt "$2" ] || {
+        echo "emacs-agent: Emacs was not reachable for ${elapsed}s" >&2
+        return 1
+      }
+      sleep "$3"
+      continue
+    fi
     state=$(wait_state_of "$out")
     messages=$(wait_messages_of "$out")
     case "$state" in
@@ -157,10 +201,11 @@ case "$verb" in
 
   spawn)
     need_session
+    reachable || die "Emacs is not running; cannot spawn a worker (start Emacs, then retry)"
     [ -n "$type_" ] || die "spawn needs --type (claude, codex, pi, agy)"
     [ -n "$worktree" ] || die "spawn needs --worktree DIR (see 'emacs-agent worktrees')"
     [ -n "$task" ] || die "spawn needs --task TEXT or --task-file FILE"
-    out=$(call "(rsr/agent-orchestration-spawn \"$(esc "$EMACS_AGENT_SESSION_ID")\" \"$(esc "$type_")\" \"$(esc "$worktree")\" \"$(esc "$task")\" \"$(esc "$title")\" \"$(esc "$model")\")")
+    out=$(call_or_die "(rsr/agent-orchestration-spawn \"$(esc "$EMACS_AGENT_SESSION_ID")\" \"$(esc "$type_")\" \"$(esc "$worktree")\" \"$(esc "$task")\" \"$(esc "$title")\" \"$(esc "$model")\")")
     report "$out" 'Spawned*'
     ;;
 
@@ -211,12 +256,12 @@ case "$verb" in
 
   list)
     need_session
-    call "(rsr/agent-orchestration-list \"$(esc "$EMACS_AGENT_SESSION_ID")\")"
+    call_or_die "(rsr/agent-orchestration-list \"$(esc "$EMACS_AGENT_SESSION_ID")\")"
     ;;
 
   worktrees)
     need_session
-    out=$(call "(rsr/agent-orchestration-worktrees \"$(esc "$EMACS_AGENT_SESSION_ID")\")")
+    out=$(call_or_die "(rsr/agent-orchestration-worktrees \"$(esc "$EMACS_AGENT_SESSION_ID")\")")
     report "$out" 'repo:*'
     ;;
 

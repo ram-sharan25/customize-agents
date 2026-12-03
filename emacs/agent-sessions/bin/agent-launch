@@ -31,7 +31,9 @@
 #
 # How the window opens: Emacs first, when one is reachable (it gives the new
 # session a tracked id, a dashboard row and `emacs-share'), else a plain tmux
-# window in the caller's tmux session, else nothing (exit 2).
+# window in the caller's tmux session, else nothing (exit 2).  Outside tmux
+# (a keel terminal has no TMUX) there is no tmux fallback: it dies at once.
+# Inside tmux the fallback stays until the tmux removal.
 # Facts this relies on (verified 2026-10-28, tmux 3.7c), from open-window.sh:
 #   * `tmux display-message' without -t reports the attached CLIENT's active
 #     pane, so the caller is identified through $TMUX_PANE.
@@ -263,6 +265,12 @@ fi
 via=tmux; window=""; index="?"
 elisp_esc() { printf '%s' "$1" | sed -e 's/\\/\\\\/g' -e 's/"/\\"/g'; }
 elisp_unquote() { printf '%s' "$1" | sed -e 's/^"//' -e 's/"$//' -e 's/\\"/"/g' -e 's/\\\\/\\/g'; }
+# Outside tmux (a keel terminal carries no TMUX) there is no fallback, so say
+# so and stop; inside tmux, note that plain tmux is tried next.
+emacs_down() {
+  [ -n "$session" ] || die "Emacs is not running (no Emacs answered); nothing opened" 2
+  printf 'agent-launch: %s; opening with plain tmux\n' "$1" >&2
+}
 open_through_emacs() {
   command -v emacsclient >/dev/null 2>&1 || return 1
   child_parent=""; opener=""
@@ -275,13 +283,13 @@ open_through_emacs() {
 \"$(elisp_esc "$cwd")\" \"$(elisp_esc "$name")\" \"$(elisp_esc "$attach")\" \
 \"$(elisp_esc "$title")\" \"$(elisp_esc "$cmd")\" \"$(elisp_esc "$child_env")\" \
 $detached \"$(elisp_esc "${attach_label:-brief}")\" \"$(elisp_esc "$opener")\")" 2>&1) || {
-    printf 'agent-launch: Emacs did not answer (%s); opening with plain tmux\n' "$reply" >&2
+    emacs_down "Emacs did not answer ($reply)"
     return 1
   }
   reply=$(elisp_unquote "$reply")
   case "$reply" in
     Opened\ @*) ;;
-    *) printf 'agent-launch: Emacs declined (%s); opening with plain tmux\n' "$reply" >&2
+    *) emacs_down "Emacs declined ($reply)"
        return 1 ;;
   esac
   window=$(printf '%s' "$reply" | cut -d' ' -f2)
@@ -290,7 +298,7 @@ $detached \"$(elisp_esc "${attach_label:-brief}")\" \"$(elisp_esc "$opener")\")"
 }
 
 if ! open_through_emacs; then
-  [ -n "$session" ] || die "no Emacs answered and this is not inside tmux; nothing opened" 2
+  [ -n "$session" ] || die "Emacs is not running (no Emacs answered); nothing opened" 2
   tmux has-session -t "=$session" 2>/dev/null || die "tmux session '$session' not found"
   set -- env
   for v in $unset_vars; do set -- "$@" -u "$v"; done
