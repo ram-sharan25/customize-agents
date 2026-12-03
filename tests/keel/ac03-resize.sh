@@ -11,6 +11,9 @@ scrub tmux -L "$KEEL_TMUX_SOCKET" resize-window -t e -x 100 -y 30 || fail AC3 "r
 # the owner's size follows the pane's window
 wait_for '[ "$(keel_cols "$id")" -lt 100 ] && [ "$(keel_cols "$id")" -gt 50 ]' 10 \
   || fail AC3 "the owner's size did not change: $(keel list)"
+# ...and is exactly the window's, not merely another size.
+wait_for '[ "$(keel_rows "$id") $(keel_cols "$id")" = "$(win_size "$buf")" ]' 10 \
+  || fail AC3 "the terminal is $(keel_rows "$id") $(keel_cols "$id"), its window $(win_size "$buf")"
 rows=$(keel_rows "$id"); cols=$(keel_cols "$id")
 ev "(rsr/agent-sessions--terminal-send (get-buffer \"$buf\") \"stty size\")" >/dev/null
 wait_for 'pane_text "$id" | grep -q "^$rows $cols\$"' 10 || { pane_text "$id" >&2; fail AC3 "stty size in the pane is not '$rows $cols'"; }

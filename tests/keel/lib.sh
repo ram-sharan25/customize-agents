@@ -249,6 +249,14 @@ start_claude() {
   wait_for "[ \"\$(row_field $3 status)\" = stopped ]" 60
 }
 
+# win_size BUF: "ROWS COLS" of the window showing the pane BUF, as the
+# adapter computes it for a resize (what `stty size' must say), or "no window".
+win_size() {
+  ev "(let ((w (get-buffer-window (get-buffer \"$1\") t)))
+        (if (not w) \"no window\"
+          (let ((s (rsr/agent-keel--window-size w))) (format \"%d %d\" (cdr s) (car s)))))" | tr -d '"'
+}
+
 # pane_count OID REGEX: how many times REGEX matches in the whole pane text.
 pane_count() {
   ev "(let ((b (rsr/agent-keel--buffer-for-owner-id \"$1\")))
