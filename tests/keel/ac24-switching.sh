@@ -97,13 +97,9 @@ ev_with '(progn (select-window (get-buffer-window "@A@" t)) (select-window keel-
 pick_window "$ba"; ret "$sb"
 [ "$(shown_panes)" = "$bb" ] || fail AC24 "AC8: B did not replace the set: [$(shown_panes)]"
 rec_b=$(rec_of "$bb")
-ev '(progn (defvar keel-test-cands nil)
-           (defun keel-test-capture (_p coll &rest _) (setq keel-test-cands (all-completions "" coll)))
-           (advice-add (quote completing-read) :before (function keel-test-capture)) t)' >/dev/null
 stub_read "repository alpha"
 ev '(progn (select-window keel-test-notes) (rsr/agent-keel-choose) t)' >/dev/null; sleep 0.5
 unstub_read
-ev '(advice-remove (quote completing-read) (function keel-test-capture))' >/dev/null
 # the set comes back in the window the chooser was used from; B stays
 [ "$(sorted_panes)" = "$(sorted_of "$ba" "$bs" "$bb")" ] || fail AC24 "AC8: the chooser shows [$(shown_panes)], wanted A, S and B"
 [ "$(shown notes.txt)" = nil ] || fail AC24 "AC8: the set did not go into the notes window"

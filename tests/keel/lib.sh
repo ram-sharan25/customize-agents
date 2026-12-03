@@ -473,11 +473,14 @@ pick_split() {
 }
 
 # stub_read VALUE / unstub_read: completing-read returns VALUE (an advice
-# reading keel-test-read) until unstubbed.
+# reading keel-test-read) until unstubbed; the candidates it was given are
+# kept in keel-test-cands.
 stub_read() {
   ev_with '(progn (defvar keel-test-read nil)
                   (setq keel-test-read "@V@")
+                  (defvar keel-test-cands nil)
                   (defun keel-test-read-advice (orig &rest args)
+                    (setq keel-test-cands (all-completions "" (nth 1 args)))
                     (if keel-test-read keel-test-read (apply orig args)))
                   (advice-add (quote completing-read) :around (function keel-test-read-advice))
                   t)' V "$(elisp_str "$1")" >/dev/null
