@@ -367,20 +367,28 @@ dash_goto() {
                    (and (rsr/agent-sessions--goto-session-id "@S@") t))' S "$1")" = t ]
 }
 
-# dash_key SID KEY: dash_goto, then KEY's command with the dashboard's window selected.
+# dash_select: select the dashboard's window (showing it when it has none).
+# Point must move after this: a window keeps its own point, so a goto done
+# before select-window is undone by it and RET lands on a heading.
+dash_select() {
+  ev '(progn (select-window (or (get-buffer-window "*Agent Sessions*" t)
+                                (progn (switch-to-buffer "*Agent Sessions*") (selected-window))))
+             t)' >/dev/null
+}
+
+# dash_key SID KEY: select the dashboard's window, point on SID's row, then KEY's command.
 dash_key() {
+  dash_select
   dash_goto "$1" || return 1
-  ev_with '(let ((w (or (get-buffer-window "*Agent Sessions*" t)
-                        (progn (switch-to-buffer "*Agent Sessions*") (selected-window)))))
-             (select-window w)
-             (with-current-buffer "*Agent Sessions*"
-               (call-interactively (key-binding (kbd "@K@"))))
+  ev_with '(with-current-buffer "*Agent Sessions*"
+             (call-interactively (key-binding (kbd "@K@")))
              t)' K "$(elisp_str "$2")" >/dev/null
 }
 
 # dash_heading_key NAME KEY: point on the first repository or folder heading
 # whose line contains NAME, then KEY's command; fails when there is none.
 dash_heading_key() {
+  dash_select
   [ "$(ev_with '(with-current-buffer "*Agent Sessions*"
                    (goto-char (point-min))
                    (let (found)
@@ -392,11 +400,8 @@ dash_heading_key() {
                              (setq found t)
                            (forward-line 1))))
                      found))' N "$(elisp_str "$1")")" = t ] || return 1
-  ev_with '(let ((w (or (get-buffer-window "*Agent Sessions*" t)
-                        (progn (switch-to-buffer "*Agent Sessions*") (selected-window)))))
-             (select-window w)
-             (with-current-buffer "*Agent Sessions*"
-               (call-interactively (key-binding (kbd "@K@"))))
+  ev_with '(with-current-buffer "*Agent Sessions*"
+             (call-interactively (key-binding (kbd "@K@")))
              t)' K "$(elisp_str "$2")" >/dev/null
 }
 

@@ -65,16 +65,7 @@ layout() {
              (display-buffer-in-side-window (get-buffer \"$DASH\") '((side . left) (slot . 0)))
              t)" >/dev/null
 }
-# dash_do SID KEY: select the dashboard's window, then point on SID's row, then KEY.
-# (dash_key moves point before selecting the window, and a window keeps its own
-# point, so RET would land on the heading.)
-dash_do() {
-  ev_with '(let ((w (get-buffer-window "*Agent Sessions*" t)))
-             (select-window w)
-             (and (rsr/agent-sessions--goto-session-id "@S@")
-                  (progn (call-interactively (key-binding (kbd "@K@"))) t)))' S "$1" K "$2" >/dev/null
-}
-ret() { dash_do "$1" RET; sleep 0.5; }
+ret() { dash_key "$1" RET; sleep 0.5; }
 # show the pane of row SID in the right-hand place
 open_right() { pick_window '*scratch*'; ret "$1"; }
 notes_rec() { rec_of notes.txt; }
@@ -121,7 +112,7 @@ done
 [ "$(notes_rec)" = "$notes0" ] || fail AC24 "AC1: reopening the set changed the notes window"
 
 # RET on B while B is showing elsewhere: o puts B beside, RET selects it.
-pick_split "$ba"; dash_do "$sb" o; sleep 0.5
+pick_split "$ba"; dash_key "$sb" o; sleep 0.5
 [ "$(shown "$bb")" = t ] || fail AC24 "AC1: o did not show B"
 n1=$(wcount)
 pick_window "$bb"; ret "$sb"
