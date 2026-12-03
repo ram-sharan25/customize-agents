@@ -1,8 +1,8 @@
 ;;; agent-sessions-keel-test.el --- Tests for the keel backend  -*- lexical-binding: t; -*-
 
 ;; The owner is faked: a local socket server in this Emacs speaks the keel
-;; protocol (JSON lines, then framed bytes after `attach'), so nothing here
-;; touches a real owner.
+;; protocol of keel's docs/PROTOCOL.md (JSON lines, then framed bytes after
+;; `attach'), so nothing here touches a real owner.
 
 (require 'ert)
 (require 'cl-lib)
@@ -12,7 +12,6 @@
 
 ;; Defined by a later task; special here so the macro's `let' binds it dynamically.
 (defvar rsr/agent-sessions-spool-directory)
-(defvar rsr/agent-keel--detach-only)
 
 (defvar rsr/agent-keel-test--terminals nil
   "Terminals the fake lists, each an alist with the TerminalInfo keys.")
@@ -21,13 +20,24 @@
 (defvar rsr/agent-keel-test--inputs nil
   "(ID . BYTES) for each `write' request and `i' frame, oldest first.")
 (defvar rsr/agent-keel-test--sizes nil
-  "(ID COLS ROWS) for each `resize' request and `s' frame.")
+  "(ID COLS ROWS) for each `resize' request and `s' frame received.")
 (defvar rsr/agent-keel-test--replay nil
-  "Alist ID -> list of (TYPE . PAYLOAD) frames sent before `r' on attach.")
+  "Alist ID -> list of (TYPE . PAYLOAD) frames: the kept output of `attach'.")
 (defvar rsr/agent-keel-test--instance "fake-1")
 (defvar rsr/agent-keel-test--viewers nil
   "(ID . PROCESS) for each attached connection.")
+(defvar rsr/agent-keel-test--typists nil
+  "(ID . PROCESS): the viewer of each terminal that typed last.")
 (defvar rsr/agent-keel-test--counter 0)
+
+(defconst rsr/agent-keel-test--keys
+  '(("start" op cmd cwd cols rows id env file history)
+    ("list" op)
+    ("write" op id b64)
+    ("attach" op id)
+    ("resize" op id cols rows)
+    ("kill" op id forget))
+  "The keys each verb accepts; any other key is a bad request.")
 
 (defun rsr/agent-keel-test--put (term key value)
   "TERM with KEY set to VALUE."
@@ -47,13 +57,28 @@
                     tm))
                 rsr/agent-keel-test--terminals)))
 
+(defun rsr/agent-keel-test--info (tm)
+  "TM as the owner reports it, with its live viewer count."
+  (rsr/agent-keel-test--put
+   tm 'viewers (length (rsr/agent-keel-test--viewers-of (alist-get 'id tm)))))
+
+(defun rsr/agent-keel-test--viewers-of (id)
+  "The live viewer processes of terminal ID."
+  (delq nil (mapcar (lambda (v)
+                      (and (equal (car v) id) (process-live-p (cdr v)) (cdr v)))
+                    rsr/agent-keel-test--viewers)))
+
 (defun rsr/agent-keel-test--frame (type payload)
   "One wire frame: TYPE char, 4-byte big-endian length, PAYLOAD (unibyte)."
   (let ((n (length payload)))
-    (concat (string-to-unibyte type)
+    (concat (string-to-unibyte (string type))
             (unibyte-string (logand (ash n -24) 255) (logand (ash n -16) 255)
                             (logand (ash n -8) 255) (logand n 255))
             payload)))
+
+(defun rsr/agent-keel-test--size-payload (cols rows)
+  "The payload of an `s' frame: JSON [COLS,ROWS]."
+  (format "[%d,%d]" cols rows))
 
 (defun rsr/agent-keel-test--send (proc obj)
   "Send OBJ to PROC as one JSON line."
@@ -73,9 +98,8 @@
   (let ((bytes (if (multibyte-string-p payload)
                    (encode-coding-string payload 'utf-8)
                  payload)))
-    (dolist (v rsr/agent-keel-test--viewers)
-      (when (and (equal (car v) id) (process-live-p (cdr v)))
-        (process-send-string (cdr v) (rsr/agent-keel-test--frame type bytes))))))
+    (dolist (p (rsr/agent-keel-test--viewers-of id))
+      (process-send-string p (rsr/agent-keel-test--frame type bytes)))))
 
 (defun rsr/agent-keel-test--wait (predicate &optional seconds)
   "Run `accept-process-output' until PREDICATE is non-nil or SECONDS pass."
@@ -86,145 +110,187 @@
       (setq value (funcall predicate)))
     value))
 
+(defun rsr/agent-keel-test--set-size (id cols rows)
+  "Give terminal ID the size COLS x ROWS and tell its viewers, as the owner does.
+Nothing happens when it is ended or the size is the same."
+  (let ((tm (rsr/agent-keel-test--term id)))
+    (unless (or (alist-get 'exit tm)
+                (and (eql (alist-get 'cols tm) cols) (eql (alist-get 'rows tm) rows)))
+      (rsr/agent-keel-test--update id 'cols cols)
+      (rsr/agent-keel-test--update id 'rows rows)
+      (rsr/agent-keel-test--push id ?s (rsr/agent-keel-test--size-payload cols rows)))))
+
+(defun rsr/agent-keel-test--end (id status)
+  "End terminal ID with exit STATUS and send its viewers `x'."
+  (let ((tm (rsr/agent-keel-test--term id)))
+    (unless (alist-get 'exit tm)
+      (rsr/agent-keel-test--update id 'alive :json-false)
+      (rsr/agent-keel-test--update id 'exit status)
+      (rsr/agent-keel-test--push id ?x (number-to-string status)))))
+
 (defun rsr/agent-keel-test--attach (proc req)
-  "Handle an `attach' REQ on PROC: reply, then size, replay, `r' and title."
+  "Handle an `attach' REQ on PROC: the reply, then `s', the replay, `r', `x'."
   (let* ((id (alist-get 'id req))
          (tm (rsr/agent-keel-test--term id)))
     (if (not tm)
-        (rsr/agent-keel-test--send proc (rsr/agent-keel-test--err "no such terminal"))
+        (progn (rsr/agent-keel-test--send proc (rsr/agent-keel-test--err "no such terminal"))
+               (delete-process proc))
+      ;; The reply is list's facts plus ok; its viewers does not count this one.
       (rsr/agent-keel-test--send
-       proc (rsr/agent-keel-test--ok (cons 'terminal tm)
-                                     (cons 'instance rsr/agent-keel-test--instance)))
+       proc (cons '(ok . t) (rsr/agent-keel-test--info tm)))
       (process-put proc :keel-viewer id)
       (push (cons id proc) rsr/agent-keel-test--viewers)
       (process-send-string
        proc (rsr/agent-keel-test--frame
-             ?s (format "%d,%d" (alist-get 'cols tm) (alist-get 'rows tm))))
+             ?s (rsr/agent-keel-test--size-payload (alist-get 'cols tm)
+                                                   (alist-get 'rows tm))))
       (dolist (f (alist-get id rsr/agent-keel-test--replay nil nil #'equal))
         (process-send-string
          proc (rsr/agent-keel-test--frame (car f) (cdr f))))
       (process-send-string proc (rsr/agent-keel-test--frame ?r ""))
-      (when (alist-get 'title tm)
+      (when-let* ((status (alist-get 'exit tm)))
         (process-send-string
-         proc (rsr/agent-keel-test--frame
-               ?t (encode-coding-string (alist-get 'title tm) 'utf-8)))))))
+         proc (rsr/agent-keel-test--frame ?x (number-to-string status)))))))
+
+(defun rsr/agent-keel-test--bad-keys (op req)
+  "The keys of REQ that verb OP does not accept."
+  (let ((allowed (cdr (assoc op rsr/agent-keel-test--keys))))
+    (seq-remove (lambda (k) (memq k allowed)) (mapcar #'car req))))
 
 (defun rsr/agent-keel-test--handle (proc req)
-  "Answer request REQ on PROC."
+  "Answer request REQ on PROC.  Every verb but a good `attach' closes after."
   (setq rsr/agent-keel-test--requests
         (append rsr/agent-keel-test--requests (list req)))
   (let* ((op (alist-get 'op req))
          (id (alist-get 'id req))
-         (tm (and id (rsr/agent-keel-test--term id))))
-    (pcase op
-      ("start"
-       (cl-incf rsr/agent-keel-test--counter)
-       (let* ((n rsr/agent-keel-test--counter)
-              (id (or id (format "k-fake-%d" n))))
-         (setq rsr/agent-keel-test--terminals
-               (append rsr/agent-keel-test--terminals
-                       (list `((id . ,id) (pid . ,(+ 4242 n)) (alive . t)
-                               (cwd . ,(alist-get 'cwd req))
-                               (start_dir . ,(alist-get 'cwd req))
-                               (cmd . ,(alist-get 'cmd req))
-                               (cols . ,(alist-get 'cols req))
-                               (rows . ,(alist-get 'rows req))
-                               (viewers . 0) (title . nil) (fullscreen . nil)
-                               (kept_bytes . 0)
-                               (file . ,(format "/fake/%s.raw" id))))))
-         (rsr/agent-keel-test--send proc (rsr/agent-keel-test--ok (cons 'id id)))))
-      ("list"
-       (rsr/agent-keel-test--send
-        proc (rsr/agent-keel-test--ok
-              (cons 'terminals (or rsr/agent-keel-test--terminals []))
-              (cons 'instance rsr/agent-keel-test--instance))))
-      ("write"
-       (if (not tm)
-           (rsr/agent-keel-test--send proc (rsr/agent-keel-test--err "no such terminal"))
-         (setq rsr/agent-keel-test--inputs
-               (append rsr/agent-keel-test--inputs
-                       (list (cons id (base64-decode-string
-                                       (or (alist-get 'b64 req) ""))))))
-         (rsr/agent-keel-test--send proc (rsr/agent-keel-test--ok))))
-      ("resize"
-       (if (not tm)
-           (rsr/agent-keel-test--send proc (rsr/agent-keel-test--err "no such terminal"))
-         (rsr/agent-keel-test--update id 'cols (alist-get 'cols req))
-         (rsr/agent-keel-test--update id 'rows (alist-get 'rows req))
-         (setq rsr/agent-keel-test--sizes
-               (append rsr/agent-keel-test--sizes
-                       (list (list id (alist-get 'cols req) (alist-get 'rows req)))))
-         (rsr/agent-keel-test--send proc (rsr/agent-keel-test--ok))))
-      ("kill"
-       (cond
-        ((not tm)
-         (rsr/agent-keel-test--send proc (rsr/agent-keel-test--err "no such terminal")))
-        (t
-         (if (eq (alist-get 'forget req) t)
+         (tm (and id (rsr/agent-keel-test--term id)))
+         (bad (and (assoc op rsr/agent-keel-test--keys)
+                   (rsr/agent-keel-test--bad-keys op req))))
+    (cond
+     ((not (assoc op rsr/agent-keel-test--keys))
+      (rsr/agent-keel-test--send proc (rsr/agent-keel-test--err "unknown op")))
+     (bad
+      (rsr/agent-keel-test--send
+       proc (rsr/agent-keel-test--err (format "bad request: unknown field %s" (car bad)))))
+     ((equal op "attach") (rsr/agent-keel-test--attach proc req))
+     (t
+      (pcase op
+        ("start"
+         (cl-incf rsr/agent-keel-test--counter)
+         (let* ((n rsr/agent-keel-test--counter)
+                (id (or id (format "k-fake-%d" n))))
+           (if tm
+               (rsr/agent-keel-test--send proc (rsr/agent-keel-test--err "id in use"))
+             (setq rsr/agent-keel-test--terminals
+                   (append rsr/agent-keel-test--terminals
+                           (list `((id . ,id) (alive . t) (exit . nil)
+                                   (cmd . ,(vconcat (alist-get 'cmd req)))
+                                   (start_dir . ,(alist-get 'cwd req))
+                                   (cwd . ,(alist-get 'cwd req))
+                                   (pid . ,(+ 4242 n))
+                                   (cols . ,(alist-get 'cols req))
+                                   (rows . ,(alist-get 'rows req))
+                                   (viewers . 0) (title . nil)
+                                   (fullscreen . :json-false) (kept_bytes . 0)
+                                   (file . ,(format "/fake/%s.raw" id))))))
+             (rsr/agent-keel-test--send proc (rsr/agent-keel-test--ok (cons 'id id))))))
+        ("list"
+         (rsr/agent-keel-test--send
+          proc (rsr/agent-keel-test--ok
+                (cons 'instance rsr/agent-keel-test--instance)
+                (cons 'terminals (or (mapcar #'rsr/agent-keel-test--info
+                                             rsr/agent-keel-test--terminals)
+                                     [])))))
+        ("write"
+         (if (not tm)
+             (rsr/agent-keel-test--send proc (rsr/agent-keel-test--err "no such terminal"))
+           (setq rsr/agent-keel-test--inputs
+                 (append rsr/agent-keel-test--inputs
+                         (list (cons id (base64-decode-string
+                                         (or (alist-get 'b64 req) ""))))))
+           (rsr/agent-keel-test--send proc (rsr/agent-keel-test--ok))))
+        ("resize"
+         (if (not tm)
+             (rsr/agent-keel-test--send proc (rsr/agent-keel-test--err "no such terminal"))
+           (setq rsr/agent-keel-test--sizes
+                 (append rsr/agent-keel-test--sizes
+                         (list (list id (alist-get 'cols req) (alist-get 'rows req)))))
+           (rsr/agent-keel-test--set-size id (alist-get 'cols req) (alist-get 'rows req))
+           (rsr/agent-keel-test--send proc (rsr/agent-keel-test--ok))))
+        ("kill"
+         (if (not tm)
+             (rsr/agent-keel-test--send proc (rsr/agent-keel-test--err "no such terminal"))
+           ;; SIGHUP ends the program: 128 + 1.
+           (rsr/agent-keel-test--end id 129)
+           (when (eq (alist-get 'forget req) t)
              (setq rsr/agent-keel-test--terminals
                    (seq-remove (lambda (x) (equal (alist-get 'id x) id))
-                               rsr/agent-keel-test--terminals))
-           (rsr/agent-keel-test--update id 'alive nil)
-           (rsr/agent-keel-test--update id 'exit 129))
-         (rsr/agent-keel-test--send proc (rsr/agent-keel-test--ok)))))
-      ("attach" (rsr/agent-keel-test--attach proc req))
-      (_ (rsr/agent-keel-test--send
-          proc (rsr/agent-keel-test--err (format "unknown op %s" op)))))))
+                               rsr/agent-keel-test--terminals)))
+           (rsr/agent-keel-test--send proc (rsr/agent-keel-test--ok)))))))
+    (unless (process-get proc :keel-viewer)
+      (delete-process proc))))
+
+(defun rsr/agent-keel-test--viewer-frame (proc type payload)
+  "Act on a frame of TYPE with PAYLOAD from viewer PROC, as the owner does."
+  (let ((id (process-get proc :keel-viewer)))
+    (pcase type
+      (?i (setq rsr/agent-keel-test--inputs
+                (append rsr/agent-keel-test--inputs (list (cons id payload))))
+          (setf (alist-get id rsr/agent-keel-test--typists nil nil #'equal) proc)
+          (when-let* ((wanted (process-get proc :keel-wanted)))
+            (process-put proc :keel-wanted nil)
+            (rsr/agent-keel-test--set-size id (car wanted) (cadr wanted))))
+      (?s (pcase (ignore-errors (json-parse-string payload :array-type 'list))
+            (`(,c ,r)
+             (setq rsr/agent-keel-test--sizes
+                   (append rsr/agent-keel-test--sizes (list (list id c r))))
+             ;; The size rule: the viewer that typed last wins.
+             (let ((typist (alist-get id rsr/agent-keel-test--typists nil nil #'equal)))
+               (if (or (null typist) (eq typist proc)
+                       (= 1 (length (rsr/agent-keel-test--viewers-of id))))
+                   (progn (process-put proc :keel-wanted nil)
+                          (rsr/agent-keel-test--set-size id c r))
+                 (process-put proc :keel-wanted (list c r))))))))))
 
 (defun rsr/agent-keel-test--parse-frames (proc)
-  "Consume complete `i' and `s' frames buffered on PROC."
+  "Consume complete frames buffered on viewer PROC."
   (let ((buf (or (process-get proc :keel-buf) ""))
-        (id (process-get proc :keel-viewer))
         (more t))
     (while (and more (>= (length buf) 5))
       (let ((n (+ (ash (aref buf 1) 24) (ash (aref buf 2) 16)
                   (ash (aref buf 3) 8) (aref buf 4))))
         (if (< (length buf) (+ 5 n))
             (setq more nil)
-          (let ((payload (substring buf 5 (+ 5 n))))
-            (pcase (aref buf 0)
-              (?i (setq rsr/agent-keel-test--inputs
-                        (append rsr/agent-keel-test--inputs
-                                (list (cons id payload)))))
-              (?s (when (string-match "\\([0-9]+\\),\\([0-9]+\\)" payload)
-                    (let ((c (string-to-number (match-string 1 payload)))
-                          (r (string-to-number (match-string 2 payload))))
-                      (rsr/agent-keel-test--update id 'cols c)
-                      (rsr/agent-keel-test--update id 'rows r)
-                      (setq rsr/agent-keel-test--sizes
-                            (append rsr/agent-keel-test--sizes
-                                    (list (list id c r))))))))
-            (setq buf (substring buf (+ 5 n)))))))
+          (let ((type (aref buf 0))
+                (payload (substring buf 5 (+ 5 n))))
+            (setq buf (substring buf (+ 5 n)))
+            (process-put proc :keel-buf buf)
+            (rsr/agent-keel-test--viewer-frame proc type payload)))))
     (process-put proc :keel-buf buf)))
 
 (defun rsr/agent-keel-test--filter (proc chunk)
   "Process filter for a fake-owner connection PROC given CHUNK."
-  (let ((buf (concat (or (process-get proc :keel-buf) "") chunk)))
-    (process-put proc :keel-buf buf)
-    (if (process-get proc :keel-viewer)
-        (rsr/agent-keel-test--parse-frames proc)
-      (while (string-match "\n" buf)
-        (let ((line (substring buf 0 (match-beginning 0))))
-          (setq buf (substring buf (match-end 0)))
-          (process-put proc :keel-buf buf)
-          (rsr/agent-keel-test--handle
-           proc (json-parse-string (decode-coding-string line 'utf-8)
-                                   :object-type 'alist :array-type 'list
-                                   :null-object nil :false-object nil))
-          ;; An attach turns the rest of the stream into frames.
-          (when (process-get proc :keel-viewer)
-            (setq buf (process-get proc :keel-buf))
-            (rsr/agent-keel-test--parse-frames proc)
-            (setq buf ""))))
-      (unless (process-get proc :keel-viewer)
-        (process-put proc :keel-buf buf)))))
+  (process-put proc :keel-buf (concat (or (process-get proc :keel-buf) "") chunk))
+  (if (process-get proc :keel-viewer)
+      (rsr/agent-keel-test--parse-frames proc)
+    (let ((buf (process-get proc :keel-buf)))
+      ;; One request per connection; frames may follow an attach at once.
+      (when-let* ((nl (string-search "\n" buf)))
+        (process-put proc :keel-buf (substring buf (1+ nl)))
+        (rsr/agent-keel-test--handle
+         proc (json-parse-string (decode-coding-string (substring buf 0 nl) 'utf-8)
+                                 :object-type 'alist :array-type 'list
+                                 :null-object nil :false-object nil))
+        (when (process-get proc :keel-viewer)
+          (rsr/agent-keel-test--parse-frames proc))))))
 
 (defun rsr/agent-keel-test--sentinel (proc _event)
-  "Drop PROC from the viewers when it closes."
+  "Detach PROC when it closes: forget it, its wanted size, its claim to typing."
   (unless (process-live-p proc)
     (setq rsr/agent-keel-test--viewers
-          (seq-remove (lambda (v) (eq (cdr v) proc))
-                      rsr/agent-keel-test--viewers))))
+          (seq-remove (lambda (v) (eq (cdr v) proc)) rsr/agent-keel-test--viewers))
+    (setq rsr/agent-keel-test--typists
+          (seq-remove (lambda (v) (eq (cdr v) proc)) rsr/agent-keel-test--typists))))
 
 (defmacro rsr/agent-keel-test--with-fake-owner (&rest body)
   "Run BODY against a fake keel owner on a throwaway socket.
@@ -246,6 +312,7 @@ backend, and tears everything down (panes, server, directory, database)."
           (rsr/agent-keel-test--replay nil)
           (rsr/agent-keel-test--instance "fake-1")
           (rsr/agent-keel-test--viewers nil)
+          (rsr/agent-keel-test--typists nil)
           (rsr/agent-keel-test--counter 0)
           (server (make-network-process
                    :name "keel-fake-owner" :server t :family 'local
@@ -268,13 +335,14 @@ backend, and tears everything down (panes, server, directory, database)."
        (delete-directory dir t))))
 
 (defun rsr/agent-keel-test--add-terminal (id)
-  "Add a plain terminal ID to the fake."
+  "Add a plain running terminal ID to the fake."
   (setq rsr/agent-keel-test--terminals
         (append rsr/agent-keel-test--terminals
-                (list `((id . ,id) (pid . 4242) (alive . t) (cwd . "/tmp")
-                        (start_dir . "/tmp") (cmd . nil) (cols . 80) (rows . 24)
-                        (viewers . 0) (title . nil) (fullscreen . nil)
-                        (kept_bytes . 0) (file . ,(format "/fake/%s.raw" id)))))))
+                (list `((id . ,id) (alive . t) (exit . nil) (cmd . ["/bin/zsh"])
+                        (start_dir . "/tmp") (cwd . "/tmp") (pid . 4242)
+                        (cols . 80) (rows . 24) (viewers . 0) (title . nil)
+                        (fullscreen . :json-false) (kept_bytes . 0)
+                        (file . ,(format "/fake/%s.raw" id)))))))
 
 ;;; Socket client
 
@@ -302,6 +370,192 @@ backend, and tears everything down (panes, server, directory, database)."
 (ert-deftest rsr/agent-keel-backend-is-a-choice ()
   (should (member '(const :tag "keel" keel)
                   (cdr (get 'rsr/agent-sessions-terminal 'custom-type)))))
+
+;;; The pane
+
+(defmacro rsr/agent-keel-test--with-ghostel (&rest body)
+  "Run BODY, or skip the test when ghostel's native module is missing."
+  (declare (indent 0) (debug t))
+  `(progn
+     (unless (and (require 'ghostel nil t) (fboundp 'ghostel--new))
+       (ert-skip "no ghostel module"))
+     ,@body))
+
+(defun rsr/agent-keel-test--attached (id replay)
+  "Add terminal ID with REPLAY to the fake, attach a pane, return it replayed."
+  (rsr/agent-keel-test--add-terminal id)
+  (setf (alist-get id rsr/agent-keel-test--replay nil nil #'equal) replay)
+  (let ((buf (rsr/agent-keel-attach id)))
+    (should (buffer-live-p buf))
+    (should (rsr/agent-keel-test--wait
+             (lambda () (not (buffer-local-value 'rsr/agent-keel--replaying buf)))))
+    buf))
+
+(defun rsr/agent-keel-test--text (buf)
+  "BUF's text after drawing its screen."
+  (rsr/agent-keel-sync-screen buf)
+  (with-current-buffer buf (buffer-string)))
+
+(defun rsr/agent-keel-test--input-frames (id)
+  "The input frames received for ID."
+  (mapcar #'cdr (seq-filter (lambda (x) (equal (car x) id))
+                            rsr/agent-keel-test--inputs)))
+
+(ert-deftest rsr/agent-keel-attach-replays-then-lives ()
+  (rsr/agent-keel-test--with-ghostel
+    (rsr/agent-keel-test--with-fake-owner
+      (let ((buf (rsr/agent-keel-test--attached
+                  "t1" '((?s . "[40,10]") (?o . "hello\r\n")))))
+        (with-current-buffer buf
+          (should (derived-mode-p 'ghostel-mode))
+          (should rsr/agent-keel-pane-mode)
+          (should (rsr/agent-keel-pane-p))
+          (should (equal (ghostel-terminal-size) '(40 . 10)))
+          (should (= rsr/agent-keel--pid 4242))
+          (should (equal default-directory (file-name-as-directory "/tmp"))))
+        (should (string-search "hello" (rsr/agent-keel-test--text buf)))
+        (rsr/agent-keel-test--push "t1" ?o "world\r\n")
+        (should (rsr/agent-keel-test--wait
+                 (lambda () (string-search "world" (rsr/agent-keel-test--text buf)))))))))
+
+(ert-deftest rsr/agent-keel-attach-unreachable-is-nil ()
+  (rsr/agent-keel-test--with-ghostel
+    (let ((rsr/agent-keel-socket "/nonexistent-keel-dir/none.sock")
+          (before (length (buffer-list))))
+      (should-not (rsr/agent-keel-attach "t1"))
+      (should (= before (length (buffer-list)))))))
+
+(ert-deftest rsr/agent-keel-typing-becomes-input-frames ()
+  (rsr/agent-keel-test--with-ghostel
+    (rsr/agent-keel-test--with-fake-owner
+      (let ((buf (rsr/agent-keel-test--attached "t1" '((?o . "\e[?2004h$ ")))))
+        (with-current-buffer buf (ghostel-send-string "ls\r"))
+        (should (rsr/agent-keel-test--wait
+                 (lambda () (member '("t1" . "ls\r") rsr/agent-keel-test--inputs))))
+        (with-current-buffer buf (ghostel-paste-string "a\nb"))
+        (should (rsr/agent-keel-test--wait
+                 (lambda () (= 2 (length (rsr/agent-keel-test--input-frames "t1"))))))
+        (let ((paste (cadr (rsr/agent-keel-test--input-frames "t1"))))
+          (should (string-prefix-p "\e[200~" paste))
+          (should (string-search "a" paste))
+          (should (string-search "b" paste)))))))
+
+(ert-deftest rsr/agent-keel-replay-drops-replies-and-side-effects ()
+  (rsr/agent-keel-test--with-ghostel
+    (rsr/agent-keel-test--with-fake-owner
+      (let ((buf (rsr/agent-keel-test--attached
+                  "t1" '((?o . "\e[6n\e]777;notify;T;B\a\a")))))
+        (accept-process-output nil 0.1)
+        (should-not (rsr/agent-keel-test--input-frames "t1"))
+        (with-current-buffer buf
+          (should (local-variable-p 'ghostel-notification-functions))
+          (should-not ghostel-notification-functions)
+          (should (equal ghostel-bell-functions
+                         (default-value 'ghostel-bell-functions))))
+        (rsr/agent-keel-test--push "t1" ?o "\e[6n")
+        (should (rsr/agent-keel-test--wait
+                 (lambda () (rsr/agent-keel-test--input-frames "t1"))))
+        (should (string-prefix-p "\e[" (car (rsr/agent-keel-test--input-frames "t1"))))))))
+
+(ert-deftest rsr/agent-keel-title-and-exit-frames ()
+  (rsr/agent-keel-test--with-ghostel
+    (rsr/agent-keel-test--with-fake-owner
+      (let ((buf (rsr/agent-keel-test--attached "t1" nil)))
+        (rsr/agent-keel-test--push "t1" ?t "my title")
+        (should (rsr/agent-keel-test--wait
+                 (lambda () (equal (buffer-local-value 'rsr/agent-session-title buf)
+                                   "my title"))))
+        (rsr/agent-keel-test--push "t1" ?x "3")
+        (should (rsr/agent-keel-test--wait
+                 (lambda () (buffer-local-value 'rsr/agent-keel--exit buf))))
+        (with-current-buffer buf
+          (should (= rsr/agent-keel--exit 3))
+          (should-not ghostel--pty-out-function))))))
+
+(ert-deftest rsr/agent-keel-attach-to-ended-terminal-ends-pane ()
+  (rsr/agent-keel-test--with-ghostel
+    (rsr/agent-keel-test--with-fake-owner
+      (rsr/agent-keel-test--add-terminal "t0")
+      (rsr/agent-keel-test--end "t0" 0)
+      (let ((buf (rsr/agent-keel-test--attached "t0" '((?o . "bye\r\n")))))
+        (should (rsr/agent-keel-test--wait
+                 (lambda () (buffer-local-value 'rsr/agent-keel--exit buf))))
+        (with-current-buffer buf (should-not ghostel--pty-out-function))
+        (should (string-search "bye" (rsr/agent-keel-test--text buf)))))))
+
+(defun rsr/agent-keel-test--last-size (id)
+  "The last (COLS . ROWS) the fake received for ID."
+  (when-let* ((s (car (last (seq-filter (lambda (x) (equal (car x) id))
+                                        rsr/agent-keel-test--sizes)))))
+    (cons (nth 1 s) (nth 2 s))))
+
+(ert-deftest rsr/agent-keel-last-typed-window-wins ()
+  (rsr/agent-keel-test--with-ghostel
+    (rsr/agent-keel-test--with-fake-owner
+      (save-window-excursion
+        (delete-other-windows)
+        (let* ((buf (rsr/agent-keel-test--attached "t1" nil))
+               (wide (selected-window))
+               (narrow (progn (set-window-buffer wide buf)
+                              (split-window-right))))
+          (window-resize narrow (- (/ (window-total-width narrow) 2)) t)
+          (should (< (window-body-width narrow) (window-body-width wide)))
+          (let ((wide-size (rsr/agent-keel--window-size wide))
+                (smallest (with-current-buffer buf (ghostel-window-size))))
+            (should-not (equal wide-size smallest))
+            ;; Typed into the wide window: its size wins over the smallest.
+            (select-window wide)
+            (with-current-buffer buf
+              (let ((this-command 'ghostel--self-insert))
+                (rsr/agent-keel--note-typing)))
+            (setq rsr/agent-keel-test--sizes nil)
+            (ghostel-fit-window narrow)
+            (should (rsr/agent-keel-test--wait
+                     (lambda () (rsr/agent-keel-test--last-size "t1"))))
+            (should (equal (rsr/agent-keel-test--last-size "t1") wide-size))
+            ;; Nobody typed: what ghostel passed goes through.
+            (with-current-buffer buf (setq rsr/agent-keel--last-typed-window nil))
+            (setq rsr/agent-keel-test--sizes nil)
+            (ghostel-fit-window wide)
+            (should (rsr/agent-keel-test--wait
+                     (lambda () (rsr/agent-keel-test--last-size "t1"))))
+            (should (equal (rsr/agent-keel-test--last-size "t1") smallest))))))))
+
+(ert-deftest rsr/agent-keel-replies-do-not-mark-typing ()
+  (rsr/agent-keel-test--with-ghostel
+    (rsr/agent-keel-test--with-fake-owner
+      (save-window-excursion
+        (delete-other-windows)
+        (let* ((buf (rsr/agent-keel-test--attached "t1" nil))
+               (other (split-window-right)))
+          (set-window-buffer (selected-window) buf)
+          (set-window-buffer other (get-buffer-create "*scratch*"))
+          (select-window other)
+          (rsr/agent-keel-test--push "t1" ?o "\e[6n")
+          (should (rsr/agent-keel-test--wait
+                   (lambda () (rsr/agent-keel-test--input-frames "t1"))))
+          (should-not (buffer-local-value 'rsr/agent-keel--last-typed-window buf)))))))
+
+(ert-deftest rsr/agent-keel-detach-on-kill-keeps-fake-terminal ()
+  (rsr/agent-keel-test--with-ghostel
+    (rsr/agent-keel-test--with-fake-owner
+      (let ((buf (rsr/agent-keel-test--attached "t1" nil)))
+        (should (rsr/agent-keel-test--viewers-of "t1"))
+        (let ((kill-buffer-query-functions nil)) (kill-buffer buf))
+        (should (rsr/agent-keel-test--wait
+                 (lambda () (null (rsr/agent-keel-test--viewers-of "t1")))))
+        (should-not (seq-find (lambda (r) (equal (alist-get 'op r) "kill"))
+                              rsr/agent-keel-test--requests))
+        (should (rsr/agent-keel-test--term "t1"))))))
+
+(ert-deftest rsr/agent-keel-fake-speaks-the-protocol ()
+  (rsr/agent-keel-test--with-fake-owner
+    (rsr/agent-keel-test--add-terminal "t1")
+    ;; An unknown key is a bad request, not ignored.
+    (should-error (rsr/agent-keel--call '((op . "list") (verbose . t)))
+                  :type 'rsr/agent-keel-error)
+    (should (rsr/agent-keel--call '((op . "kill") (id . "t1") (forget . t))))
+    (should-not (rsr/agent-keel-list))))
 
 (provide 'agent-sessions-keel-test)
 ;;; agent-sessions-keel-test.el ends here
