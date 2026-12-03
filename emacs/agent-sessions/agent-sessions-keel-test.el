@@ -882,6 +882,28 @@ backend, and tears everything down (panes, server, directory, database)."
             (should (equal (plist-get (rsr/agent-keel--recorded id) :id)
                            (buffer-local-value 'rsr/agent-session-id again)))))))))
 
+(ert-deftest rsr/agent-keel-detach-leaves-one-open-row-and-no-alias ()
+  (rsr/agent-keel-test--with-ghostel
+    (rsr/agent-keel-test--with-fake-owner
+      (cl-letf (((symbol-function 'process-attributes) #'ignore))
+        (let* ((buf (rsr/agent-keel-test--open (rsr/agent-keel-test--repo dir)))
+               (id (buffer-local-value 'rsr/agent-session-id buf))
+               (rsr/agent-sessions--last-focused-buffer buf))
+          ;; Detached once already: it carries an earlier id as an alias.
+          (with-current-buffer buf (setq-local rsr/agent-session--previous-id "old-1"))
+          (puthash "old-1" buf rsr/agent-session-id->buffer)
+          (cl-letf (((symbol-function 'yes-or-no-p) (lambda (&rest _) nil)))
+            (kill-buffer buf))
+          (should-not (gethash "old-1" rsr/agent-session-id->buffer))
+          (should-not (eq rsr/agent-sessions--last-focused-buffer buf))
+          (should (rsr/agent-keel-test--wait
+                   (lambda () (rsr/agent-keel--buffer-for-owner-id id))))
+          ;; One terminal, one open row in the log.
+          (should (equal (sqlite-select (rsr/agent-sessions--db)
+                                        "SELECT count(*) FROM sessions WHERE closed_at IS NULL")
+                         '((1))))
+          (should (equal (cadr (rsr/agent-keel-test--closed id)) "superseded")))))))
+
 (defun rsr/agent-keel-test--hook (id event &optional sid)
   "Deliver hook EVENT of a Claude with session SID to terminal ID."
   (let ((file (make-temp-file "keel-hook-")))

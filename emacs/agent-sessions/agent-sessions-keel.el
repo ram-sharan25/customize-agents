@@ -30,6 +30,7 @@
 (declare-function rsr/agent-session--cleanup "agent-sessions")
 (declare-function rsr/agent-sessions--log-update "agent-sessions")
 (declare-function rsr/agent-sessions--log-close-row "agent-sessions")
+(declare-function rsr/agent-sessions--log-supersede "agent-sessions")
 (declare-function rsr/agent-sessions--emacs-alive-p "agent-sessions")
 (declare-function rsr/agent-sessions--buffer-repo-info "agent-sessions")
 (declare-function rsr/agent-sessions--folder-hydrate "agent-sessions")
@@ -54,6 +55,7 @@
 (defvar rsr/agent-session-id->buffer)
 (defvar rsr/agent-session-counter)
 (defvar rsr/agent-sessions)
+(defvar rsr/agent-sessions--last-focused-buffer)
 (defvar rsr/agent-sessions-db-file)
 (defvar rsr/agent-sessions--db)
 (defvar rsr/agent-sessions--tmux-window-options)
@@ -561,8 +563,13 @@ Runs before `rsr/agent-session--cleanup'.  An unreachable owner is ignored."
   (if rsr/agent-keel--detach-only
       (progn
         (ignore-errors (rsr/agent-keel--record (current-buffer)))
+        (let ((buf (current-buffer)))
+          ;; Its own id and every alias: none may resolve to a dead buffer.
+          (maphash (lambda (k v) (when (eq v buf) (remhash k rsr/agent-session-id->buffer)))
+                   rsr/agent-session-id->buffer)
+          (when (eq rsr/agent-sessions--last-focused-buffer buf)
+            (setq rsr/agent-sessions--last-focused-buffer nil)))
         (when rsr/agent-session-id
-          (remhash rsr/agent-session-id rsr/agent-session-id->buffer)
           (remhash rsr/agent-session-id rsr/agent-sessions)
           (rsr/agent-sessions--refresh-if-visible))
         (rsr/agent-keel--adopt-later rsr/agent-keel--id))
@@ -751,10 +758,24 @@ to it."
               (rsr/agent-sessions--log-update buf (plist-get row :agent-type) agent-sid)
               (rsr/agent-sessions--folder-hydrate buf agent-sid)
               (rsr/agent-orchestration--hydrate id))
+            (rsr/agent-keel--supersede-own-rows (plist-get row :emacs-sid) buf)
             (rsr/agent-keel--record buf info)
             (push buf made)))))
     (when made (rsr/agent-sessions--refresh-if-visible))
     (nreverse made)))
+
+(defun rsr/agent-keel--supersede-own-rows (old-id buf)
+  "Retire the log rows still open under OLD-ID now that pane BUF has the terminal.
+Only an id of this Emacs: its pane was detached here and its row left
+open, while a dead Emacs's rows are the startup reaper's to close."
+  (when (and old-id (= (string-to-number old-id) (emacs-pid)))
+    (dolist (r (sqlite-select (rsr/agent-sessions--db)
+                              "SELECT id FROM sessions
+                                WHERE emacs_sid = ? AND closed_at IS NULL AND id <> ?"
+                              (list old-id (or (buffer-local-value
+                                                'rsr/agent-session--log-row buf)
+                                               -1))))
+      (rsr/agent-sessions--log-supersede (car r)))))
 
 (defun rsr/agent-keel-reattach ()
   "Give a pane to each of the owner's terminals that has none.
