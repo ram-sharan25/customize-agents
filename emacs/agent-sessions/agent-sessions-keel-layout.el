@@ -14,9 +14,12 @@
 (require 'cl-lib)
 (require 'seq)
 (require 'subr-x)
+(require 'sqlite)
 (require 'agent-sessions-keel)
 
 (declare-function rsr/agent-sessions--create-terminal "agent-sessions")
+(declare-function rsr/agent-sessions--meta-get "agent-sessions")
+(declare-function rsr/agent-sessions--meta-set "agent-sessions")
 (declare-function rsr/agent-tmux-checkout "agent-sessions-tmux")
 (defvar rsr/agent-sessions--tmux-window-options)
 
@@ -275,6 +278,89 @@ Returns the window."
   "Show the current group's previous arrangement."
   (interactive)
   (rsr/agent-keel--cycle-arrangement -1))
+
+;;; Saved layouts
+
+;; Each group's arrangements are rows of `keel_layouts' (made by
+;; `rsr/agent-keel--db-ensure'), written a second after the windows change
+;; and at exit, and read back at startup.
+
+(defun rsr/agent-keel-save-layout ()
+  "Write every group's arrangements and the current group to the database."
+  (interactive)
+  (rsr/agent-keel--capture-current)
+  (let ((db (rsr/agent-keel--db-ensure))
+        (now (truncate (float-time)))
+        (print-length nil)
+        (print-level nil))
+    (with-sqlite-transaction db
+      (maphash
+       (lambda (group states)
+         (let ((index (gethash group rsr/agent-keel--arrangement-index 0)))
+           (sqlite-execute db "DELETE FROM keel_layouts WHERE group_name = ?" (list group))
+           (seq-do-indexed
+            (lambda (state i)
+              (sqlite-execute
+               db "INSERT INTO keel_layouts (group_name, arrangement, current, state, updated_at)
+                   VALUES (?, ?, ?, ?, ?)"
+               (list group i (if (= i index) 1 0) (prin1-to-string state) now)))
+            states)))
+       rsr/agent-keel--arrangements)
+      (when-let* ((group (rsr/agent-keel-current-group)))
+        (rsr/agent-sessions--meta-set db "keel_current_group" group)))))
+
+(defvar rsr/agent-keel--layout-timer nil
+  "The pending timer saving the layout, or nil.")
+
+(defun rsr/agent-keel--layout-save-now ()
+  "Save the layout; the end of the debounce."
+  (setq rsr/agent-keel--layout-timer nil)
+  (condition-case err
+      (rsr/agent-keel-save-layout)
+    (error (message "keel: saving the layout failed: %s" (error-message-string err)))))
+
+(defun rsr/agent-keel--layout-changed (&rest _)
+  "Save the layout a second from now, once, when a pane is on screen."
+  (when (and (rsr/agent-keel--pane-windows (selected-frame))
+             (not rsr/agent-keel--layout-timer))
+    (setq rsr/agent-keel--layout-timer
+          (run-at-time 1 nil #'rsr/agent-keel--layout-save-now))))
+
+(defun rsr/agent-keel-load-layouts ()
+  "Fill the arrangement tables from the database; return the current group."
+  (let ((db (rsr/agent-keel--db-ensure)))
+    (clrhash rsr/agent-keel--arrangements)
+    (clrhash rsr/agent-keel--arrangement-index)
+    (pcase-dolist (`(,group ,i ,current ,state)
+                   (sqlite-select db "SELECT group_name, arrangement, current, state
+                                        FROM keel_layouts ORDER BY group_name, arrangement"))
+      (puthash group (append (gethash group rsr/agent-keel--arrangements)
+                             (list (car (read-from-string state))))
+               rsr/agent-keel--arrangements)
+      (when (eql current 1)
+        (puthash group i rsr/agent-keel--arrangement-index)))
+    (rsr/agent-sessions--meta-get db "keel_current_group")))
+
+(defun rsr/agent-keel--state-ids (state)
+  "The owner ids STATE's windows show."
+  (let ((ids nil))
+    (rsr/agent-keel--state-rename
+     state (lambda (name kind)
+             (when (and (eq kind 'buffer) (string-prefix-p "keel:" name))
+               (push (substring name 5) ids))
+             name))
+    ids))
+
+(defun rsr/agent-keel-restore-layout ()
+  "Put the current group's saved arrangement back in the area.
+Does nothing when none of its terminals has a pane."
+  (interactive)
+  (when-let* ((group (rsr/agent-keel-load-layouts))
+              (state (rsr/agent-keel--current-state group))
+              ((seq-some #'rsr/agent-keel--buffer-for-owner-id
+                         (rsr/agent-keel--state-ids state))))
+    (rsr/agent-keel--state-put state (rsr/agent-keel--area-window))
+    (setq rsr/agent-keel--last-group group)))
 
 (provide 'agent-sessions-keel-layout)
 ;;; agent-sessions-keel-layout.el ends here

@@ -34,7 +34,9 @@
 (declare-function rsr/agent-sessions--buffer-repo-info "agent-sessions")
 (declare-function rsr/agent-sessions--folder-hydrate "agent-sessions")
 (declare-function rsr/agent-orchestration--hydrate "agent-sessions")
-(declare-function rsr/agent-keel-restore-layout "agent-sessions-keel")
+(declare-function rsr/agent-keel-restore-layout "agent-sessions-keel-layout")
+(declare-function rsr/agent-keel-save-layout "agent-sessions-keel-layout")
+(declare-function rsr/agent-keel--layout-changed "agent-sessions-keel-layout")
 (declare-function rsr/agent-keel-show "agent-sessions-keel-layout")
 (declare-function rsr/agent-tmux-checkout "agent-sessions-tmux")
 (declare-function rsr/agent-tmux-session-name "agent-sessions-tmux")
@@ -491,7 +493,7 @@ Runs before `rsr/agent-session--cleanup'.  An unreachable owner is ignored."
   "The database handle `keel_terminals' was last made sure of in.")
 
 (defun rsr/agent-keel--db-ensure ()
-  "Make sure the `keel_terminals' table exists; return the database."
+  "Make sure tables `keel_terminals' and `keel_layouts' exist; return the db."
   (let ((db (rsr/agent-sessions--db)))
     (unless (eq db rsr/agent-keel--db-ensured)
       (sqlite-execute db "CREATE TABLE IF NOT EXISTS keel_terminals (
@@ -499,6 +501,10 @@ Runs before `rsr/agent-session--cleanup'.  An unreachable owner is ignored."
   title TEXT, status TEXT, last_event TEXT, updated_at INTEGER NOT NULL)")
       (sqlite-execute db "CREATE INDEX IF NOT EXISTS keel_terminals_id
   ON keel_terminals (id)")
+      (sqlite-execute db "CREATE TABLE IF NOT EXISTS keel_layouts (
+  group_name TEXT NOT NULL, arrangement INTEGER NOT NULL,
+  current INTEGER NOT NULL DEFAULT 0, state TEXT NOT NULL,
+  updated_at INTEGER NOT NULL, PRIMARY KEY (group_name, arrangement))")
       (setq rsr/agent-keel--db-ensured db))
     db))
 
@@ -704,9 +710,12 @@ longer lists read as gone.  Nothing escapes: an unreachable owner is nil."
 (defvar rsr/agent-keel--sync-timer nil "The timer running `rsr/agent-keel--sync'.")
 
 (defun rsr/agent-keel--record-all ()
-  "Record every pane's directory, title and status; the last chance at exit."
+  "Record every pane's directory, title and status, and the layout.
+The last chance at exit."
   (dolist (buf (rsr/agent-keel--panes))
-    (ignore-errors (rsr/agent-keel--record buf))))
+    (ignore-errors (rsr/agent-keel--record buf)))
+  (when (fboundp 'rsr/agent-keel-save-layout)
+    (ignore-errors (rsr/agent-keel-save-layout))))
 
 (defun rsr/agent-keel-startup ()
   "Pick up the owner's terminals and keep the panes in line with them."
@@ -715,7 +724,10 @@ longer lists read as gone.  Nothing escapes: an unreachable owner is nil."
   (when (fboundp 'rsr/agent-sessions-spool-replay)
     (rsr/agent-sessions-spool-replay))
   (when (fboundp 'rsr/agent-keel-restore-layout)
-    (rsr/agent-keel-restore-layout))
+    (condition-case err
+        (rsr/agent-keel-restore-layout)
+      (error (message "keel: restoring the layout failed: %s" (error-message-string err))))
+    (add-hook 'window-configuration-change-hook #'rsr/agent-keel--layout-changed))
   (unless rsr/agent-keel--sync-timer
     (setq rsr/agent-keel--sync-timer
           (run-with-timer rsr/agent-keel-sync-interval rsr/agent-keel-sync-interval

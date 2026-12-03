@@ -177,5 +177,106 @@
         (should (get-buffer-window new))
         (should (eq (window-buffer left) (get-buffer "*scratch*")))))))
 
+;;; Saved layouts
+
+(defun rsr/agent-keel-layout-test--two-arrangements ()
+  "Put g1 on screen with two arrangements: A/B (current) and C alone.
+Return (A B C LEFT)."
+  (let* ((a (rsr/agent-keel-layout-test--pane "ta" "g1"))
+         (b (rsr/agent-keel-layout-test--pane "tb" "g1"))
+         (c (rsr/agent-keel-layout-test--pane "tc" "g1"))
+         (left (rsr/agent-keel-layout-test--a-over-b a b))
+         (root (rsr/agent-keel--area-root (get-buffer-window a))))
+    (puthash "g1" (list (rsr/agent-keel--state-get root)
+                        (save-window-excursion
+                          (rsr/agent-keel--state-get (rsr/agent-keel--fill c root))))
+             rsr/agent-keel--arrangements)
+    (puthash "g1" 0 rsr/agent-keel--arrangement-index)
+    (list a b c left)))
+
+(defun rsr/agent-keel-layout-test--rows ()
+  "The `keel_layouts' rows as (GROUP ARRANGEMENT CURRENT STATE UPDATED-AT)."
+  (sqlite-select (rsr/agent-keel--db-ensure)
+                 "SELECT group_name, arrangement, current, state, updated_at
+                    FROM keel_layouts ORDER BY group_name, arrangement"))
+
+(ert-deftest rsr/agent-keel-save-writes-rows ()
+  (rsr/agent-keel-layout-test--with
+    (rsr/agent-keel-layout-test--two-arrangements)
+    (rsr/agent-keel-save-layout)
+    (let ((rows (rsr/agent-keel-layout-test--rows)))
+      (should (= 2 (length rows)))
+      (should (seq-every-p (lambda (r) (equal (car r) "g1")) rows))
+      (should (equal (mapcar #'caddr rows) '(1 0)))
+      (should (string-search "\"keel:ta\"" (nth 3 (car rows))))
+      (should (string-search "\"keel:tb\"" (nth 3 (car rows))))
+      (should (string-search "\"keel:tc\"" (nth 3 (cadr rows)))))
+    (should (equal (rsr/agent-sessions--meta-get (rsr/agent-keel--db-ensure)
+                                                 "keel_current_group")
+                   "g1"))))
+
+(ert-deftest rsr/agent-keel-restore-puts-the-current-arrangement ()
+  (rsr/agent-keel-layout-test--with
+    (pcase-let ((`(,a ,b ,_c ,_left) (rsr/agent-keel-layout-test--two-arrangements)))
+      (rsr/agent-keel-save-layout)
+      (clrhash rsr/agent-keel--arrangements)
+      (clrhash rsr/agent-keel--arrangement-index)
+      ;; Emacs restarted: no pane on screen, *scratch* beside an empty window.
+      (delete-other-windows)
+      (set-window-buffer (selected-window) "*scratch*")
+      (let ((left (selected-window))
+            (right (split-window-right)))
+        (set-window-buffer right (get-buffer-create "*Messages*"))
+        (rsr/agent-keel-restore-layout)
+        (should (rsr/agent-keel-layout-test--a-above-b-p a b))
+        (should (window-live-p left))
+        (should (eq (window-buffer left) (get-buffer "*scratch*")))
+        (should (= 3 (length (window-list nil 'nomini))))
+        (should (equal rsr/agent-keel--last-group "g1"))
+        (should (= 2 (length (gethash "g1" rsr/agent-keel--arrangements))))
+        (should (= 0 (gethash "g1" rsr/agent-keel--arrangement-index)))))))
+
+(ert-deftest rsr/agent-keel-restore-with-no-live-pane-does-nothing ()
+  (rsr/agent-keel-layout-test--with
+    (pcase-let ((`(,a ,b ,c ,_left) (rsr/agent-keel-layout-test--two-arrangements)))
+      (rsr/agent-keel-save-layout)
+      (let ((rsr/agent-keel--detach-only t)
+            (kill-buffer-query-functions nil))
+        (mapc #'kill-buffer (list a b c)))
+      (let ((before (window-state-get (frame-root-window) t))
+            (buffers (buffer-list)))
+        (rsr/agent-keel-restore-layout)
+        (should (equal before (window-state-get (frame-root-window) t)))
+        (should (equal buffers (buffer-list)))
+        (should-not (seq-find (lambda (buf) (string-prefix-p "*keel: gone" (buffer-name buf)))
+                              (buffer-list)))))))
+
+(ert-deftest rsr/agent-keel-layout-change-debounces ()
+  (rsr/agent-keel-layout-test--with
+    (rsr/agent-keel-layout-test--two-arrangements)
+    (let ((rsr/agent-keel--layout-timer nil)
+          (saves 0)
+          (save (symbol-function 'rsr/agent-keel-save-layout)))
+      (cl-letf (((symbol-function 'rsr/agent-keel-save-layout)
+                 (lambda () (cl-incf saves) (funcall save))))
+        (unwind-protect
+            (progn
+              (rsr/agent-keel--layout-changed)
+              (let ((timer rsr/agent-keel--layout-timer))
+                (should (timerp timer))
+                (rsr/agent-keel--layout-changed)
+                (should (eq timer rsr/agent-keel--layout-timer))
+                (should (= 1 (seq-count (lambda (tm) (eq (timer--function tm)
+                                                          #'rsr/agent-keel--layout-save-now))
+                                        timer-list)))
+                (should (= 0 saves))
+                (timer-event-handler timer)
+                (should (= 1 saves))
+                (should-not rsr/agent-keel--layout-timer)
+                (should-not (memq timer timer-list))
+                (should (= 2 (length (rsr/agent-keel-layout-test--rows))))))
+          (when (timerp rsr/agent-keel--layout-timer)
+            (cancel-timer rsr/agent-keel--layout-timer)))))))
+
 (provide 'agent-sessions-keel-layout-test)
 ;;; agent-sessions-keel-layout-test.el ends here
