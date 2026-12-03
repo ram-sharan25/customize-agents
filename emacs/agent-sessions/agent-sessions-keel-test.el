@@ -787,6 +787,36 @@ backend, and tears everything down (panes, server, directory, database)."
         (should (equal (file-name-as-directory (plist-get (car terms) :dir)) repo))
         (should (eq (plist-get (car terms) :backend) 'ghostel))))))
 
+(ert-deftest rsr/agent-keel-open-never-reuses-a-known-id ()
+  (rsr/agent-keel-test--with-ghostel
+    (rsr/agent-keel-test--with-fake-owner
+      (cl-letf (((symbol-function 'process-attributes) #'ignore))
+        (let* ((rsr/agent-session-counter 0)
+               (pid (emacs-pid))
+               (stale (format "%d-1" pid))
+               (live (format "%d-2" pid))
+               (alias (format "%d-3" pid)))
+          ;; An earlier Emacs with this pid left terminal 1 in the map and
+          ;; terminal 2 running under the owner; 3 is another pane's alias.
+          (sqlite-execute (rsr/agent-keel--db-ensure)
+                          "INSERT INTO keel_terminals (owner_id, id, updated_at)
+                           VALUES ('k-old', ?, 0)" (list stale))
+          (rsr/agent-keel-test--add-terminal live)
+          (puthash alias (get-buffer-create "*keel-alias*") rsr/agent-session-id->buffer)
+          (let* ((buf (rsr/agent-keel-test--open (rsr/agent-keel-test--repo dir)))
+                 (id (buffer-local-value 'rsr/agent-session-id buf)))
+            (should-not (member id (list stale live alias)))
+            (should (equal (buffer-local-value 'rsr/agent-keel--id buf) id))
+            (should (equal (alist-get 'EMACS_AGENT_SESSION_ID
+                                      (alist-get 'env (car (last (rsr/agent-keel-test--starts)))))
+                           id))
+            ;; An ended terminal's pid may be reused: it is no longer ours.
+            (rsr/agent-keel-test--push id ?x "0")
+            (should (rsr/agent-keel-test--wait
+                     (lambda () (buffer-local-value 'rsr/agent-keel--exit buf))))
+            (should-not (buffer-local-value 'rsr/agent-keel--pid buf)))
+          (remhash alias rsr/agent-session-id->buffer))))))
+
 (ert-deftest rsr/agent-keel-owner-id-map ()
   (rsr/agent-keel-test--with-ghostel
     (rsr/agent-keel-test--with-fake-owner

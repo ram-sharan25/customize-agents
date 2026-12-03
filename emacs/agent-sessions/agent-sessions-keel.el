@@ -348,7 +348,9 @@ when it went nowhere.  Does nothing for a buffer that is not a pane."
         ;; Now say how big this pane really is.
         (when-let* ((win (get-buffer-window buf t)))
           (ghostel-fit-window win)))
-    (?x (setq rsr/agent-keel--exit (string-to-number payload))
+    ;; The pid may now name another process.
+    (?x (setq rsr/agent-keel--exit (string-to-number payload)
+              rsr/agent-keel--pid nil)
         (when ghostel--pty-out-function (ghostel-end-terminal))
         (rsr/agent-sessions--refresh-if-visible))))
 
@@ -484,19 +486,41 @@ the variables every session terminal gets, which win over inherited ones."
                              (window-screen-lines)))
         '(80 . 24))))
 
+(defun rsr/agent-keel--new-id ()
+  "A fresh dashboard id, \"<emacs-pid>-<counter>\", that nothing knows yet.
+An earlier Emacs with the same pid may have left ids in the owner-id map,
+and another pane may carry one as an alias; those are skipped."
+  (let ((db (rsr/agent-keel--db-ensure))
+        id)
+    (while (progn
+             (setq id (format "%d-%d" (emacs-pid) (cl-incf rsr/agent-session-counter)))
+             (or (gethash id rsr/agent-session-id->buffer)
+                 (sqlite-select db "SELECT 1 FROM keel_terminals
+                                     WHERE owner_id = ?1 OR id = ?1 LIMIT 1"
+                                (list id)))))
+    id))
+
 (defun rsr/agent-keel-open (dir bufname)
   "Start a shell in DIR under the owner and show it in a pane named BUFNAME.
 Returns the pane."
-  (let* ((id (format "%d-%d" (emacs-pid) (cl-incf rsr/agent-session-counter)))
-         (size (rsr/agent-keel--open-size))
-         (request `((op . "start") (id . ,id)
-                    (cmd . ,(vector (or (getenv "SHELL") "/bin/zsh") "-l"))
-                    (cwd . ,(expand-file-name dir))
-                    (env . ,(rsr/agent-keel--environment id))
-                    (cols . ,(truncate (car size))) (rows . ,(truncate (cdr size)))
-                    ,@(when rsr/agent-keel--seed `((history . ,rsr/agent-keel--seed)))))
+  (let* ((size (rsr/agent-keel--open-size))
+         (start (lambda (id)
+                  (rsr/agent-keel--call
+                   `((op . "start") (id . ,id)
+                     (cmd . ,(vector (or (getenv "SHELL") "/bin/zsh") "-l"))
+                     (cwd . ,(expand-file-name dir))
+                     (env . ,(rsr/agent-keel--environment id))
+                     (cols . ,(truncate (car size))) (rows . ,(truncate (cdr size)))
+                     ,@(when rsr/agent-keel--seed `((history . ,rsr/agent-keel--seed)))))))
+         (id (rsr/agent-keel--new-id))
          (buf nil))
-    (unless (rsr/agent-keel--call request)
+    (unless (condition-case err
+                (funcall start id)
+              ;; A terminal of an earlier Emacs with this pid, unknown here.
+              (rsr/agent-keel-error
+               (if (equal (cadr err) "id in use")
+                   (funcall start (setq id (rsr/agent-keel--new-id)))
+                 (signal (car err) (cdr err)))))
       (user-error "keel: the owner at %s is not reachable" rsr/agent-keel-socket))
     (setq buf (rsr/agent-keel-attach id nil bufname))
     (unless buf
@@ -692,7 +716,7 @@ to it."
         (unless (or (rsr/agent-keel--buffer-for-owner-id owner-id)
                     (and skip-live-emacs row
                          (rsr/agent-keel--other-emacs-p (plist-get row :emacs-sid))))
-          (when-let* ((id (format "%d-%d" (emacs-pid) (cl-incf rsr/agent-session-counter)))
+          (when-let* ((id (rsr/agent-keel--new-id))
                       (buf (rsr/agent-keel-attach
                             owner-id nil
                             (format "%s-keel" (file-name-nondirectory
