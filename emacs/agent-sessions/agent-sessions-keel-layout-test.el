@@ -353,5 +353,92 @@ Return (A B C LEFT)."
           (when (timerp rsr/agent-keel--layout-timer)
             (cancel-timer rsr/agent-keel--layout-timer)))))))
 
+;;; Keys, chooser, sessionizer
+
+(ert-deftest rsr/agent-keel-keys-are-bound ()
+  (rsr/agent-keel-layout-test--with
+    (dolist (pair '(("C-b %" . rsr/agent-keel-split-right)
+                    ("C-b \"" . rsr/agent-keel-split-below)
+                    ("C-b s" . rsr/agent-keel-choose)
+                    ("C-b f" . rsr/agent-keel-sessionizer)
+                    ("C-b C-b" . rsr/agent-keel-send-prefix)
+                    ("C-b n" . rsr/agent-keel-next-arrangement)
+                    ("C-b p" . rsr/agent-keel-previous-arrangement)
+                    ("C-b c" . rsr/agent-keel-new-arrangement)))
+      (should (eq (cdr pair) (lookup-key rsr/agent-keel-pane-mode-map (kbd (car pair))))))
+    (let ((a (rsr/agent-keel-layout-test--pane "ta" "g1")))
+      (with-current-buffer a
+        (should (eq 'rsr/agent-keel-split-right (key-binding (kbd "C-b %"))))
+        (define-key rsr/agent-keel-prefix-map (kbd "z") #'ignore)
+        (unwind-protect
+            (should (eq 'ignore (key-binding (kbd "C-b z"))))
+          (define-key rsr/agent-keel-prefix-map (kbd "z") nil))))))
+
+(ert-deftest rsr/agent-keel-split-opens-in-the-same-cwd-and-group ()
+  (rsr/agent-keel-layout-test--with
+    (let* ((a (rsr/agent-keel-layout-test--pane "ta" "g1" "/private/tmp")))
+      (rsr/agent-keel-test--update "ta" 'cwd "/private/tmp")
+      ;; Alone in the frame, so the two panes share one subtree.
+      (set-window-buffer (selected-window) a)
+      (with-current-buffer a (rsr/agent-keel-split-right))
+      (should (equal "/private/tmp/"
+                     (file-name-as-directory
+                      (alist-get 'cwd (car (last (rsr/agent-keel-test--starts)))))))
+      (let ((new (window-buffer (selected-window))))
+        (should-not (eq new a))
+        (should (equal "g1" (buffer-local-value 'rsr/agent-keel--group new)))
+        (should (memq (get-buffer-window new)
+                      (rsr/agent-keel--subtree-windows (rsr/agent-keel--area-root))))
+        (should (memq (get-buffer-window a)
+                      (rsr/agent-keel--subtree-windows (rsr/agent-keel--area-root))))))))
+
+(ert-deftest rsr/agent-keel-send-prefix-sends-control-b ()
+  (rsr/agent-keel-layout-test--with
+    (let ((a (rsr/agent-keel-layout-test--pane "ta" "g1")))
+      (set-window-buffer (selected-window) a)
+      (with-current-buffer a (rsr/agent-keel-send-prefix))
+      (should (rsr/agent-keel-test--wait
+               (lambda () (rsr/agent-keel-test--input-frames "ta"))))
+      (should (equal "\x02" (car (last (rsr/agent-keel-test--input-frames "ta"))))))))
+
+(ert-deftest rsr/agent-keel-sessionizer-lists-projects ()
+  (rsr/agent-keel-layout-test--with
+    (let* ((root (make-temp-file "keel-roots-" t))
+           (rsr/agent-keel-project-roots (list root)))
+      (unwind-protect
+          (progn
+            (make-directory (expand-file-name "a/.git" root) t)
+            (make-directory (expand-file-name "b/c/.git" root) t)
+            (let ((projects (rsr/agent-keel--projects)))
+              (should (seq-find (lambda (p) (string-suffix-p "/a" p)) projects))
+              (should (seq-find (lambda (p) (string-suffix-p "/b/c" p)) projects)))
+            (cl-letf (((symbol-function 'completing-read)
+                       (lambda (&rest _) (format "project %s/a" root))))
+              (rsr/agent-keel-sessionizer))
+            (should (equal (file-name-as-directory (concat root "/a"))
+                           (file-name-as-directory
+                            (alist-get 'cwd (car (last (rsr/agent-keel-test--starts)))))))
+            (should (equal "a" (rsr/agent-keel-current-group)))
+            (should (equal "a" (buffer-local-value 'rsr/agent-keel--group
+                                                   (window-buffer (selected-window))))))
+        (delete-directory root t)))))
+
+(ert-deftest rsr/agent-keel-choose-switches-group ()
+  (rsr/agent-keel-layout-test--with
+    (let* ((a (rsr/agent-keel-layout-test--pane "ta" "g1"))
+           (b (rsr/agent-keel-layout-test--pane "tb" "g1"))
+           (c (rsr/agent-keel-layout-test--pane "tc" "g2")))
+      (rsr/agent-keel-layout-test--a-over-b a b)
+      (rsr/agent-keel-show c)
+      (should (equal "g2" (rsr/agent-keel-current-group)))
+      (cl-letf (((symbol-function 'completing-read)
+                 (lambda (_p cands &rest _)
+                   (should (member "group g1" cands))
+                   (should (member "group g2" cands))
+                   "group g1")))
+        (rsr/agent-keel-choose))
+      (should (equal "g1" (rsr/agent-keel-current-group)))
+      (should (rsr/agent-keel-layout-test--a-above-b-p a b)))))
+
 (provide 'agent-sessions-keel-layout-test)
 ;;; agent-sessions-keel-layout-test.el ends here

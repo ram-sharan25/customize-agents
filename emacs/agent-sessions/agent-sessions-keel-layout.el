@@ -23,6 +23,13 @@
 (declare-function rsr/agent-sessions--meta-get "agent-sessions")
 (declare-function rsr/agent-sessions--meta-set "agent-sessions")
 (declare-function rsr/agent-tmux-checkout "agent-sessions-tmux")
+(declare-function rsr/agent-sessions--terminal-send "agent-sessions")
+(declare-function rsr/agent-sessions--new-terminal-at-point "agent-sessions")
+(declare-function rsr/agent-sessions--ask-folder-for "agent-sessions")
+(declare-function rsr/agent-sessions-select-agent "agent-sessions")
+(declare-function ghostel "ghostel")
+(declare-function ghostel-send-key "ghostel")
+(defvar rsr/agent-sessions-terminal)
 (defvar rsr/agent-sessions--tmux-window-options)
 (defvar rsr/agent-tmux-other-window-action)
 
@@ -448,6 +455,204 @@ Does nothing when none of its terminals has a pane."
                          (rsr/agent-keel--state-ids state))))
     (rsr/agent-keel--state-put state (rsr/agent-keel--area-window))
     (setq rsr/agent-keel--last-group group)))
+
+;;; Keys, chooser and sessionizer
+
+(defvar rsr/agent-keel-prefix-map
+  (let ((m (make-sparse-keymap)))
+    (define-key m (kbd "%") #'rsr/agent-keel-split-right)
+    (define-key m (kbd "\"") #'rsr/agent-keel-split-below)
+    (define-key m (kbd "c") #'rsr/agent-keel-new-arrangement)
+    (define-key m (kbd "n") #'rsr/agent-keel-next-arrangement)
+    (define-key m (kbd "p") #'rsr/agent-keel-previous-arrangement)
+    (define-key m (kbd "s") #'rsr/agent-keel-choose)
+    (define-key m (kbd "f") #'rsr/agent-keel-sessionizer)
+    (define-key m (kbd "C-b") #'rsr/agent-keel-send-prefix)
+    m)
+  "The C-b prefix inside keel panes.  Add bindings with `define-key' in your config.")
+
+(define-key rsr/agent-keel-pane-mode-map (kbd "C-b") rsr/agent-keel-prefix-map)
+
+(defun rsr/agent-keel--pane-cwd ()
+  "The cwd of this pane's terminal, from one `list' call, else `default-directory'."
+  (or (and rsr/agent-keel--id
+           (when-let* ((term (seq-find (lambda (tm) (equal (alist-get 'id tm) rsr/agent-keel--id))
+                                       (rsr/agent-keel-list))))
+             (alist-get 'cwd term)))
+      default-directory))
+
+(defun rsr/agent-keel--open-shell (dir group)
+  "Open a silent shell in DIR for GROUP and return its pane."
+  (let ((rsr/agent-keel--group-override group)
+        (rsr/agent-sessions--tmux-window-options '(:silent t)))
+    (rsr/agent-sessions--create-terminal dir)))
+
+(defun rsr/agent-keel--split (split)
+  "Call SPLIT, then show a new shell of this pane's group and cwd in the new window."
+  (let* ((group (or rsr/agent-keel--group (rsr/agent-keel-current-group)))
+         (cwd (rsr/agent-keel--pane-cwd))
+         (window (funcall split))
+         (buf (rsr/agent-keel--open-shell cwd group)))
+    (set-window-buffer window buf)
+    (select-window window)
+    (rsr/agent-keel--capture-current)
+    buf))
+
+(defun rsr/agent-keel-split-right ()
+  "Split the window to the right with a new shell in this pane's directory."
+  (interactive)
+  (rsr/agent-keel--split #'split-window-right))
+
+(defun rsr/agent-keel-split-below ()
+  "Split the window below with a new shell in this pane's directory."
+  (interactive)
+  (rsr/agent-keel--split #'split-window-below))
+
+(defun rsr/agent-keel-send-prefix ()
+  "Send a literal C-b to the terminal."
+  (interactive)
+  (ghostel-send-key "b" "ctrl"))
+
+(defun rsr/agent-keel--groups ()
+  "Every group known: arrangements, the database and live panes."
+  (let ((groups nil))
+    (maphash (lambda (g _) (push g groups)) rsr/agent-keel--arrangements)
+    (maphash (lambda (g _) (push g groups)) rsr/agent-keel--arrangement-index)
+    (dolist (row (sqlite-select (rsr/agent-keel--db-ensure)
+                                "SELECT DISTINCT group_name FROM keel_terminals"))
+      (push (car row) groups))
+    (dolist (pane (rsr/agent-keel--panes))
+      (push (buffer-local-value 'rsr/agent-keel--group pane) groups))
+    (sort (delete-dups (delq nil groups)) #'string<)))
+
+(defun rsr/agent-keel--enter-group (group)
+  "Switch to GROUP and show its first pane when it had no arrangement."
+  (unless (rsr/agent-keel-switch-group group)
+    (when-let* ((pane (seq-find (lambda (b) (equal (buffer-local-value 'rsr/agent-keel--group b)
+                                                   group))
+                                (rsr/agent-keel--panes))))
+      (rsr/agent-keel-show pane))))
+
+(defun rsr/agent-keel-choose ()
+  "Pick a group or a terminal and show it."
+  (interactive)
+  (let* ((panes (rsr/agent-keel--panes))
+         (terminals (mapcar (lambda (b)
+                              (cons (format "terminal %s [%s]"
+                                            (or (buffer-local-value 'rsr/agent-session-title b)
+                                                (buffer-name b))
+                                            (buffer-local-value 'rsr/agent-keel--group b))
+                                    b))
+                            panes))
+         (cands (append (mapcar (lambda (g) (concat "group " g)) (rsr/agent-keel--groups))
+                        (mapcar #'car terminals)))
+         (pick (completing-read "Group or terminal: " cands nil t)))
+    (cond ((string-prefix-p "group " pick)
+           (rsr/agent-keel--enter-group (substring pick (length "group "))))
+          ((cdr (assoc pick terminals)) (rsr/agent-keel-show (cdr (assoc pick terminals)))))))
+
+(defcustom rsr/agent-keel-project-roots
+  (let ((env (getenv "TMUX_SESSIONIZER_ROOTS")))
+    (if env (split-string env ":" t)
+      '("~/Workspace" "~/.config" "~/.emacs.d" "~/used-car-finder")))
+  "Directories searched for git checkouts by `rsr/agent-keel-sessionizer'."
+  :type '(repeat directory)
+  :group 'rsr/agent-sessions)
+
+(defun rsr/agent-keel--projects ()
+  "Checkouts under `rsr/agent-keel-project-roots', as `~/...' paths."
+  (let ((out nil))
+    (dolist (root rsr/agent-keel-project-roots)
+      (let ((dir (expand-file-name root)))
+        (when (file-directory-p dir)
+          (dolist (git (ignore-errors
+                         (process-lines "find" dir "-maxdepth" "7" "-name" ".git"
+                                        "-prune" "-print")))
+            (push (abbreviate-file-name (string-remove-suffix "/.git" git)) out)))))
+    (nreverse (delete-dups out))))
+
+(defun rsr/agent-keel--group-has-panes-p (group)
+  "Non-nil when GROUP has a pane or an arrangement."
+  (or (gethash group rsr/agent-keel--arrangements)
+      (seq-some (lambda (b) (equal (buffer-local-value 'rsr/agent-keel--group b) group))
+                (rsr/agent-keel--panes))))
+
+(defun rsr/agent-keel--open-in-group (dir)
+  "Show DIR's group, opening a shell there when the group has nothing."
+  (let ((group (rsr/agent-keel-group-of dir)))
+    (if (rsr/agent-keel--group-has-panes-p group)
+        (rsr/agent-keel--enter-group group)
+      (rsr/agent-keel-show (rsr/agent-keel--open-shell dir group)))))
+
+(defun rsr/agent-keel-sessionizer ()
+  "Pick a group or a project checkout and show it, opening a shell if needed."
+  (interactive)
+  (let* ((cands (append (mapcar (lambda (g) (concat "group " g)) (rsr/agent-keel--groups))
+                        (mapcar (lambda (p) (concat "project " p)) (rsr/agent-keel--projects))))
+         (pick (completing-read "Group or project: " cands nil t)))
+    (cond ((string-prefix-p "group " pick)
+           (rsr/agent-keel--enter-group (substring pick (length "group "))))
+          ((string-prefix-p "project " pick)
+           (rsr/agent-keel--open-in-group
+            (expand-file-name (substring pick (length "project "))))))))
+
+;;; Agent commands
+
+;;;###autoload
+(defun rsr/agent-keel-terminal (&optional plain)
+  "Show this checkout's group, opening a shell there when it has no pane.
+With PLAIN, open a plain ghostel shell instead."
+  (interactive "P")
+  (if plain
+      (ghostel)
+    (let* ((group (if (rsr/agent-tmux-checkout default-directory)
+                      (rsr/agent-keel-group-of default-directory)
+                    (completing-read "Group: " (rsr/agent-keel--groups))))
+           (pane (seq-find (lambda (b) (equal (buffer-local-value 'rsr/agent-keel--group b)
+                                              group))
+                           (rsr/agent-keel--panes))))
+      (if pane
+          (rsr/agent-keel-show pane)
+        (rsr/agent-keel-show (rsr/agent-keel--open-shell default-directory group))))))
+
+(defun rsr/agent-keel-agent (program)
+  "Open a tracked terminal under keel and run PROGRAM in it."
+  (require 'agent-sessions)
+  (let* ((rsr/agent-sessions-terminal 'keel)
+         (dashboard (derived-mode-p 'rsr/agent-sessions-mode))
+         (buf (if dashboard
+                  (or (rsr/agent-sessions--new-terminal-at-point)
+                      (user-error "No worktree at point"))
+                (rsr/agent-sessions--create-terminal default-directory))))
+    (rsr/agent-sessions--terminal-send buf program)
+    (unless dashboard
+      (rsr/agent-sessions--ask-folder-for buf))
+    buf))
+
+;;;###autoload
+(defun rsr/agent-keel-default (&optional prefix)
+  "Open the configured default agent, or its alternate with PREFIX."
+  (interactive "P")
+  (require 'agent-sessions)
+  (rsr/agent-keel-agent (rsr/agent-sessions-select-agent prefix)))
+
+;;;###autoload
+(defun rsr/agent-keel-claude ()
+  "Open Claude Code in a new keel terminal."
+  (interactive)
+  (rsr/agent-keel-agent "claude"))
+
+;;;###autoload
+(defun rsr/agent-keel-pi ()
+  "Open pi in a new keel terminal."
+  (interactive)
+  (rsr/agent-keel-agent "pi"))
+
+;;;###autoload
+(defun rsr/agent-keel-antigravity ()
+  "Open Antigravity CLI in a new keel terminal."
+  (interactive)
+  (rsr/agent-keel-agent "agy"))
 
 (provide 'agent-sessions-keel-layout)
 ;;; agent-sessions-keel-layout.el ends here
