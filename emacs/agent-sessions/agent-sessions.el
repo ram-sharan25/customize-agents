@@ -5385,6 +5385,53 @@ Returns the new proxies."
                (if (= 1 (length adopted)) "" "s")))
     (nreverse adopted)))
 
+;;;###autoload
+(defun rsr/agent-sessions-tmux-adopt-all ()
+  "Give a proxy to every tmux window that has none, agent or not.
+Runs `rsr/agent-sessions-tmux-reattach' first, so windows agent-sessions
+opened keep their logged identity; every other window (a shell started
+outside Emacs, a tmux-resurrect window with no tags) becomes a plain
+terminal row under a fresh id, tagged and logged like one opened here, so a
+later Emacs reattaches it.  Its shell lacks `EMACS_AGENT_SESSION_ID', so an
+agent started in it later is matched to the row by directory only.
+Returns the proxies made."
+  (interactive)
+  (let* ((reattached (rsr/agent-sessions-tmux-reattach))
+         (proxied (mapcar (lambda (b) (buffer-local-value 'rsr/agent-tmux-window b))
+                          (rsr/agent-tmux-proxies)))
+         (out (rsr/agent-tmux--output
+               "list-windows" "-a" "-F"
+               "#{window_id}\t#{session_name}\t#{pane_current_path}"))
+         adopted)
+    (dolist (line (and out (split-string out "\n" t)))
+      (pcase (split-string line "\t")
+        (`(,win ,session ,dir)
+         (unless (or (member win proxied)
+                     (rsr/agent-tmux-view-session-p session)
+                     (not (file-directory-p dir)))
+           (push win proxied)
+           (let* ((id (format "%d-%d" (emacs-pid)
+                              (cl-incf rsr/agent-session-counter)))
+                  (buf (rsr/agent-tmux-make-proxy
+                        (format "%s-tmux" (file-name-nondirectory
+                                           (directory-file-name dir)))
+                        session win dir)))
+             (rsr/agent-tmux-tag-window win id)
+             (puthash id buf rsr/agent-session-id->buffer)
+             (with-current-buffer buf
+               (setq-local rsr/agent-session-id id)
+               (setq-local rsr/agent-session--created-at (current-time))
+               (add-hook 'kill-buffer-hook #'rsr/agent-session--cleanup nil t))
+             (rsr/agent-sessions--log-open buf)
+             (push buf adopted))))))
+    (rsr/agent-tmux-forget-panes)
+    (when adopted (rsr/agent-sessions--refresh-if-visible))
+    (setq adopted (append reattached (nreverse adopted)))
+    (when (called-interactively-p 'interactive)
+      (message "Adopted %d tmux window%s" (length adopted)
+               (if (= 1 (length adopted)) "" "s")))
+    adopted))
+
 (defun rsr/agent-sessions--tmux-resume-restored (buf agent-type agent-sid)
   "Start the agent again in BUF's window, which tmux-resurrect restored.
 The restored shell lacks the environment that lets the agent's hooks reach

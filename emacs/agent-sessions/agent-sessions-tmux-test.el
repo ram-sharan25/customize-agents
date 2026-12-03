@@ -920,6 +920,33 @@ covers attaching and the view going with its client."
                          (mapcar (lambda (e) (plist-get e :id))
                                  (rsr/agent-sessions--live-entries)))))))))
 
+(ert-deftest rsr/agent-tmux-adopt-all-takes-untagged-windows ()
+  (let ((dir (file-name-as-directory (make-temp-file "tmux-adopt-" t))))
+    (rsr/agent-tmux-test--with-fake
+        (lambda (args)
+          (pcase (car args)
+            ("list-windows" (format "@3\tnotes\t%s\n@4\tnotes~view-4\t%s\n"
+                                    dir dir))
+            ("list-panes" (if (string-match-p "agent-session-id" (car (last args)))
+                              ""
+                            "@3\t4242\tzsh\n"))
+            (_ "")))
+      (let* ((adopted (rsr/agent-sessions-tmux-adopt-all))
+             (proxy (car adopted))
+             (id (buffer-local-value 'rsr/agent-session-id proxy)))
+        ;; The view's window is the base's, never a row of its own.
+        (should (= 1 (length adopted)))
+        (should (equal "@3" (buffer-local-value 'rsr/agent-tmux-window proxy)))
+        (should (eq proxy (gethash id rsr/agent-session-id->buffer)))
+        (should (seq-find (lambda (c) (equal (car c) (list "set-option" "-w" "-t" "@3"
+                                                           "@agent-session-id" id)))
+                          rsr/agent-tmux-test--calls))
+        (should (equal (list id)
+                       (mapcar (lambda (e) (plist-get e :id))
+                               (rsr/agent-sessions--live-entries))))
+        ;; Running it again adopts nothing new.
+        (should-not (rsr/agent-sessions-tmux-adopt-all))))))
+
 (ert-deftest rsr/agent-tmux-reattach-follows-the-log-id ()
   (let ((dir (file-name-as-directory (make-temp-file "tmux-reattach-" t))))
     (rsr/agent-tmux-test--with-fake
