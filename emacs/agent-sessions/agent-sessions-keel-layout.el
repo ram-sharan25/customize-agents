@@ -645,46 +645,45 @@ stop is the repository's only one."
                                        (rsr/agent-keel--live-panes))))
         #'string<))
 
+(defun rsr/agent-keel--show-pick (pick)
+  "Show what PICK names in this window.
+\"repository G\" is G's terminal used last; \"project DIR\" is that of DIR's
+repository, or a new shell in DIR."
+  (cond ((string-prefix-p "repository " pick)
+         (when-let* ((buf (rsr/agent-keel--last-used-in (substring pick (length "repository ")))))
+           (rsr/agent-keel--show-here buf)))
+        ((string-prefix-p "project " pick)
+         (let* ((dir (expand-file-name (substring pick (length "project "))))
+                (group (rsr/agent-keel-group-of dir)))
+           (rsr/agent-keel--show-here (or (rsr/agent-keel--last-used-in group)
+                                          (rsr/agent-keel--open-shell dir group)))))))
+
 (defun rsr/agent-keel-choose ()
   "Pick a repository or a terminal and show it in this window.
 A repository shows the terminal of it used last."
   (interactive)
-  (let* ((panes (rsr/agent-keel--live-panes))
-         (terminals (mapcar (lambda (b)
+  (let* ((terminals (mapcar (lambda (b)
                               (cons (format "terminal %s [%s]"
                                             (or (buffer-local-value 'rsr/agent-session-title b)
                                                 (buffer-name b))
                                             (buffer-local-value 'rsr/agent-keel--group b))
                                     b))
-                            panes))
-         (cands (append (mapcar (lambda (g) (concat "repository " g)) (rsr/agent-keel--groups))
-                        (mapcar #'car terminals)))
-         (pick (completing-read "Repository or terminal: " cands nil t)))
-    (cond ((string-prefix-p "repository " pick)
-           (when-let* ((buf (rsr/agent-keel--last-used-in
-                             (substring pick (length "repository ")))))
-             (rsr/agent-keel--show-here buf)))
-          ((cdr (assoc pick terminals))
-           (rsr/agent-keel--show-here (cdr (assoc pick terminals)))))))
-
-(defun rsr/agent-keel--abbreviate-projects (dirs)
-  "DIRS as abbreviated names without a trailing slash."
-  (mapcar (lambda (d) (directory-file-name (abbreviate-file-name d))) dirs))
-
-(defun rsr/agent-keel--magit-projects ()
-  "Repositories Magit lists, abbreviated; nil when Magit is absent."
-  (when (require 'magit-repos nil t)
-    (rsr/agent-keel--abbreviate-projects (magit-list-repos))))
-
-(defun rsr/agent-keel--projectile-projects ()
-  "Projects Projectile already knows, abbreviated; never loads Projectile."
-  (and (boundp 'projectile-known-projects)
-       (rsr/agent-keel--abbreviate-projects projectile-known-projects)))
+                            (rsr/agent-keel--live-panes)))
+         (pick (completing-read "Repository or terminal: "
+                                (append (mapcar (lambda (g) (concat "repository " g))
+                                                (rsr/agent-keel--groups))
+                                        (mapcar #'car terminals))
+                                nil t)))
+    (if-let* ((buf (cdr (assoc pick terminals))))
+        (rsr/agent-keel--show-here buf)
+      (rsr/agent-keel--show-pick pick))))
 
 (defun rsr/agent-keel--known-projects ()
-  "Magit's projects, then Projectile's, without duplicates."
-  (delete-dups (append (rsr/agent-keel--magit-projects)
-                       (rsr/agent-keel--projectile-projects))))
+  "Magit's repositories, then the projects Projectile already knows, abbreviated.
+Projectile is never loaded."
+  (delete-dups (mapcar (lambda (d) (directory-file-name (abbreviate-file-name d)))
+                       (append (and (require 'magit-repos nil t) (magit-list-repos))
+                               (bound-and-true-p projectile-known-projects)))))
 
 (defun rsr/agent-keel--sessionizer-candidates ()
   "The sessionizer's choices: each repository with a pane, then each project."
@@ -695,17 +694,8 @@ A repository shows the terminal of it used last."
   "Pick a repository or a project checkout and show it in this window.
 A project shows its repository's terminal used last, or a new shell there."
   (interactive)
-  (let* ((cands (rsr/agent-keel--sessionizer-candidates))
-         (pick (completing-read "Repository or project: " cands nil t)))
-    (cond ((string-prefix-p "repository " pick)
-           (when-let* ((buf (rsr/agent-keel--last-used-in
-                             (substring pick (length "repository ")))))
-             (rsr/agent-keel--show-here buf)))
-          ((string-prefix-p "project " pick)
-           (let* ((dir (expand-file-name (substring pick (length "project "))))
-                  (group (rsr/agent-keel-group-of dir)))
-             (rsr/agent-keel--show-here (or (rsr/agent-keel--last-used-in group)
-                                            (rsr/agent-keel--open-shell dir group))))))))
+  (rsr/agent-keel--show-pick
+   (completing-read "Repository or project: " (rsr/agent-keel--sessionizer-candidates) nil t)))
 
 ;;; Agent commands
 
