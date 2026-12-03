@@ -392,6 +392,17 @@ Return (A B C LEFT)."
         (should (memq (get-buffer-window a)
                       (rsr/agent-keel--subtree-windows (rsr/agent-keel--area-root))))))))
 
+(ert-deftest rsr/agent-keel-split-that-cannot-open-leaves-the-windows ()
+  (rsr/agent-keel-layout-test--with
+    (let ((a (rsr/agent-keel-layout-test--pane "ta" "g1")))
+      (set-window-buffer (selected-window) a)
+      (let ((before (length (window-list nil 'nomini))))
+        (cl-letf (((symbol-function 'rsr/agent-keel--open-shell)
+                   (lambda (&rest _) (signal 'rsr/agent-keel-error '("unreachable")))))
+          (should-error (with-current-buffer a (rsr/agent-keel-split-below))
+                        :type 'rsr/agent-keel-error))
+        (should (= before (length (window-list nil 'nomini))))))))
+
 (ert-deftest rsr/agent-keel-send-prefix-sends-control-b ()
   (rsr/agent-keel-layout-test--with
     (let ((a (rsr/agent-keel-layout-test--pane "ta" "g1")))

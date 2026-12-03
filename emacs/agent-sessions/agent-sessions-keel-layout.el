@@ -650,11 +650,12 @@ are the other terminals of each group's current arrangement."
     (rsr/agent-sessions--create-terminal dir)))
 
 (defun rsr/agent-keel--split (split)
-  "Call SPLIT, then show a new shell of this pane's group and cwd in the new window."
+  "Open a new shell of this pane's group and cwd, then call SPLIT to show it.
+The shell comes first: if it cannot be opened, no window is split."
   (let* ((group (or rsr/agent-keel--group (rsr/agent-keel-current-group)))
          (cwd (rsr/agent-keel--pane-cwd))
-         (window (funcall split))
-         (buf (rsr/agent-keel--open-shell cwd group)))
+         (buf (rsr/agent-keel--open-shell cwd group))
+         (window (funcall split)))
     (set-window-buffer window buf)
     (select-window window)
     (rsr/agent-keel--capture-current)
