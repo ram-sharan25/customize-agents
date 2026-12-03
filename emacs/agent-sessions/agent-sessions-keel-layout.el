@@ -143,22 +143,48 @@ combination of its own, never joined to ROOT's parent's."
 A pane already on screen keeps its window.  Otherwise it takes the selected
 window, or from a side window (the dashboard) the window beside it; a
 caller's `display-buffer-overriding-action' wins, and DISPLAY shows it in
-another window without selecting it."
+another window without selecting it.  A window inside a set's place stands
+for the whole place, and a member of a set brings the set as it was left."
+  (rsr/agent-keel-save-layout)
   (if-let* ((win (get-buffer-window buf)))
       (progn
         (unless display (select-window win))
         (rsr/agent-keel--note-used buf)
         win)
-    (let ((display-buffer-overriding-action
-           (if (or display (car display-buffer-overriding-action))
-               display-buffer-overriding-action
-             rsr/agent-keel--here-action)))
+    (let* ((set (rsr/agent-keel-set-of buf))
+           ;; A member on screen: BUF goes in alone.  Task 5 brings a set
+           ;; with a place around its visible member; members scattered by
+           ;; plain Emacs stay alone.
+           (set (and set (null (rsr/agent-keel--member-windows set)) set))
+           (before (window-list nil 'nomini))
+           (places (rsr/agent-keel--places))
+           (selected (selected-window))
+           (w (let ((display-buffer-overriding-action
+                     (if (or display (car display-buffer-overriding-action))
+                         display-buffer-overriding-action
+                       rsr/agent-keel--here-action)))
+                (if display
+                    (display-buffer buf rsr/agent-tmux-other-window-action)
+                  (pop-to-buffer buf rsr/agent-tmux-other-window-action))
+                (get-buffer-window buf))))
+      (unless w
+        (user-error "keel: no window to show %s in" (buffer-name buf)))
+      ;; A window of another set's place was replaced: the place goes with it.
+      ;; That set was captured above, before W changed.
+      (when-let* (((memq w before))
+                   (place (cdr (assq w places)))
+                   ((not (equal (car place) set)))
+                   (root (cdr place))
+                   ((not (eq root w)))
+                   ((not (window-live-p root))))
+        (delete-other-windows-internal w root))
+      (when set
+        (setq w (rsr/agent-keel--put-set set buf w)))
       (if display
-          (display-buffer buf rsr/agent-tmux-other-window-action)
-        (pop-to-buffer buf rsr/agent-tmux-other-window-action)))
-    (unless display (rsr/agent-keel--note-used buf))
-    (or (get-buffer-window buf)
-        (user-error "keel: no window to show %s in" (buffer-name buf)))))
+          (when (window-live-p selected) (select-window selected))
+        (select-window w)
+        (rsr/agent-keel--note-used buf))
+      w)))
 
 (defun rsr/agent-keel--show-here (buf)
   "Show pane BUF in the selected window, or where it already is."
@@ -213,10 +239,11 @@ with no row there follows, oldest first."
 ;;; Saving
 
 (defun rsr/agent-keel-save-layout ()
-  "Save what is kept of the windows.  Nothing yet: Task 4 keeps split sets."
+  "Save the layout of every split set with a member on screen.
+Return the set ids saved; a set whose members plain Emacs scattered has no
+place and is not saved."
   (interactive)
-  ;; Task 4 fills this in.
-  nil)
+  (seq-filter #'rsr/agent-keel--set-capture (rsr/agent-keel--sets-on-screen)))
 
 (defvar rsr/agent-keel--layout-timer nil
   "The pending timer saving the layout, or nil.")
@@ -230,11 +257,15 @@ with no row there follows, oldest first."
     (error (message "keel: saving the layout failed: %s" (error-message-string err)))))
 
 (defun rsr/agent-keel--layout-changed (&rest _)
-  "Save the layout a second from now, once, when a pane is on screen."
-  (when (and (rsr/agent-keel--pane-windows (selected-frame))
-             (not rsr/agent-keel--layout-timer))
+  "Save the layout a second from now, once, when a set's member is on screen."
+  (when (and (not rsr/agent-keel--layout-timer)
+             (rsr/agent-keel--sets-on-screen))
     (setq rsr/agent-keel--layout-timer
           (run-at-time 1 nil #'rsr/agent-keel--layout-save-now))))
+
+;; Installed here: `agent-sessions-keel.el' adds it only behind the
+;; restore of the old layouts, which is gone.
+(add-hook 'window-configuration-change-hook #'rsr/agent-keel--layout-changed)
 
 ;;; Restoring one terminal
 
@@ -353,6 +384,137 @@ A detach keeps the terminal running, so it keeps its set."
               (print-length nil) (print-level nil))
           (sqlite-execute db "UPDATE keel_sets SET state = ? WHERE set_id = ?"
                           (list (prin1-to-string state) set)))))))
+
+;;; The set's place
+
+;; A set's place is the window subtree that holds its members: the lowest
+;; common ancestor of their windows.  It is the place only when every window
+;; under it is a member or was in the set's last saved state, or when it is
+;; the very window the set was last captured from or put in (a window the
+;; user split off inside the place is kept that way).  Otherwise plain Emacs
+;; has scattered the members, and the set has no place.
+
+(defvar rsr/agent-keel--set-roots (make-hash-table :test 'equal)
+  "Set id -> the window the set was last captured from or put in.")
+
+(defun rsr/agent-keel--member-windows (set-id &optional frame)
+  "The live windows of FRAME showing a pane of SET-ID, in `window-list' order."
+  (let ((ids (rsr/agent-keel--set-members set-id)))
+    (seq-filter (lambda (w)
+                  (let ((buf (window-buffer w)))
+                    (and (rsr/agent-keel-pane-p buf)
+                         (member (buffer-local-value 'rsr/agent-keel--id buf) ids))))
+                (window-list frame 'nomini))))
+
+(defun rsr/agent-keel--window-lca (windows)
+  "The lowest window that is an ancestor-or-self of every one of WINDOWS."
+  (let ((paths (mapcar (lambda (w)
+                         (let ((path nil))
+                           (while w (push w path) (setq w (window-parent w)))
+                           path))
+                       windows))
+        (lca nil))
+    (while (and paths (car paths)
+                (seq-every-p (lambda (p) (and p (eq (car p) (caar paths)))) paths))
+      (setq lca (caar paths)
+            paths (mapcar #'cdr paths)))
+    lca))
+
+(defun rsr/agent-keel--state-buffers (state)
+  "The buffer names STATE's windows show."
+  (let ((names nil))
+    (rsr/agent-keel--state-rename
+     state (lambda (name kind)
+             (when (eq kind 'buffer) (push name names))
+             name))
+    names))
+
+(defun rsr/agent-keel--window-name (window)
+  "The name WINDOW's buffer has in a state: \"keel:<id>\" for a pane."
+  (let ((buf (window-buffer window)))
+    (if (rsr/agent-keel-pane-p buf)
+        (concat "keel:" (buffer-local-value 'rsr/agent-keel--id buf))
+      (buffer-name buf))))
+
+(defun rsr/agent-keel--set-state (set-id)
+  "SET-ID's saved state, or nil."
+  (when-let* ((text (caar (sqlite-select (rsr/agent-keel--sets-db)
+                                         "SELECT state FROM keel_sets WHERE set_id = ?"
+                                         (list set-id)))))
+    (car (read-from-string text))))
+
+(defun rsr/agent-keel--set-place (set-id)
+  "The window holding SET-ID's members on the selected frame, or nil."
+  (when-let* ((wins (rsr/agent-keel--member-windows set-id))
+              (lca (rsr/agent-keel--window-lca wins)))
+    (and (or (eq lca (gethash set-id rsr/agent-keel--set-roots))
+             (let ((known (rsr/agent-keel--state-buffers (rsr/agent-keel--set-state set-id))))
+               (seq-every-p (lambda (w) (or (memq w wins)
+                                            (member (rsr/agent-keel--window-name w) known)))
+                            (rsr/agent-keel--subtree-windows lca))))
+         lca)))
+
+(defun rsr/agent-keel--sets-on-screen ()
+  "The ids of the sets with a member on the selected frame."
+  (delete-dups (delq nil (mapcar (lambda (w) (rsr/agent-keel-set-of (window-buffer w)))
+                                 (rsr/agent-keel--pane-windows)))))
+
+(defun rsr/agent-keel--places ()
+  "An alist (WINDOW . (SET-ID . PLACE)) for each window inside a set's place."
+  (let ((out nil))
+    (dolist (set (rsr/agent-keel--sets-on-screen))
+      (when-let* ((place (rsr/agent-keel--set-place set)))
+        (dolist (w (rsr/agent-keel--subtree-windows place))
+          (push (cons w (cons set place)) out))))
+    out))
+
+(defun rsr/agent-keel--window-set (window)
+  "The id of the set whose place holds WINDOW, or nil."
+  (cadr (assq window (rsr/agent-keel--places))))
+
+(defun rsr/agent-keel--set-capture (set-id)
+  "Save SET-ID's place as its state; return the state, or nil with no place.
+History is left out, and a pane shown twice is kept in its first window."
+  (when-let* ((place (rsr/agent-keel--set-place set-id)))
+    (puthash set-id place rsr/agent-keel--set-roots)
+    (let* ((seen nil)
+           (state (rsr/agent-keel--state-rename
+                   (rsr/agent-keel--state-get place)
+                   (lambda (name kind)
+                     (cond ((not (eq kind 'buffer)) nil)
+                           ((not (string-prefix-p "keel:" name)) name)
+                           ((member name seen) "keel: shown twice")
+                           (t (push name seen) name)))))
+           (print-length nil) (print-level nil))
+      (sqlite-execute (rsr/agent-keel--sets-db)
+                      "INSERT OR REPLACE INTO keel_sets (set_id, state, updated_at)
+                         VALUES (?, ?, ?)"
+                      (list set-id (prin1-to-string state) (truncate (float-time))))
+      state)))
+
+(defun rsr/agent-keel--put-set (set-id buf window)
+  "Put SET-ID as it was left into WINDOW, for its member BUF; return BUF's window.
+A member the saved state does not hold is split off below the last member."
+  (let ((state (rsr/agent-keel--set-state set-id))
+        (live (seq-filter #'rsr/agent-keel--buffer-for-owner-id
+                          (rsr/agent-keel--set-members set-id))))
+    (if (and state (seq-intersection (rsr/agent-keel--state-ids state) live))
+        (rsr/agent-keel--state-put state window)
+      (set-window-buffer window buf))
+    (dolist (id live)
+      (let ((pane (rsr/agent-keel--buffer-for-owner-id id)))
+        (unless (get-buffer-window pane)
+          (let* ((place (rsr/agent-keel--set-place set-id))
+                 (last (or (car (last (seq-filter
+                                       (lambda (w) (memq w (rsr/agent-keel--member-windows set-id)))
+                                       (rsr/agent-keel--subtree-windows place))))
+                           (get-buffer-window buf)))
+                 ;; A place of one window splits into a combination of its own.
+                 (window-combination-limit (or (eq last place) window-combination-limit)))
+            (set-window-buffer (split-window last nil 'below) pane)))))
+    (when-let* ((place (rsr/agent-keel--set-place set-id)))
+      (puthash set-id place rsr/agent-keel--set-roots))
+    (get-buffer-window buf)))
 
 ;;; Keys, chooser and sessionizer
 

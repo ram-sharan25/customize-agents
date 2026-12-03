@@ -70,7 +70,8 @@
 
 (defun rsr/agent-keel-layout-test--shown ()
   "The names of the buffers the frame's windows show, in window order."
-  (mapcar (lambda (w) (buffer-name (window-buffer w))) (window-list nil 'nomini)))
+  (mapcar (lambda (w) (buffer-name (window-buffer w)))
+          (window-list nil 'nomini (frame-first-window))))
 
 (defun rsr/agent-keel-layout-test--new-pane ()
   "The pane of the newest `start' the fake received."
@@ -338,7 +339,7 @@
 
 (ert-deftest rsr/agent-keel-layout-change-debounces ()
   (rsr/agent-keel-layout-test--with
-    (set-window-buffer (selected-window) (rsr/agent-keel-layout-test--pane "ta" "g1"))
+    (rsr/agent-keel-layout-test--picture)
     (let ((rsr/agent-keel--layout-timer nil)
           (saves 0)
           (save (symbol-function 'rsr/agent-keel-save-layout)))
@@ -357,10 +358,21 @@
                 (should (= 0 saves))
                 (timer-event-handler timer)
                 (should (= 1 saves))
+                (should (= 1 (caar (sqlite-select (rsr/agent-keel--sets-db)
+                                                  "SELECT count(*) FROM keel_sets"))))
                 (should-not rsr/agent-keel--layout-timer)
                 (should-not (memq timer timer-list))))
           (when (timerp rsr/agent-keel--layout-timer)
             (cancel-timer rsr/agent-keel--layout-timer)))))))
+
+(ert-deftest rsr/agent-keel-layout-change-needs-a-set-on-screen ()
+  (rsr/agent-keel-layout-test--with
+    (set-window-buffer (selected-window) (rsr/agent-keel-layout-test--pane "ta" "g1"))
+    (let ((rsr/agent-keel--layout-timer nil))
+      (rsr/agent-keel--layout-changed)
+      (should-not rsr/agent-keel--layout-timer))
+    (should (memq #'rsr/agent-keel--layout-changed
+                  (default-value 'window-configuration-change-hook)))))
 
 ;;; Keys, chooser, sessionizer
 
@@ -678,6 +690,276 @@
         (should new)
         (should (equal "tn" (alist-get 'history (car (last (rsr/agent-keel-test--starts))))))
         (should (equal (list "tx" new) (rsr/agent-keel--set-members set)))))))
+
+;;; The set's place
+
+(defun rsr/agent-keel-layout-test--picture ()
+  "Lay out *scratch* | (a above b), a set of g1; return the left window.
+A is the pane \"ta\"; b is made from it by C-b \"."
+  (let* ((a (rsr/agent-keel-layout-test--pane "ta" "g1"))
+         (left (selected-window))
+         (right (split-window-right)))
+    (set-window-buffer right a)
+    (select-window right)
+    (with-current-buffer a (rsr/agent-keel-split-below))
+    left))
+
+(defun rsr/agent-keel-layout-test--from (window buf)
+  "Show BUF from WINDOW, as a key pressed there does."
+  (select-window window)
+  (rsr/agent-keel--show-here buf))
+
+(defun rsr/agent-keel-layout-test--a ()
+  "The picture's pane a."
+  (rsr/agent-keel--buffer-for-owner-id "ta"))
+
+(defun rsr/agent-keel-layout-test--b ()
+  "The picture's pane b: a's other member."
+  (rsr/agent-keel--buffer-for-owner-id
+   (car (remove "ta" (rsr/agent-keel--set-members
+                      (rsr/agent-keel-set-of (rsr/agent-keel-layout-test--a)))))))
+
+(defun rsr/agent-keel-layout-test--row (set)
+  "SET's `keel_sets' row: (STATE UPDATED-AT)."
+  (car (sqlite-select (rsr/agent-keel--sets-db)
+                      "SELECT state, updated_at FROM keel_sets WHERE set_id = ?"
+                      (list set))))
+
+(ert-deftest rsr/agent-keel-set-is-saved-when-its-windows-change ()
+  (rsr/agent-keel-layout-test--with
+    (rsr/agent-keel-layout-test--picture)
+    (let* ((a (rsr/agent-keel-layout-test--a))
+           (b (rsr/agent-keel-layout-test--b))
+           (set (rsr/agent-keel-set-of a))
+           (saved (rsr/agent-keel-save-layout))
+           (text (car (rsr/agent-keel-layout-test--row set))))
+      (should (equal (list set) saved))
+      (should (string-search "\"keel:ta\"" text))
+      (should (string-search (format "\"keel:%s\"" (rsr/agent-keel-layout-test--id b)) text))
+      (should-not (string-search "*scratch*" text)))))
+
+(ert-deftest rsr/agent-keel-set-comes-back-in-the-place ()
+  (rsr/agent-keel-layout-test--with
+    (let* ((left (rsr/agent-keel-layout-test--picture))
+           (a (rsr/agent-keel-layout-test--a))
+           (b (rsr/agent-keel-layout-test--b))
+           (edges (window-edges left))
+           (ha (window-total-height (get-buffer-window a)))
+           (hb (window-total-height (get-buffer-window b)))
+           (c (rsr/agent-keel-layout-test--pane "tc" "g2")))
+      (rsr/agent-keel-layout-test--from (get-buffer-window a) c)
+      (should (equal (list "*scratch*" (buffer-name c)) (rsr/agent-keel-layout-test--shown)))
+      (should (and (buffer-live-p a) (buffer-live-p b)))
+      (should-not (or (get-buffer-window a) (get-buffer-window b)))
+      (should (equal edges (window-edges left)))
+      (rsr/agent-keel-layout-test--from (get-buffer-window c) a)
+      (should (equal (list "*scratch*" (buffer-name a) (buffer-name b))
+                     (rsr/agent-keel-layout-test--shown)))
+      (should (rsr/agent-keel-layout-test--a-above-b-p a b))
+      (should (<= (abs (- ha (window-total-height (get-buffer-window a)))) 1))
+      (should (<= (abs (- hb (window-total-height (get-buffer-window b)))) 1))
+      (should (equal edges (window-edges left)))
+      (should (eq (window-buffer (selected-window)) a))
+      (should-not (get-buffer-window c))
+      ;; A pane already on screen is selected where it is (F2).
+      (rsr/agent-keel-layout-test--from (get-buffer-window a) c)
+      (let ((n (length (window-list nil 'nomini))))
+        (select-window left)
+        (rsr/agent-keel-show c)
+        (should (eq (selected-window) (get-buffer-window c)))
+        (should (= n (length (window-list nil 'nomini))))))))
+
+(ert-deftest rsr/agent-keel-show-captures-before-it-collapses ()
+  (rsr/agent-keel-layout-test--with
+    (rsr/agent-keel-layout-test--picture)
+    (let* ((a (rsr/agent-keel-layout-test--a))
+           (c (rsr/agent-keel-layout-test--pane "tc" "g2"))
+           (ha (progn (with-selected-window (get-buffer-window a) (enlarge-window 3))
+                      (window-total-height (get-buffer-window a)))))
+      (rsr/agent-keel-layout-test--from (get-buffer-window a) c)
+      (rsr/agent-keel-layout-test--from (get-buffer-window c) a)
+      (should (<= (abs (- ha (window-total-height (get-buffer-window a)))) 1)))))
+
+(ert-deftest rsr/agent-keel-set-put-nests-in-a-same-direction-split ()
+  (rsr/agent-keel-layout-test--with
+    (let* ((a (rsr/agent-keel-layout-test--pane "ta" "g1"))
+           (top (selected-window))
+           (bottom (split-window-below))
+           (c (rsr/agent-keel-layout-test--pane "tc" "g2")))
+      (set-window-buffer bottom a)
+      (select-window bottom)
+      (with-current-buffer a (rsr/agent-keel-split-below))
+      (let ((edges (window-edges top)))
+        (rsr/agent-keel-layout-test--from (get-buffer-window a) c)
+        (should (equal (list "*scratch*" (buffer-name c)) (rsr/agent-keel-layout-test--shown)))
+        (should (eq (window-parent (get-buffer-window c)) (frame-root-window)))
+        (rsr/agent-keel-layout-test--from (get-buffer-window c) a)
+        (let ((parent (window-parent (get-buffer-window a))))
+          (should-not (eq parent (frame-root-window)))
+          (should (eq (window-parent parent) (frame-root-window))))
+        (should (equal edges (window-edges top)))
+        (rsr/agent-keel-layout-test--from (get-buffer-window a) c)
+        (should (equal (list "*scratch*" (buffer-name c)) (rsr/agent-keel-layout-test--shown)))))))
+
+(ert-deftest rsr/agent-keel-hand-placed-window-comes-back ()
+  (rsr/agent-keel-layout-test--with
+    (rsr/agent-keel-layout-test--picture)
+    (let ((a (rsr/agent-keel-layout-test--a))
+          (b (rsr/agent-keel-layout-test--b))
+          (c (rsr/agent-keel-layout-test--pane "tc" "g2")))
+      ;; The save the layout-change timer makes after the split.
+      (rsr/agent-keel-save-layout)
+      (with-selected-window (get-buffer-window a)
+        (set-window-buffer (split-window-right) (get-buffer-create "file.txt")))
+      (should (rsr/agent-keel-save-layout))
+      (rsr/agent-keel-layout-test--from (get-buffer-window b) c)
+      (should (equal (list "*scratch*" (buffer-name c)) (rsr/agent-keel-layout-test--shown)))
+      (rsr/agent-keel-layout-test--from (get-buffer-window c) a)
+      (should (equal (list "*scratch*" (buffer-name a) "file.txt" (buffer-name b))
+                     (rsr/agent-keel-layout-test--shown)))
+      (kill-buffer "file.txt")
+      (rsr/agent-keel-layout-test--from (get-buffer-window a) c)
+      (rsr/agent-keel-layout-test--from (get-buffer-window c) a)
+      (should (= 3 (length (window-list nil 'nomini))))
+      (should (and (get-buffer-window a) (get-buffer-window b)))
+      (should-not (member "file.txt" (rsr/agent-keel-layout-test--shown))))))
+
+(ert-deftest rsr/agent-keel-member-missing-from-the-layout-is-added-below ()
+  (rsr/agent-keel-layout-test--with
+    (rsr/agent-keel-layout-test--picture)
+    (let ((a (rsr/agent-keel-layout-test--a))
+          (b (rsr/agent-keel-layout-test--b))
+          (c (rsr/agent-keel-layout-test--pane "tc" "g2")))
+      (delete-window (get-buffer-window b))
+      (rsr/agent-keel-save-layout)
+      (rsr/agent-keel-layout-test--from (get-buffer-window a) c)
+      (rsr/agent-keel-layout-test--from (get-buffer-window c) b)
+      (should (rsr/agent-keel-layout-test--a-above-b-p a b))
+      (should (eq (window-buffer (selected-window)) b))
+      (should (= 3 (length (window-list nil 'nomini)))))))
+
+(ert-deftest rsr/agent-keel-set-survives-an-emacs-restart ()
+  (rsr/agent-keel-layout-test--with
+    ;; The picture, but with b on a terminal of the fake's own ("tb") joined
+    ;; as C-b " joins it: in batch, detaching a pane the fake started and
+    ;; then attaching another kills Emacs with SIGPIPE (also before Task 4).
+    (let* ((a (rsr/agent-keel-layout-test--pane "ta" "g1"))
+           (b (rsr/agent-keel-layout-test--pane "tb" "g1"))
+           (bid "tb")
+           (set (let ((set (rsr/agent-keel--set-new)))
+                  (rsr/agent-keel--set-join "ta" set)
+                  (rsr/agent-keel--set-join "tb" set)
+                  set)))
+      (let ((right (split-window-right)))
+        (set-window-buffer right a)
+        (set-window-buffer (let ((window-combination-limit t)) (split-window-below nil right)) b))
+      (rsr/agent-keel-save-layout)
+      (let ((rsr/agent-keel--detach-only t)
+            (kill-buffer-query-functions nil))
+        (kill-buffer a)
+        (kill-buffer b))
+      (rsr/agent-keel-test--cancel-timers)
+      (delete-other-windows)
+      ;; A new Emacs remembers no place.
+      (clrhash rsr/agent-keel--set-roots)
+      (let ((a2 (rsr/agent-keel-layout-test--pane "ta" "g1"))
+            (b2 (rsr/agent-keel-layout-test--pane bid "g1")))
+        (should (equal '("*scratch*") (rsr/agent-keel-layout-test--shown)))
+        (should (rsr/agent-keel-set-of a2))
+        (rsr/agent-keel-show a2)
+        (should (rsr/agent-keel-layout-test--a-above-b-p a2 b2))
+        (should (= 2 (length (window-list nil 'nomini))))
+        (should (equal set (rsr/agent-keel-set-of b2)))
+        ;; The put recorded the place, so a window put in it by hand is kept.
+        (let ((place (window-parent (get-buffer-window a2))))
+          (should (eq place (gethash set rsr/agent-keel--set-roots)))
+          (with-selected-window (get-buffer-window a2)
+            (set-window-buffer (split-window-right) (get-buffer-create "file.txt")))
+          (should (eq place (rsr/agent-keel--set-place set)))
+          (kill-buffer "file.txt"))))))
+
+(ert-deftest rsr/agent-keel-set-has-no-place-until-put-after-a-restart ()
+  (rsr/agent-keel-layout-test--with
+    (rsr/agent-keel-layout-test--picture)
+    (let* ((a (rsr/agent-keel-layout-test--a))
+           (set (rsr/agent-keel-set-of a))
+           (c (rsr/agent-keel-layout-test--pane "tc" "g2")))
+      (rsr/agent-keel-save-layout)
+      (with-selected-window (get-buffer-window a)
+        (set-window-buffer (split-window-right) (get-buffer-create "file.txt")))
+      (should (rsr/agent-keel--set-place set))
+      ;; As after a restart, with the windows still laid out so.
+      (clrhash rsr/agent-keel--set-roots)
+      (should-not (rsr/agent-keel--set-place set))
+      (should-not (rsr/agent-keel-save-layout))
+      ;; Collapsed by hand and put again, it has its place back.
+      (delete-other-windows (get-buffer-window a))
+      (rsr/agent-keel-layout-test--from (get-buffer-window a) c)
+      (rsr/agent-keel-layout-test--from (get-buffer-window c) a)
+      (should (rsr/agent-keel--set-place set))
+      (should (gethash set rsr/agent-keel--set-roots))
+      (kill-buffer "file.txt"))))
+
+(ert-deftest rsr/agent-keel-dashboard-pick-inside-a-set-takes-the-place ()
+  (rsr/agent-keel-layout-test--with
+    (rsr/agent-keel-layout-test--picture)
+    (let* ((a (rsr/agent-keel-layout-test--a))
+           (c (rsr/agent-keel-layout-test--pane "tc" "g2"))
+           (dash (display-buffer-in-side-window (get-buffer-create "*dash*") '((side . left)))))
+      (unwind-protect
+          (progn
+            (select-window dash)
+            (let ((display-buffer-overriding-action
+                   (list (lambda (buffer alist)
+                           (let ((w (get-buffer-window a)))
+                             (window--display-buffer buffer w 'reuse alist)
+                             w)))))
+              (rsr/agent-keel-show c))
+            (should (equal (list "*dash*" "*scratch*" (buffer-name c))
+                           (rsr/agent-keel-layout-test--shown))))
+        (when (window-live-p dash) (delete-window dash))))))
+
+(ert-deftest rsr/agent-keel-scattered-members-are-left-alone ()
+  (rsr/agent-keel-layout-test--with
+    (let* ((left (rsr/agent-keel-layout-test--picture))
+           (a (rsr/agent-keel-layout-test--a))
+           (b (rsr/agent-keel-layout-test--b))
+           (set (rsr/agent-keel-set-of a))
+           (d (with-current-buffer b (rsr/agent-keel-split-below)))
+           (c (rsr/agent-keel-layout-test--pane "tc" "g2")))
+      (rsr/agent-keel-save-layout)
+      (let ((row (rsr/agent-keel-layout-test--row set)))
+        ;; Plain Emacs scatters them: d hidden, b moved left, notes between.
+        (delete-window (get-buffer-window d))
+        (delete-window (get-buffer-window b))
+        (set-window-buffer left b)
+        (set-window-buffer (split-window (get-buffer-window b) nil 'right)
+                           (get-buffer-create "*notes*"))
+        (should (equal (list (buffer-name b) "*notes*" (buffer-name a))
+                       (rsr/agent-keel-layout-test--shown)))
+        (should-not (rsr/agent-keel--set-place set))
+        (should-not (rsr/agent-keel-save-layout))
+        (should (equal row (rsr/agent-keel-layout-test--row set)))
+        (rsr/agent-keel-layout-test--from (get-buffer-window a) c)
+        (should (equal (list (buffer-name b) "*notes*" (buffer-name c))
+                       (rsr/agent-keel-layout-test--shown)))
+        (rsr/agent-keel-layout-test--from (get-buffer-window c) d)
+        (should (equal (list (buffer-name b) "*notes*" (buffer-name d))
+                       (rsr/agent-keel-layout-test--shown)))))))
+
+(ert-deftest rsr/agent-keel-o-never-collapses-a-set ()
+  (rsr/agent-keel-layout-test--with
+    (rsr/agent-keel-layout-test--picture)
+    (let* ((a (rsr/agent-keel-layout-test--a))
+           (b (rsr/agent-keel-layout-test--b))
+           (c (rsr/agent-keel-layout-test--pane "tc" "g2"))
+           (display-buffer-overriding-action
+            (list (lambda (buffer alist)
+                    (let ((w (split-window (get-buffer-window a) nil 'right)))
+                      (window--display-buffer buffer w 'window alist))))))
+      (rsr/agent-keel-show c)
+      (should (and (get-buffer-window a) (get-buffer-window b) (get-buffer-window c)))
+      (should (= 4 (length (window-list nil 'nomini)))))))
 
 (ert-deftest rsr/agent-keel-deleted-names-are-gone ()
   (dolist (sym '(rsr/agent-keel--pane-window-p rsr/agent-keel--loose-p
