@@ -854,14 +854,39 @@ A is the pane \"ta\"; b is made from it by C-b \"."
       (should (and (get-buffer-window a) (get-buffer-window b)))
       (should-not (member "file.txt" (rsr/agent-keel-layout-test--shown))))))
 
+(ert-deftest rsr/agent-keel-set-is-saved-only-while-whole ()
+  ;; C-x 1 and C-x 0 on a member never rewrite the layout.
+  (rsr/agent-keel-layout-test--with
+    (let* ((a (rsr/agent-keel-layout-test--pane "ta" "g1"))
+           (b (progn (set-window-buffer (selected-window) a)
+                     (with-current-buffer a (rsr/agent-keel-split-right))))
+           (set (rsr/agent-keel-set-of a))
+           (c (rsr/agent-keel-layout-test--pane "tc" "g2")))
+      (should (equal (list set) (rsr/agent-keel-save-layout)))
+      (let ((row (rsr/agent-keel-layout-test--row set)))
+        (delete-other-windows (get-buffer-window a))
+        (should-not (rsr/agent-keel-save-layout))
+        (should (equal row (rsr/agent-keel-layout-test--row set)))
+        (rsr/agent-keel-layout-test--from (get-buffer-window a) c)
+        (rsr/agent-keel-layout-test--from (get-buffer-window c) b)
+        (should (equal (list (buffer-name a) (buffer-name b)) (rsr/agent-keel-layout-test--shown)))
+        (should (window-combined-p (get-buffer-window a) t))
+        (should (eq (window-buffer (selected-window)) b))
+        ;; C-x 0 on the left member: the right one alone is not saved.
+        (delete-window (get-buffer-window a))
+        (should-not (rsr/agent-keel-save-layout))
+        (should (equal row (rsr/agent-keel-layout-test--row set)))))))
+
 (ert-deftest rsr/agent-keel-member-missing-from-the-layout-is-added-below ()
   (rsr/agent-keel-layout-test--with
     (rsr/agent-keel-layout-test--picture)
     (let ((a (rsr/agent-keel-layout-test--a))
           (b (rsr/agent-keel-layout-test--b))
           (c (rsr/agent-keel-layout-test--pane "tc" "g2")))
-      (delete-window (get-buffer-window b))
       (rsr/agent-keel-save-layout)
+      (delete-window (get-buffer-window b))
+      ;; b is hidden, so this keeps the layout of a above b.
+      (should-not (rsr/agent-keel-save-layout))
       (rsr/agent-keel-layout-test--from (get-buffer-window a) c)
       (rsr/agent-keel-layout-test--from (get-buffer-window c) b)
       (should (rsr/agent-keel-layout-test--a-above-b-p a b))
@@ -997,8 +1022,8 @@ A is the pane \"ta\"; b is made from it by C-b \"."
              (edges (window-edges left)))
         (rsr/agent-keel-save-layout)
         (delete-window (get-buffer-window b))
-        ;; Saved again, the layout holds a alone; b is added below it.
-        (when save-after-hiding (rsr/agent-keel-save-layout))
+        ;; A save now changes nothing: b is hidden.
+        (when save-after-hiding (should-not (rsr/agent-keel-save-layout)))
         (rsr/agent-keel-layout-test--from left b)
         (should (equal (list "*scratch*" (buffer-name a) (buffer-name b))
                        (rsr/agent-keel-layout-test--shown)))

@@ -251,9 +251,9 @@ with no row there follows, oldest first."
 ;;; Saving
 
 (defun rsr/agent-keel-save-layout ()
-  "Save the layout of every split set with a member on screen.
-Return the set ids saved; a set whose members plain Emacs scattered has no
-place and is not saved."
+  "Save the layout of every split set whose members are all on screen.
+Return the set ids saved; a set with a member hidden, or whose members
+plain Emacs scattered, is not saved."
   (interactive)
   (seq-filter #'rsr/agent-keel--set-capture (rsr/agent-keel--sets-on-screen)))
 
@@ -497,9 +497,16 @@ A window that never held the set is not its place while the old one stands."
     out))
 
 (defun rsr/agent-keel--set-capture (set-id)
-  "Save SET-ID's place as its state; return the state, or nil with no place.
-History is left out, and a pane shown twice is kept in its first window."
-  (when-let* ((place (rsr/agent-keel--set-place set-id)))
+  "Save SET-ID's place as its state; return the state, or nil.
+Nil when the set has no place or a member's pane is not shown in it: the
+layout is kept as it was the last time the set was whole.  History is left
+out, and a pane shown twice is kept in its first window."
+  (when-let* ((place (rsr/agent-keel--set-place set-id))
+              (shown (mapcar #'window-buffer (rsr/agent-keel--subtree-windows place)))
+              ((seq-every-p (lambda (id)
+                              (let ((pane (rsr/agent-keel--buffer-for-owner-id id)))
+                                (or (null pane) (memq pane shown))))
+                            (rsr/agent-keel--set-members set-id))))
     (rsr/agent-keel--remember-place set-id place)
     (let* ((seen nil)
            (state (rsr/agent-keel--state-rename
