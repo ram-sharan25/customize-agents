@@ -8,6 +8,10 @@ tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp"' EXIT
 fail=0
 check() { if ! "$@"; then echo "FAIL: $*"; fail=1; fi; }
+# Seconds with milliseconds: whole seconds from `date +%s` turn a 30 ms call
+# into "1 s" whenever it crosses a second boundary.
+now() { perl -MTime::HiRes=time -e 'printf "%.3f", time'; }
+under() { perl -e 'exit !($ARGV[1] - $ARGV[0] < $ARGV[2])' "$@"; }
 
 mkdir -p "$tmp/fake"
 printf '#!/bin/sh\nexit 1\n' > "$tmp/fake/emacsclient"
@@ -36,11 +40,11 @@ check test "$rc" -eq 1
 check test $((t1 - t0)) -ge 2
 check grep -q 'not reachable for' "$tmp/err"
 
-t0=$(date +%s)
+t0=$(now)
 ea spawn --type claude --worktree "$tmp" --task T >/dev/null 2>"$tmp/err"; rc=$?
-t1=$(date +%s)
+t1=$(now)
 check test "$rc" -eq 1
-check test $((t1 - t0)) -lt 1
+check under "$t0" "$t1" 1.0
 check grep -q 'Emacs is not running' "$tmp/err"
 
 ea wait --timeout 2 --interval 1 >/dev/null 2>"$tmp/err"; rc=$?
