@@ -6,7 +6,8 @@
 # elsewhere selects that window.  AC8: the chooser lists repositories and
 # terminals, and a repository shows the pane last used there (and its set).
 # AC7: C-b n / C-b c / C-b x leave a set; RET and C-x 0 bring members back.
-# AC7a: a hand-placed window beside a member goes and comes with the set.
+# AC7a: a hand-placed window beside a member goes and comes with the set, as
+# the set was last saved whole.
 . "$(dirname "$0")/lib.sh"
 keel_begin AC24
 DASH='*Agent Sessions*'
@@ -172,16 +173,21 @@ pick_window "$ba"; ret "$sb"
 pick_window "$bb"; ret "$sa"
 now=$(for b in "$ba" "$bs" code.txt; do rec_of "$b"; done)
 [ "$now" = "$saved" ] || fail AC24 "AC7a: the set is not back as left: [$now] vs [$saved]"
-# C-x 0 on one member and on the hand window, a second file beside the other, replace and reopen
+# C-x 0 on one member and on the hand window, a second file beside the other,
+# replace and reopen.  A set's layout is saved only while every member is on
+# screen, so two.txt (placed while S was hidden) is not kept: the set comes
+# back as it was last saved whole, A over S with code.txt beside S.
 ev "(progn (delete-window (get-buffer-window \"$bs\" t)) (delete-window (get-buffer-window \"code.txt\" t)) t)" >/dev/null
 ev_with '(progn (select-window (get-buffer-window "@A@" t)) (split-window-right) (other-window 1)
                 (find-file "@F@") t)' A "$ba" F "$keel_dir/alpha/two.txt" >/dev/null
 pick_window "$ba"; ret "$sb"
 [ "$(shown_panes)" = "$bb" ] || fail AC24 "AC7a: the second replace shows [$(shown_panes)]"
 pick_window "$bb"; ret "$sa"
-for b in "$ba" "$bs" two.txt; do
+for b in "$ba" "$bs" code.txt; do
   [ "$(shown "$b")" = t ] || fail AC24 "AC7a: $b is not on screen after the reopen: $(win_record | tr '\n' ';')"
 done
 { [ "$(pane_top "$bs")" -gt "$(pane_top "$ba")" ] && [ "$(pane_left "$bs")" = "$(pane_left "$ba")" ]; } \
   || fail AC24 "AC7a: the hidden member is not below the remaining one"
+[ "$(pane_top code.txt)" = "$(pane_top "$bs")" ] && [ "$(pane_left code.txt)" -gt "$(pane_left "$bs")" ] \
+  || fail AC24 "AC7a: code.txt is not beside S as last saved"
 pass AC24
