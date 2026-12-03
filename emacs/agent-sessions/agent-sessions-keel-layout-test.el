@@ -1125,7 +1125,8 @@ A is the pane \"ta\"; b is made from it by C-b \"."
                  rsr/agent-keel--owner-id-for-agent rsr/agent-keel--shell-rows-to-restore
                  rsr/agent-keel--remap-arrangements rsr/agent-keel--restore-step
                  rsr/agent-keel-restore-previous rsr/agent-keel--enter-group
-                 rsr/agent-keel--group-has-panes-p rsr/agent-keel--open-in-group))
+                 rsr/agent-keel--group-has-panes-p rsr/agent-keel--open-in-group
+                 rsr/agent-keel--window-set))
     (should-not (fboundp sym)))
   (dolist (sym '(rsr/agent-keel--last-group rsr/agent-keel--arrangements
                  rsr/agent-keel--arrangement-index rsr/agent-keel-other-window))

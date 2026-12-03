@@ -492,10 +492,6 @@ A window that never held the set is not its place while the old one stands."
           (push (cons w (cons set place)) out))))
     out))
 
-(defun rsr/agent-keel--window-set (window)
-  "The id of the set whose place holds WINDOW, or nil."
-  (cadr (assq window (rsr/agent-keel--places))))
-
 (defun rsr/agent-keel--set-capture (set-id)
   "Save SET-ID's place as its state; return the state, or nil with no place.
 History is left out, and a pane shown twice is kept in its first window."
