@@ -97,7 +97,11 @@
                    (encode-coding-string payload 'utf-8)
                  payload)))
     (dolist (p (rsr/agent-keel-test--viewers-of id))
-      (process-send-string p (rsr/agent-keel-test--frame type bytes)))))
+      ;; A pane that just closed its end: read the EOF first, or the write
+      ;; raises SIGPIPE and ends the batch run (the real owner gets EPIPE).
+      (accept-process-output p 0 nil t)
+      (when (process-live-p p)
+        (process-send-string p (rsr/agent-keel-test--frame type bytes))))))
 
 (defun rsr/agent-keel-test--wait (predicate &optional seconds)
   "Run `accept-process-output' until PREDICATE is non-nil or SECONDS pass."
