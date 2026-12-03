@@ -45,8 +45,6 @@
 (declare-function ghostel-terminal-size "ghostel")
 (defvar ghostel--pty-out-function)
 (defvar ghostel-notification-functions)
-(defvar ghostel-bell-functions)
-(defvar ghostel-enable-osc52)
 (defvar rsr/agent-session-title)
 (defvar rsr/agent-session-id)
 (defvar rsr/agent-session--created-at)
@@ -274,10 +272,7 @@ Returns the connection, or nil when the owner cannot be reached."
             rsr/agent-keel--proc proc
             rsr/agent-keel--pending ""
             rsr/agent-keel--replaying t
-            rsr/agent-keel--attached-at (float-time))
-      ;; Old bells and clipboard writes must not replay.
-      (setq-local ghostel-bell-functions nil)
-      (setq-local ghostel-enable-osc52 nil))
+            rsr/agent-keel--attached-at (float-time)))
     (process-send-string
      proc (concat (json-encode `((op . "attach") (id . ,owner-id))) "\n"))
     proc))
@@ -335,18 +330,36 @@ when it went nowhere.  Does nothing for a buffer that is not a pane."
                   ((file-directory-p cwd)))
         (setq default-directory (file-name-as-directory cwd))))))
 
+(defconst rsr/agent-keel--replay-dropped-effects
+  '(ghostel--osc52-handle ghostel--osc52-eval ghostel--bell
+    ghostel--handle-notification)
+  "ghostel's effects a replay must never run: clipboard writes, evals, bells
+and notifications that the program sent long ago.")
+
+(defun rsr/agent-keel--write-replay (payload)
+  "Write replayed PAYLOAD with no replies and none of its side effects.
+ghostel only schedules an effect while it parses (`ghostel--defer') and runs
+it from a timer, after the `r' frame may have come; so the effects are
+dropped here, as they are scheduled."
+  (let ((defer (symbol-function 'ghostel--defer)))
+    (cl-letf (((symbol-function 'ghostel--defer)
+               (lambda (fn &rest args)
+                 (unless (memq fn rsr/agent-keel--replay-dropped-effects)
+                   (apply defer fn args)))))
+      (ghostel-write-output payload t))))
+
 (defun rsr/agent-keel--handle (buf type payload)
   "Act on one frame of TYPE carrying PAYLOAD in pane BUF."
   (pcase type
-    (?o (ghostel-write-output payload rsr/agent-keel--replaying))
+    (?o (if rsr/agent-keel--replaying
+            (rsr/agent-keel--write-replay payload)
+          (ghostel-write-output payload)))
     (?s (pcase (ignore-errors (json-parse-string payload :array-type 'list))
           (`(,cols ,rows) (ghostel-set-size (cons cols rows)))))
     (?t (setq-local rsr/agent-session-title (decode-coding-string payload 'utf-8))
         (rsr/agent-sessions--refresh-if-visible))
     (?r (setq rsr/agent-keel--replaying nil
               rsr/agent-keel--replayed-at (float-time))
-        (setq-local ghostel-bell-functions (default-value 'ghostel-bell-functions))
-        (setq-local ghostel-enable-osc52 (default-value 'ghostel-enable-osc52))
         ;; Now say how big this pane really is.
         (when-let* ((win (get-buffer-window buf t)))
           (ghostel-fit-window win)))

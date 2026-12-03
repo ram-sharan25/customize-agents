@@ -469,6 +469,28 @@ backend, and tears everything down (panes, server, directory, database)."
                  (lambda () (rsr/agent-keel-test--input-frames "t1"))))
         (should (string-prefix-p "\e[" (car (rsr/agent-keel-test--input-frames "t1"))))))))
 
+;; ghostel runs a clipboard write, a bell or a notification from a 0 s
+;; timer, after the write that parsed it: by then the `r' frame may have
+;; switched them back on.
+(ert-deftest rsr/agent-keel-replay-never-writes-the-clipboard-or-rings ()
+  (rsr/agent-keel-test--with-ghostel
+    (rsr/agent-keel-test--with-fake-owner
+      (let* ((rang 0)
+             (ghostel-enable-osc52 t)
+             (ghostel-bell-functions (list (lambda (&rest _) (cl-incf rang))))
+             (kill-ring (list "before"))
+             (interprogram-cut-function nil)
+             (buf (rsr/agent-keel-test--attached
+                   "t1" `((?o . ,(format "\e]52;c;%s\a\a" (base64-encode-string "old")))))))
+        (accept-process-output nil 0.2)
+        (should (equal kill-ring '("before")))
+        (should (= rang 0))
+        (with-current-buffer buf (should ghostel-enable-osc52))
+        ;; Live output still reaches them.
+        (rsr/agent-keel-test--push "t1" ?o (format "\e]52;c;%s\a\a" (base64-encode-string "new")))
+        (should (rsr/agent-keel-test--wait (lambda () (equal (car kill-ring) "new"))))
+        (should (rsr/agent-keel-test--wait (lambda () (= rang 1))))))))
+
 (ert-deftest rsr/agent-keel-title-and-exit-frames ()
   (rsr/agent-keel-test--with-ghostel
     (rsr/agent-keel-test--with-fake-owner
