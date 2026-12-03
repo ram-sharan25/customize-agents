@@ -100,6 +100,11 @@ Run with =KEEL_TEST_GUI=1 bash tests/keel/<name>.sh=: =lib.sh='s =emacs_start= p
 - Where: terminal Emacs (private tmux server =keel-test-tmux-<run>=), test owner, test Emacs =keel-test-<run>=. A real Claude in =$KEEL_PROJECT=, whose =.claude/settings.json= is wired to this worktree's hook script (=test_project=); the throwaway conversation is on the user's account. Looks at: status stopped, running, then not running; mail from a second pane shows "agent mail arrived" in the first; with a draft typed the second mail does not arrive and stays pending; after the draft is cleared (C-u) it arrives. Nothing retries by itself when the draft goes: delivery runs on a hook event or a mail's arrival, so after 15 s the script runs =rsr/agent-orchestration-deliver= and prints a NOTE.
 - Result: PASS on 2026-12-03 (Task 24, owner at f1f3604).
 
+* AC16b. Mail over Claude's suggested prompt
+- Script: =tests/keel/ac16b-mail-over-suggestion.sh=
+- Where: as AC16. Claude runs with =CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION=1= so it offers a suggested next prompt after a turn (drawn =ESC[2m … ESC[22m=, which the ghostel pane keeps only as a blended colour). Looks at: the composer reads as a suggestion; mail from a second pane then shows "agent mail arrived" within 30 s, with nothing typed into the pane and no delivery pass run by hand. If Claude offers none in three turns, the bytes of a recorded suggestion are written into the pane and a NOTE printed.
+- Result: PASS on 2026-12-03 (fix-faint; a real suggestion, no NOTE). The same run with =rsr/agent-orchestration--ghostel-faint-p= disabled just before the mail held it (pending 1): the defect.
+
 * AC17. Spawn and children
 - Script: =tests/keel/ac17-spawn-and-children.sh=
 - Where: terminal Emacs (private tmux server =keel-test-tmux-<run>=), test owner, test Emacs =keel-test-<run>=. A real Claude worker in =$KEEL_PROJECT= (a first run's trust prompt answered by hand; =rsr/agent-orchestration-trust-new-worktrees= is off in the test Emacs so ~/.claude.json is not edited). Looks at: Emacs's window list unchanged across =emacs-agent spawn=; the worker's parent is the coordinator; the worker's =done= is in the coordinator's inbox; =agent-launch --child= and =--top= print =via: emacs= and add a row; nothing of the run on the user's tmux.
