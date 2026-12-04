@@ -100,8 +100,8 @@ agent-launch --child --skill <skill> --task <task folder> \
    to read, the output directory, and the question when there is one. Give
    pointers, never transcript. A review child's brief adds nothing about what
    the author thinks of the work.
-2. `agent-launch` refuses (exit 2) outside tmux and Emacs; tell the user and
-   do nothing else.
+2. `agent-launch` refuses (exit 2) when no Emacs answers, or a child is asked
+   for outside a dashboard terminal; tell the user and do nothing else.
 3. When the user names an agent or a model for the child, add `--agent
    claude|pi|agy` and `--model <name>` as given. Otherwise leave both off: the
    machine's default agent runs on its own default model.

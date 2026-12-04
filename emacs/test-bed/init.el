@@ -52,8 +52,10 @@
              (expand-file-name "../agent-sessions" user-emacs-directory))
 (require 'agent-sessions)
 
+;; ghostel, not keel: keel would talk to the owner on the default socket and
+;; adopt the main Emacs's terminals.
 (setq rsr/agent-sessions-db-file (expand-file-name "agent-sessions.db" user-emacs-directory)
-      rsr/agent-sessions-terminal 'tmux
+      rsr/agent-sessions-terminal 'ghostel
       rsr/agent-sessions-show-all-worktrees t)
 
 ;; The hook scripts and emacs-share call plain `emacsclient -e`, which targets

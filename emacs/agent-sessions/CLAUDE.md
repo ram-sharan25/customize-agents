@@ -42,72 +42,6 @@ eat/vterm is tracked automatically. The cost is that we advise the terminal
 packages' internals — accepted deliberately in exchange for never having to
 think about launching sessions specially.
 
-**A tmux agent is represented by a proxy buffer.** With the `tmux` backend an
-agent runs in a window of its repository's tmux session, so it can be watched
-from Emacs, Ghostty or nowhere; it has no Emacs terminal buffer of its own. It
-gets a stand-in buffer (`rsr/agent-tmux-mode`, agent-sessions-tmux.el) instead,
-because everything here keys on a buffer: identity, buffer-local state, hook
-routing, rows, cleanup, the log. Re-keying all of that on a "terminal handle"
-would touch most of the file; a proxy confines tmux to the terminal layer
-(open, I/O, running command, screen, jump, liveness). Consequences worth
-knowing: the injected environment goes through `env` in the window's command,
-because tmux replaces a `new-window -e PATH=` with the client's PATH; liveness
-is read once per render (`list-panes`) and dead proxies are killed just after
-it, never inside it; and the composer checks read the window with
-`capture-pane -e`, turning faint runs into a face so inline completions still
-read as not-a-draft. A session created for an agent starts on a `sleep`
-placeholder window that is closed once the agent's window opens: tmux gives
-every new session a window, and when it was a shell it outlived the last agent,
-so `k` on that agent left the session alive.
-
-**One tmux session per repo, not per worktree.** A linked worktree used to get
-a session of its own, `REPO/WORKTREE`. Folders now group a repo's agents by
-task, which a worktree split only cut across, and worktrees are short-lived:
-merged and removed, each left its session (and any agent still in it)
-running in a deleted directory. `rsr/agent-tmux-target` now names the session
-after the repo from any of its checkouts; each window still opens in its own
-worktree (`new-window -c`). A session is created in the main checkout, never
-a worktree, because its start directory is how `--tmux-session-home` finds
-the repo, and it must outlive the worktree. `rsr/agent-tmux-read-target`
-puts a window in the repo's session at the asking directory's checkout,
-not the session's start directory, so `C-c i i` in a worktree works there.
-Existing `REPO/WORKTREE` sessions are left alone and end with their last agent.
-
-**After a reboot, tmux-resurrect's windows are the agents' windows.**
-Resurrect (continuum restores it at server start) brings each window back as
-a bare shell: no window options, no environment, no agent. Left alone, each
-became a stray beside the agent restored from the dashboard. Its hooks in
-`resurrect/` close the gap: the save hook drops `~view-` sessions (a restored
-view is a copy of a window) and writes each window's tags to
-`agent-sessions-tags.tsv` beside the save; the restore hook puts them back,
-marks the window `@agent-session-restored`, and asks a running Emacs to
-reattach. Reattach restarts a marked window's shell with the terminal
-environment (`respawn-pane`, so hooks reach Emacs) and resumes the logged
-conversation in it; a marked window whose conversation is already open, from
-an `R` before tmux came back, is closed instead. Registered in tmux.conf as
-`@resurrect-hook-post-save-layout` and `@resurrect-hook-post-restore-all`.
-
-**Two agents of one repo on screen need a view, and only `o` makes one.**
-`*tmux: S*` shows one tmux window at a time, so "opening" a second agent of
-S switches it. `o` (whose point is to see two at once) instead attaches a
-second terminal, `*tmux: S @N*`, to `S~view-N`: a session of its own with
-window @N linked into it (`link-window`), so S's current window is left
-alone. RET, notifications and `v` still switch `*tmux: S*`, as they always
-did; any of them goes to a terminal already on screen showing the agent
-rather than switching another to it. **A view must not be a grouped session**
-(`new-session -t S`), the obvious way to share S's windows: on tmux 3.7, any
-grouped session on the server stops prefix-s (`choose-tree -s`) opening in
-every other session, Ghostty included. Views were grouped at first; one
-found grouped is replaced. tmux runs the cleanup: the attaching client sets
-`destroy-unattached on` on the view (set any earlier and tmux destroys it
-while it has no client), so killing the terminal destroys the view and
-leaves S and @N alone, and the view dies with @N, its only window; a closed
-agent's proxy kills its view terminal. Views are filtered from
-`rsr/agent-tmux-sessions` and reattach (`~` never occurs in a sanitised
-name). Which window a terminal shows comes from `list-clients`:
-`display-message -c TTY` expands in the most recently used session, so it
-named the wrong window as soon as two clients were attached.
-
 **The row on screen is marked by overlays, not by a render.** The row whose
 terminal is in a window gets `▸` in its first indent column and a faint
 background (left off an attention or error row, whose own background says
@@ -119,12 +53,7 @@ because only it fires when a window closes; either schedules at most one
 update, and none while the dashboard is off screen. The timer gets the
 dashboard as an argument, not through a lambda: this file is dynamically
 bound, and the first version's lambda failed with `void-variable` on every
-update, which batch tests missed by running the timer function in place. A tmux terminal stands for the proxy of the
-window its client shows, read with `list-clients` — ~14ms per call (measured),
-so renders share a 1s snapshot like `list-panes`, and an update after a window
-change or `show-terminal` asks afresh. One gap: switching windows from inside
-tmux (prefix n) changes no Emacs window, so the mark follows only at the next
-render.
+update, which batch tests missed by running the timer function in place.
 
 **Opening never splits behind your back.** `rsr/agent-sessions-other-window-action`
 replaces the window beside the dashboard. Called from an ordinary window with
@@ -418,24 +347,17 @@ Manual TAB expansion of an individual section also survives refresh: Magit's
 visibility cache records it, so a hook-driven render must not reapply the
 global Shift+TAB level over those individual choices.
 `+` places the new terminal from point instead of asking: on a row it joins
-that row's folder and tmux session, on a folder heading that folder, and on a
+that row's folder, on a folder heading that folder, and on a
 repo heading it asks only for the folder (the same picker as `F`). The
 worktree follows the same idea: a row's own; on a folder heading the one its
 sessions share, asked for only when they span several (a folder in a
 multi-worktree repo asked every time before, though its rows already said);
 on a repo heading asked for when it has several. `C-u +` asks on a folder
 regardless, the way out when a single-worktree folder should get a session
-in another checkout. The tmux
-session is the one the heading names, read from its rows at `+` time rather
-than stored in the repo section's value, because that value is the section's
-identity for restored fold state. Without it `rsr/agent-tmux-target` asks
-"tmux session:" outside git and, inside, names the session after the checkout
-folder (`main`), which is not the user's name for the repo. `C-c i i`/`C-c i p`
-(`rsr/agent-tmux-agent`) do the same from the dashboard; anywhere else there is
-no point to read, so they ask for the tmux session even inside a repo
-(`rsr/agent-tmux-read-target`, defaulting to the current tmux buffer's session
-or the derived one) and then for a folder of the repo the dashboard will list
-the agent under.
+in another checkout. `C-c i i`/`C-c i p` (`rsr/agent-keel-agent`) do the
+same from the dashboard; anywhere else there is no point to read, so they open
+in the current directory and then ask for a folder of the repo the dashboard
+will list the agent under.
 A folder no live session is in is hidden, not deleted: it stays in the
 database, the `+` and `F` pickers still offer it, and it shows again once a
 session joins it. Reordering folders works on the visible ones only, since a
@@ -462,45 +384,31 @@ out of the folder sticks. A top-level session `agent-launch` opens from a
 dashboard session (a plan opening its implementer at the user's request) gets
 the same default from its opener, set at spawn and persisted by the first hook,
 without being nested under it.
-**A repo heading is the tmux session started inside the repo, not the busiest.**
-The heading first took the tmux session most of the repo's agents ran in.
-Three stages of a customize-agents task opened from the Brain session then
-outnumbered the agents in the customize-agents session, and the heading read
-"Brain": three groups named Brain on one screen. `--entries-tmux-session`
-now prefers a session whose start directory (`--tmux-session-home`, the same
-cached lookup adoption uses) is in the repo, falling back to the count only
-when none is, and `+` on the heading follows the same choice. The heading
-shows the repo's own name when no session was started in it, and spells a
-session that is only the repo's name made tmux-safe as the repo (`.emacs.d`,
-not `-emacs-d`).
-**A non-git child is placed with its parent, not with its tmux session.** A
-review or exploration runs in its Plans folder, outside git. Grouping it by the
-repo its tmux session started in was right for a lone planner, but a child
-whose parent runs in another repo then landed in a different group from the
-parent: no nesting, and the folder could not be inherited because folders
-never cross repos. `--buffer-repo-info` now takes the repo fields from the
-live parent (found by agent session id) first, and falls back to the tmux
-session's start directory only without one; the tmux session's name stays the
-worktree label and the child's own directory the worktree path, so the session
-log still resumes it in the right place. The registry row carries the placement
-because folder inheritance and the session log both read it at the first hook,
-before the render-time adoption in `--adopt-tmux-entries` ever runs.
+**A non-git child is placed with its parent, not with its group.** A review
+or exploration runs in its Plans folder, outside git. Grouped on its own, a
+child whose parent runs in a repo landed in a different group from the parent:
+no nesting, and the folder could not be inherited because folders never cross
+repos. `--buffer-repo-info` takes the repo fields from the live parent (found
+by agent session id) first, and falls back to the pane's keel group only
+without one; the group's name stays the worktree label and the child's own
+directory the worktree path, so the session log still resumes it in the right
+place. The registry row carries the placement because folder inheritance and
+the session log both read it at the first hook.
 
 **`Z` lays a repo out as REPO/<branch>/, and the name lives in git config.**
 `Z` (Magit's worktree key) adds a worktree for a branch at REPO/<branch>/,
 `/` made `-`, beside the main checkout, then a folder of the same name and a
-tmux session running `claude`. The main checkout's folder is a branch name
+keel terminal running the default agent. The main checkout's folder is a branch name
 too, so the repo's name cannot come from a folder any more; migration records
 it as `agent-sessions.repo-name`, and `rsr/agent-sessions--recorded-repo-name`
-reads `.git/config` directly so the tmux path still runs no git. A repo not
+reads `.git/config` directly so placing a terminal still runs no git. A repo not
 laid out so is offered a migration, which moves the checkout into
 REPO/<its branch>/. Moving a repo breaks everything that names its path. An
 agent left running would keep the old path, which is now the bare container,
 and write there; but refusing while one runs was a deadlock, because the
 dashboard lists a repo only while a session runs in it. So the migration
 stops every terminal in the repo, moves it, and reopens each at the new path,
-resuming an agent's conversation (staggered, like restore-previous); tmux
-panes no terminal stands for are closed and not brought back. It still
+resuming an agent's conversation (staggered, like restore-previous). It still
 refuses over unsaved buffers, lists symlinks into the repo, load-path entries
 and the Claude/pi history folders named after it, and asks before
 re-pointing each kind. Its own
@@ -547,33 +455,28 @@ internal refresh trusts the caches; only `g` re-reads git from disk. Keep new
 per-refresh work off the git path.
 
 **Back to the last agent: `C-c i l`, because `previous-buffer` can't see agents.**
-Agents of one repository share a single `*tmux: S*` buffer, so moving between
-them changes no Emacs buffer, and `C-x <left>` across repositories returns to
-whatever agent that buffer shows now. `rsr/agent-sessions-visit-last-agent`
-goes by agent instead. Its record is the existing `viewed-at` stamp, not a new
-history: the focus hook already maps `*tmux: S*` to the proxy of its current
-window and `--show-terminal` stamps the proxy it shows, so the stamp is per
-agent already, and a second record would only drift from it. Only
+`previous-buffer` walks every buffer, shells and files included.
+`rsr/agent-sessions-visit-last-agent` goes by agent instead. Its record is the
+existing `viewed-at` stamp, not a new history: the focus hook and
+`--show-terminal` already stamp the agent shown, and a second record would
+only drift from it. Only
 `rsr/agent-sessions` entries count (plain shells are skipped, as are closed
 agents), and when an agent is in front its own newest stamp is skipped; showing
 the target stamps it, so a second press toggles. It replaces the selected
-window (`--display-buffer-here`), never the dashboard. Known lag: a move made
-with tmux's own keys inside `*tmux: S*` isn't stamped until Emacs's next focus
-change, so `C-c i l` may go one agent further back.
+window (`--display-buffer-here`), never the dashboard.
 
 ## The keel backend — terminals owned outside Emacs
 
 Files: `agent-sessions-keel.el` (the pane, the socket, adoption),
-`agent-sessions-keel-layout.el` (split sets, the C-b keys, the chooser and the sessionizer),
-`agent-sessions-keel-move.el` (tmux <-> keel), `agent-sessions-spool.el` (held
-events). The owner is the separate `keel` program; its protocol is in its own
+`agent-sessions-keel-layout.el` (split sets, the C-b keys, the chooser, the
+sessionizer and the agent commands), `agent-sessions-spool.el` (held events). The owner is the separate `keel` program; its protocol is in its own
 `docs/PROTOCOL.md`. `tests/keel/leanness.sh` counts what this backend added.
 
-**Every terminal has a hidden pane, so the rest of the file is unchanged.** As
-with the tmux proxy, everything here keys on a buffer, so each keel terminal
-gets a ghostel buffer (`rsr/agent-keel-pane-p`) fed from the socket. Unlike a
-proxy it is a real terminal buffer: ghostel draws it, there is no `capture-pane`
-read-back and no liveness polling (the owner says when a terminal ends). A pane
+**Every terminal has a hidden pane, so the rest of the file is unchanged.**
+Everything here keys on a buffer, so each keel terminal gets a ghostel buffer
+(`rsr/agent-keel-pane-p`) fed from the socket. It is a real terminal buffer:
+ghostel draws it, there is no screen read-back and no liveness polling (the
+owner says when a terminal ends). A pane
 a person is not looking at still exists, hidden, so hooks, mail and
 `emacs-agent` reach it without a window. Killing a pane asks once whether to
 end the terminal too (`rsr/agent-keel--query-kill`): "n" detaches, the terminal
@@ -591,17 +494,6 @@ had before are kept as *aliases* in `rsr/agent-session-id->buffer`, so a hook or
 a letter addressed to an old id still lands on the new pane. A new id skips any
 id an alias already holds. Layouts name panes `keel:<owner-id>`, the one name
 that outlives a restart.
-
-**A move is an end and a resume, and it asks once.** A program cannot change
-terminals, so `agent-sessions-keel-move.el` ends the agent and resumes its
-conversation under the other backend. It clears the terminal's own kill
-question in the buffer first (`rsr/agent-keel--move-end`): a tmux proxy asks
-"Close tmux window?" from a buffer-local hook that a `let` of the global one
-does not reach, and from a timer that second question is a modal dialog that
-stops Emacs. The moved agent gets a new dashboard id, so its old id is kept as
-an alias and its workers' `rsr/agent-orchestration-coordinator` is rewritten,
-or `emacs-agent list` would lose them. `rsr/agent-keel-move-all-from-tmux`
-moves only agents at rest (not running, no turn open), a few seconds apart.
 
 **A split set is the only thing kept together; a group is a label.** The one
 unit the dashboard keeps side by side is a split set, made by `C-b %` or
@@ -637,9 +529,9 @@ its terminal. An unreachable owner reads as "unknown" (`rsr/agent-keel--call`
 returns nil), never as an error in a hook or a render.
 
 **Leanness is reported, not gated.** The backend adds about 2.1k lines of Lisp
-against the tmux backend's 953, but those lines carry what tmux did through
-other programs (persistence, replay after a reboot, held events, layouts); the
-removal of tmux deletes the rest. `tests/keel/leanness.sh` prints the numbers and
+against the tmux backend's 953 it replaced, but those lines carry what tmux did
+through other programs (persistence, replay after a reboot, held events,
+layouts). `tests/keel/leanness.sh` prints the numbers and
 asserts the old workarounds did not come back (no proxy buffer, no `~view-`
 session, no `env` for PATH, no resurrect hook).
 
@@ -799,8 +691,7 @@ Claude action.
 Claude's inline Tab completion also occupies the composer, but it is not a
 draft until the human accepts or edits it. Claude renders that suggestion with
 the terminal's ANSI faint attribute (`ESC[2m … ESC[22m` on the default
-colour). Eat preserves it as `eat-term-faint`; the tmux proxy marks it
-`rsr/agent-tmux-faint` from `capture-pane -e`. ghostel, which draws every keel
+colour). Eat preserves it as `eat-term-faint`. ghostel, which draws every keel
 pane, keeps no attribute: it writes faint as a `:foreground` blended 166/256
 from the foreground and 90/256 from the background (`dimColor` in its
 `src/style_face.zig`), and its module has no call that reads a cell's
@@ -886,34 +777,22 @@ becomes the row's title override. The only addition is the `✉N` badge, which
 reads the in-memory mailbox — the render path stays off the database, as the
 rule above requires.
 
-**An exploration child is opened by Emacs when Emacs owns the parent, and by
-tmux otherwise.** The `explore-session` skill (`skills/explore-session/`) spins
-one tangent off into a new window of the parent's own tmux session, with no
-dependency on Emacs: its `open-window.sh` runs `tmux new-window` itself. A child
-opened that way never reaches the dashboard — no proxy, no `@agent-session-id`
-tag, and no `EMACS_AGENT_SESSION_ID` in its environment (tmux windows inherit
-the *server's* environment), so its hooks exit before forwarding and even a
-later reattach cannot recognise it. Adopting such a window afterwards does not
-help: the agent's environment is fixed by then, so it would be a row that never
-hears a hook. The split therefore has to happen at the moment the window is
-opened. When the parent's shell has `EMACS_AGENT_SESSION_ID`, the script asks
-`rsr/agent-sessions-explore-spawn` to open the window; when it has not, or
-Emacs does not answer, or this Emacs does not know the id, plain tmux opens
-exactly the same child. The script keeps ownership of everything that is not
-Emacs's to decide — the child's command, its environment, the `@explore-*`
-window options, the folder layout — and Emacs adds only what the agent cannot
-give itself: a tracked id in the environment, the proxy, the nesting and the
-brief as an attachment. That is the same line "Emacs owns only what an agent
-cannot do" draws for orchestration.
+**An exploration child is opened by Emacs.** The `explore-session` skill
+(`skills/explore-session/`) spins one tangent off into a new terminal through
+`agent-launch`, which asks `rsr/agent-sessions-launch-spawn` to open it beside
+the parent's terminal (`EMACS_AGENT_SESSION_ID`). A child opened any other way
+would never reach the dashboard: without a tracked id in its environment its
+hooks exit before forwarding, and adopting it afterwards does not help, since
+the agent's environment is fixed by then. So with no Emacs answering, nothing
+opens. The script keeps ownership of everything that is not Emacs's to decide
+— the child's command, its environment, the folder layout — and Emacs adds only
+what the agent cannot give itself: a tracked id in the environment, the
+terminal, the nesting and the brief as an attachment. That is the same line
+"Emacs owns only what an agent cannot do" draws for orchestration.
 
-Three details follow from that. The parent's tmux *session* is passed in and
-bound as `rsr/agent-tmux--target`, because the skill's rule is "same session as
-the parent" while `--tmux-open` would derive one from the child's directory (and,
-outside a git checkout, would stop to ask in the minibuffer — from an
-emacsclient call, with the agent waiting). The window is opened `:silent`, in a
-`save-window-excursion`, for the reason spawn is: the user is looking at a tmux
-client, and an agent's action must not rearrange Emacs; `--no-focus` maps to
-`new-window -d` on top. And the attachments split by reader: `brief.md` and
+Two details follow from that. The terminal is opened `:silent`, in a
+`save-window-excursion`, for the reason spawn is: an agent's action must not
+rearrange Emacs. And the attachments split by reader: `brief.md` and
 `findings.md` go under the child (what it was told, what it found), while
 `summary.md` goes under the *parent* through `emacs-share file --to`, since an
 unread row under the parent is what "ready to bring in" looks like on this
@@ -1127,7 +1006,7 @@ dashboard file from absorbing a workflow that may change on its own schedule.
 **Machine-local agent preference.** Set
 `(setq rsr/agent-sessions-default-agent 'pi)` in `local.el`, before loading
 this package, to use Pi for fresh sessions on that computer. The package
-fallback is Claude. `rsr/agent-tmux-default` (the primary agent shortcut),
+fallback is Claude. `rsr/agent-keel-default` (the primary agent shortcut),
 workflow top-level/child keys and dashboard `Z` use this preference;
 `C-u` selects the other agent. Explicit Claude/Pi commands and recorded
 session identities (resume, branch, restore, migration) remain unchanged.
@@ -1145,9 +1024,8 @@ standalone shells outside Emacs can export `AGENT_DEFAULT=pi` themselves.
 **One workflow launcher.** Every session a workflow key opens goes through `bin/agent-launch`,
 the same script agents use to open review, bug-fix and exploration children
 (`explore-session`'s `open-window.sh` is a thin wrapper over it). The script
-decides the command and environment; Emacs only opens the window
-(`rsr/agent-sessions-launch-spawn`, which `rsr/agent-sessions-explore-spawn`
-now delegates to), so a plain-tmux fallback opens the same session. Keys run
+decides the command and environment; Emacs only opens the terminal
+(`rsr/agent-sessions-launch-spawn`). Keys run
 the script asynchronously (`make-process`, reported from the sentinel) with
 `EMACS_SOCKET_NAME` set to this Emacs's socket, so the request comes back to
 the Emacs that asked. It must stay asynchronous: under `call-process` Emacs

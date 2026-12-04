@@ -97,8 +97,9 @@ Match my words exactly:
 
 - **"subagent"** — run a background agent inside this session (the Agent tool
   or the harness's equivalent).
-- **"child" or "sibling" session** (or "new session") — open a new tmux session
-  I can talk to directly, as the `explore-session` skill does. Never substitute
+- **"child" or "sibling" session** (or "new session") — open a new terminal the
+  Emacs dashboard opens, which I can talk to directly, as the `explore-session`
+  skill does. Never substitute
   a background subagent; I can't see or talk to one.
 
 ## Installation location

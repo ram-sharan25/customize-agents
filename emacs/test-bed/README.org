@@ -49,6 +49,6 @@ It adds hook groups to =~/.claude/settings.json= and =~/.codex/hooks.json= (a =.
 
 * In the main Emacs
 
-agent-sessions is wired into =~/.emacs.d= by =modules/personal/ai-sessions-config.el=, which loads the package from this repo, uses the =tmux= backend and binds =C-c i d= (dashboard) and =C-c i r= (send region).  Differences from this test init: no =server-name= override, no =EMACS_SOCKET_NAME= advice, and the db in =user-emacs-directory=.
+agent-sessions is wired into =~/.emacs.d= by =modules/personal/ai-sessions-config.el=, which loads the package from this repo, uses the =keel= backend and binds =C-c i d= (dashboard) and =C-c i r= (send region).  Differences from this test init: no =server-name= override, no =EMACS_SOCKET_NAME= advice, and the db in =user-emacs-directory=.
 
-Both use the =tmux= backend on the normal tmux server; each Emacs only manages the windows it created.
+This test init uses the =ghostel= backend, so it never reaches the keel owner that holds the main Emacs's terminals.
