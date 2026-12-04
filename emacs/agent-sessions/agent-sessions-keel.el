@@ -61,7 +61,7 @@
 (defvar rsr/agent-sessions--last-focused-buffer)
 (defvar rsr/agent-sessions-db-file)
 (defvar rsr/agent-sessions--db)
-(defvar rsr/agent-sessions--tmux-window-options)
+(defvar rsr/agent-sessions--open-options)
 (defvar rsr/agent-sessions--restore-prompt)
 (defvar server-socket-dir)
 (defvar server-name)
@@ -580,7 +580,7 @@ the owner has none for it, the shell starts fresh.  Returns the pane."
     (rsr/agent-keel--register buf id)
     (rsr/agent-sessions--log-open buf)
     (rsr/agent-keel--record buf)
-    (unless (plist-get rsr/agent-sessions--tmux-window-options :silent)
+    (unless (plist-get rsr/agent-sessions--open-options :silent)
       (rsr/agent-keel-show buf))
     (rsr/agent-sessions--refresh-if-visible)
     buf))
@@ -827,7 +827,7 @@ to it."
             (when agent-sid
               (let ((repo (rsr/agent-sessions--buffer-repo-info buf))
                     (status (plist-get rec :status)))
-                ;; As the tmux reattach writes it, with the status last recorded.
+                ;; A registry entry as a hook would write it, with the status last recorded.
                 (puthash id (list :buffer buf
                                   :agent-type (plist-get row :agent-type)
                                   :agent-session-id agent-sid

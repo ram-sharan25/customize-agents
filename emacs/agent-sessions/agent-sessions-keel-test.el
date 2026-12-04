@@ -396,6 +396,25 @@ backend, and tears everything down (panes, server, directory, database)."
   (should (member '(const :tag "keel" keel)
                   (cdr (get 'rsr/agent-sessions-terminal 'custom-type)))))
 
+(ert-deftest rsr/agent-keel-tmux-is-no-longer-a-choice ()
+  (should-not (member '(const :tag "tmux" tmux)
+                      (cdr (get 'rsr/agent-sessions-terminal 'custom-type)))))
+
+(ert-deftest rsr/agent-keel-a-tmux-setting-reads-as-keel-and-says-so-once ()
+  "A configuration still naming the retired tmux backend gets keel, with one
+message per Emacs."
+  (let ((rsr/agent-sessions-terminal 'tmux)
+        (rsr/agent-sessions--tmux-retired-said nil)
+        (said nil))
+    (cl-letf (((symbol-function 'message)
+               (lambda (fmt &rest args) (push (apply #'format fmt args) said))))
+      (should (eq (rsr/agent-sessions--terminal-choice) 'keel))
+      (should (eq (rsr/agent-sessions--terminal-choice) 'keel)))
+    (should (= (length said) 1))
+    (should (string-match-p "tmux backend is gone" (car said))))
+  (let ((rsr/agent-sessions-terminal 'eat))
+    (should (eq (rsr/agent-sessions--terminal-choice) 'eat))))
+
 ;;; The pane
 
 (defmacro rsr/agent-keel-test--with-ghostel (&rest body)
@@ -914,7 +933,7 @@ fake's terminal, \"t1\" by default."
 (ert-deftest rsr/agent-keel-silent-open-does-not-show ()
   (rsr/agent-keel-test--with-ghostel
     (rsr/agent-keel-test--with-fake-owner
-      (let* ((rsr/agent-sessions--tmux-window-options '(:silent t))
+      (let* ((rsr/agent-sessions--open-options '(:silent t))
              (buf (rsr/agent-sessions--create-terminal (rsr/agent-keel-test--repo dir))))
         (should (rsr/agent-keel-pane-p buf))
         (should-not (get-buffer-window-list buf nil t))))))
@@ -1428,251 +1447,6 @@ fake's terminal, \"t1\" by default."
                            coordinator-id)))
           (should (eq (window-buffer (selected-window)) before))
           (should (compare-window-configurations config (current-window-configuration))))))))
-
-;;; Moving an agent between tmux and keel
-
-(defvar rsr/agent-keel-test--tmux-calls nil
-  "argv lists the faked `rsr/agent-tmux--call' received, oldest first.")
-
-(defmacro rsr/agent-keel-test--with-fake-tmux (&rest body)
-  "Run BODY with tmux faked: a recorder answering as one session with window @9.
-`rsr/agent-tmux-show' is silenced too: it would attach a real tmux client."
-  (declare (indent 0) (debug t))
-  `(let ((rsr/agent-keel-test--tmux-calls nil)
-         (rsr/agent-tmux--panes nil)
-         (rsr/agent-tmux--clients nil)
-         (rsr/agent-tmux--active-cache nil))
-     (cl-letf (((symbol-function 'rsr/agent-tmux--call)
-                (lambda (args &optional _input)
-                  (setq rsr/agent-keel-test--tmux-calls
-                        (append rsr/agent-keel-test--tmux-calls (list args)))
-                  (cons 0 (pcase (car args)
-                            ("has-session" "")
-                            ("new-window" "@9\n")
-                            ("list-panes" "@9\t4243\tclaude\n")
-                            (_ "")))))
-               ((symbol-function 'rsr/agent-tmux-show) #'ignore))
-       (unwind-protect
-           (progn ,@body)
-         (dolist (b (rsr/agent-tmux-proxies))
-           (with-current-buffer b (setq rsr/agent-tmux--window-gone t))
-           (let ((kill-buffer-query-functions nil)) (kill-buffer b)))
-         (when-let ((d (get-buffer rsr/agent-sessions-buffer-name)))
-           (kill-buffer d))))))
-
-(defun rsr/agent-keel-test--tmux-called (subcommand)
-  "The faked tmux calls whose first word is SUBCOMMAND."
-  (seq-filter (lambda (args) (equal (car args) subcommand))
-              rsr/agent-keel-test--tmux-calls))
-
-(defun rsr/agent-keel-test--dashboard-at (id)
-  "Render the dashboard and put its point on the row of session ID."
-  (with-current-buffer (get-buffer-create rsr/agent-sessions-buffer-name)
-    (unless (derived-mode-p 'rsr/agent-sessions-mode) (rsr/agent-sessions-mode))
-    (rsr/agent-sessions--refresh)
-    (should (rsr/agent-sessions--goto-session-id id))
-    (current-buffer)))
-
-(defun rsr/agent-keel-test--tmux-agent (repo)
-  "A tmux proxy in REPO holding the claude conversation sid-m; return it."
-  (let* ((proxy (let ((rsr/agent-sessions-terminal 'tmux))
-                  (save-window-excursion (rsr/agent-sessions--create-terminal repo))))
-         (id (buffer-local-value 'rsr/agent-session-id proxy)))
-    (should (rsr/agent-tmux-proxy-p proxy))
-    (puthash id (list :agent-type "claude" :agent-session-id "sid-m" :buffer proxy
-                      :status 'stopped :worktree-path repo)
-             rsr/agent-sessions)
-    (with-current-buffer proxy
-      (setq-local rsr/agent-session-title-override "my agent"))
-    proxy))
-
-(ert-deftest rsr/agent-keel-move-from-tmux-keeps-identity ()
-  (rsr/agent-keel-test--with-ghostel
-    (rsr/agent-keel-test--with-fake-owner
-      (rsr/agent-keel-test--with-fake-tmux
-        (cl-letf (((symbol-function 'process-attributes) #'ignore)
-                  ((symbol-function 'y-or-n-p) (lambda (&rest _) t)))
-          (let* ((rsr/agent-sessions--notes nil)
-                 (rsr/agent-orchestration--mail (make-hash-table :test 'equal))
-                 (repo (rsr/agent-keel-test--repo dir))
-                 (proxy (rsr/agent-keel-test--tmux-agent repo))
-                 (old-id (buffer-local-value 'rsr/agent-session-id proxy)))
-            (rsr/agent-sessions--note-set
-             (rsr/agent-sessions--session-note-keys (gethash old-id rsr/agent-sessions))
-             "remember")
-            (rsr/agent-orchestration--store-message
-             old-id (list :id "msg-move-1" :from-key '("terminal" "x-1")
-                          :from-label "someone" :to-key '("session" "sid-m")
-                          :type "status" :subject "hello" :body "there"
-                          :files "" :report "" :sent-at (rsr/agent-sessions--now)))
-            (with-current-buffer (rsr/agent-keel-test--dashboard-at old-id)
-              (rsr/agent-keel-move-from-tmux))
-            (should (member '("kill-window" "-t" "@9") rsr/agent-keel-test--tmux-calls))
-            (should-not (buffer-live-p proxy))
-            (let* ((pane (seq-find #'rsr/agent-keel-pane-p (buffer-list)))
-                   (new-id (buffer-local-value 'rsr/agent-session-id pane))
-                   (oid (buffer-local-value 'rsr/agent-keel--id pane))
-                   (start (car (last (rsr/agent-keel-test--starts)))))
-              (should pane)
-              (should (equal (file-name-as-directory (alist-get 'cwd start)) repo))
-              (should (rsr/agent-keel-test--wait
-                       (lambda () (rsr/agent-keel-test--input-frames oid))))
-              (should (equal (car (rsr/agent-keel-test--input-frames oid))
-                             "claude --resume sid-m"))
-              (should (equal (buffer-local-value 'rsr/agent-session-title-override pane)
-                             "my agent"))
-              (let ((session (rsr/agent-sessions--session-for-id new-id)))
-                (should (equal (plist-get session :agent-session-id) "sid-m"))
-                (should (equal (cdr (rsr/agent-sessions--note-find
-                                     (rsr/agent-sessions--session-note-keys session)))
-                               "remember")))
-              (rsr/agent-orchestration--hydrate new-id)
-              (should (equal (mapcar (lambda (m) (plist-get m :id))
-                                     (rsr/agent-orchestration--messages new-id))
-                             '("msg-move-1"))))))))))
-
-(ert-deftest rsr/agent-keel-move-to-tmux-ends-the-terminal ()
-  (rsr/agent-keel-test--with-ghostel
-    (rsr/agent-keel-test--with-fake-owner
-      (rsr/agent-keel-test--with-fake-tmux
-        (cl-letf (((symbol-function 'process-attributes) #'ignore)
-                  ((symbol-function 'y-or-n-p) (lambda (&rest _) t)))
-          (let* ((rsr/agent-sessions--notes nil)
-                 (repo (rsr/agent-keel-test--repo dir))
-                 (proxy (rsr/agent-keel-test--tmux-agent repo)))
-            (with-current-buffer (rsr/agent-keel-test--dashboard-at
-                                  (buffer-local-value 'rsr/agent-session-id proxy))
-              (rsr/agent-keel-move-from-tmux))
-            (let* ((pane (seq-find #'rsr/agent-keel-pane-p (buffer-list)))
-                   (oid (buffer-local-value 'rsr/agent-keel--id pane))
-                   (new-id (buffer-local-value 'rsr/agent-session-id pane)))
-              (should (rsr/agent-keel-test--wait
-                       (lambda () (not (buffer-local-value 'rsr/agent-keel--replaying pane)))))
-              ;; What the resumed Claude's SessionStart hook records.
-              (puthash new-id (list :agent-type "claude" :agent-session-id "sid-m"
-                                    :buffer pane :status 'stopped :worktree-path repo)
-                       rsr/agent-sessions)
-              (setq rsr/agent-keel-test--tmux-calls nil)
-              (with-current-buffer (rsr/agent-keel-test--dashboard-at new-id)
-                (rsr/agent-keel-move-to-tmux))
-              (should-not (buffer-live-p pane))
-              (let ((kills (rsr/agent-keel-test--kills)))
-                (should (= 1 (length kills)))
-                (should (equal (alist-get 'id (car kills)) oid))
-                (should (eq (alist-get 'forget (car kills)) t)))
-              (should (rsr/agent-keel-test--tmux-called "new-window"))
-              (let ((back (car (rsr/agent-tmux-proxies))))
-                (should back)
-                (should (equal (buffer-local-value 'rsr/agent-session-title-override back)
-                               "my agent"))
-                (should (seq-find (lambda (args)
-                                    (and (equal (car args) "send-keys")
-                                         (member "claude --resume sid-m" args)))
-                                  rsr/agent-keel-test--tmux-calls))))))))))
-
-(ert-deftest rsr/agent-keel-move-refuses-a-plain-shell ()
-  (rsr/agent-keel-test--with-ghostel
-    (rsr/agent-keel-test--with-fake-owner
-      (rsr/agent-keel-test--with-fake-tmux
-        (cl-letf (((symbol-function 'process-attributes) #'ignore)
-                  ((symbol-function 'y-or-n-p) (lambda (&rest _) t)))
-          (let* ((pane (rsr/agent-keel-test--open (rsr/agent-keel-test--repo dir))))
-            (with-current-buffer (rsr/agent-keel-test--dashboard-at
-                                  (buffer-local-value 'rsr/agent-session-id pane))
-              (should-error (rsr/agent-keel-move-to-tmux) :type 'user-error)
-              (should-error (rsr/agent-keel-move-from-tmux) :type 'user-error))
-            (should (buffer-live-p pane))
-            (should-not (rsr/agent-keel-test--kills))))))))
-
-;; The move asks one question, keeps a coordinator's workers, and can take
-;; every agent at rest in one go.
-
-(ert-deftest rsr/agent-keel-move-from-tmux-asks-once ()
-  (rsr/agent-keel-test--with-ghostel
-    (rsr/agent-keel-test--with-fake-owner
-      (rsr/agent-keel-test--with-fake-tmux
-        (let ((asked nil))
-          (cl-letf (((symbol-function 'process-attributes) #'ignore)
-                    ((symbol-function 'y-or-n-p)
-                     (lambda (prompt &rest _) (push prompt asked) t)))
-            (let* ((rsr/agent-sessions--notes nil)
-                   (repo (rsr/agent-keel-test--repo dir))
-                   (proxy (rsr/agent-keel-test--tmux-agent repo)))
-              (with-current-buffer (rsr/agent-keel-test--dashboard-at
-                                    (buffer-local-value 'rsr/agent-session-id proxy))
-                (rsr/agent-keel-move-from-tmux))
-              (should-not (buffer-live-p proxy))
-              ;; The proxy's own "Close tmux window?" must not come second.
-              (should (= 1 (length asked)))
-              (should (string-match-p "from tmux to keel" (car asked))))))))))
-
-(ert-deftest rsr/agent-keel-move-keeps-the-worker-link ()
-  (rsr/agent-keel-test--with-ghostel
-    (rsr/agent-keel-test--with-fake-owner
-      (rsr/agent-keel-test--with-fake-tmux
-        (cl-letf (((symbol-function 'process-attributes) #'ignore)
-                  ((symbol-function 'y-or-n-p) (lambda (&rest _) t)))
-          (let* ((rsr/agent-sessions--notes nil)
-                 (repo (rsr/agent-keel-test--repo dir))
-                 (proxy (rsr/agent-keel-test--tmux-agent repo))
-                 (old-id (buffer-local-value 'rsr/agent-session-id proxy))
-                 (worker (generate-new-buffer " *keel-test-worker*")))
-            (unwind-protect
-                (progn
-                  (with-current-buffer worker
-                    (setq-local rsr/agent-orchestration-coordinator old-id))
-                  (with-current-buffer proxy
-                    (setq-local rsr/agent-orchestration-coordinator "boss-1"))
-                  (with-current-buffer (rsr/agent-keel-test--dashboard-at old-id)
-                    (rsr/agent-keel-move-from-tmux))
-                  (let* ((pane (seq-find #'rsr/agent-keel-pane-p (buffer-list)))
-                         (new-id (buffer-local-value 'rsr/agent-session-id pane)))
-                    (should pane)
-                    (should-not (equal new-id old-id))
-                    ;; The worker now names its coordinator's new id ...
-                    (should (equal (buffer-local-value
-                                    'rsr/agent-orchestration-coordinator worker)
-                                   new-id))
-                    ;; ... the id its shell still carries reaches the new pane ...
-                    (should (eq (gethash old-id rsr/agent-session-id->buffer) pane))
-                    ;; ... and the moved agent keeps its own coordinator.
-                    (should (equal (buffer-local-value
-                                    'rsr/agent-orchestration-coordinator pane)
-                                   "boss-1"))))
-              (kill-buffer worker))))))))
-
-(ert-deftest rsr/agent-keel-move-all-takes-agents-at-rest-only ()
-  (rsr/agent-keel-test--with-ghostel
-    (rsr/agent-keel-test--with-fake-owner
-      (rsr/agent-keel-test--with-fake-tmux
-        (let ((asked nil))
-          (cl-letf (((symbol-function 'process-attributes) #'ignore)
-                    ((symbol-function 'y-or-n-p)
-                     (lambda (prompt &rest _) (push prompt asked) t)))
-            (let* ((rsr/agent-sessions--notes nil)
-                   (rsr/agent-keel-move-gap 0)
-                   (repo (rsr/agent-keel-test--repo dir))
-                   (resting (rsr/agent-keel-test--tmux-agent repo))
-                   (busy (rsr/agent-keel-test--tmux-agent repo))
-                   (busy-id (buffer-local-value 'rsr/agent-session-id busy)))
-              (puthash busy-id
-                       (list :agent-type "claude" :agent-session-id "sid-busy"
-                             :buffer busy :status 'running :worktree-path repo)
-                       rsr/agent-sessions)
-              (rsr/agent-keel-move-all-from-tmux)
-              (should (= 1 (length asked)))
-              (should (string-match-p "Move 1 agent " (car asked)))
-              (should-not (buffer-live-p resting))
-              (should (buffer-live-p busy))
-              (let ((panes (seq-filter #'rsr/agent-keel-pane-p (buffer-list))))
-                (should (= 1 (length panes)))
-                (should (rsr/agent-keel-test--wait
-                         (lambda ()
-                           (rsr/agent-keel-test--input-frames
-                            (buffer-local-value 'rsr/agent-keel--id (car panes))))))
-                (should (equal (car (rsr/agent-keel-test--input-frames
-                                     (buffer-local-value 'rsr/agent-keel--id (car panes))))
-                               "claude --resume sid-m"))))))))))
 
 ;;; The record
 

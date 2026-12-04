@@ -609,7 +609,7 @@ returns, standing in for the `emacsclient' call a blocked Emacs never answers."
     (unwind-protect
         (progn
           (with-temp-file rsr/agent-workflow-launcher
-            (insert "#!/bin/sh\necho 'agent-launch: tmux session not found' >&2\nexit 2\n"))
+            (insert "#!/bin/sh\necho 'agent-launch: Emacs is not running' >&2\nexit 2\n"))
           (set-file-modes rsr/agent-workflow-launcher #o755)
           (cl-letf (((symbol-function 'message)
                      (lambda (fmt &rest args) (push (apply #'format fmt args) messages))))
@@ -617,7 +617,7 @@ returns, standing in for the `emacsclient' call a blocked Emacs never answers."
               (while (process-live-p proc) (accept-process-output proc 0.1))
               (accept-process-output nil 0.1)))
           (should (equal messages
-                         '("agent-launch failed: agent-launch: tmux session not found"))))
+                         '("agent-launch failed: agent-launch: Emacs is not running"))))
       (delete-directory dir t))))
 
 ;;;; `a': the user's review in Plannotator

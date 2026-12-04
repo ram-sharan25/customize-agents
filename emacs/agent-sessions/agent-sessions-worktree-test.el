@@ -1,6 +1,6 @@
 ;;; agent-sessions-worktree-test.el --- Tests for `Z' and repo migration  -*- lexical-binding: t; -*-
 
-;; Real git in throwaway directories; tmux, the terminal and the prompts are
+;; Real git in throwaway directories; the terminal and the prompts are
 ;; faked, so nothing here touches a real repo, server or Emacs session.
 
 (require 'ert)
@@ -11,10 +11,8 @@
   "The real migration report, which the test environment fakes.")
 
 (defmacro rsr/agent-wt-test--with-env (&rest body)
-  "Run BODY in a temp directory `tmp' with a throwaway database and fake tmux.
-`panes' (initially empty) is what tmux reports as list-panes output, and
-`tmux-calls' the argv of each tmux call, newest first.  Timers are queued
-in `timers', run by `rsr/agent-wt-test--run-timers'."
+  "Run BODY in a temp directory `tmp' with a throwaway database.
+Timers are queued in `timers', run by `rsr/agent-wt-test--run-timers'."
   (declare (indent 0) (debug t))
   `(let* ((tmp (file-name-as-directory (file-truename (make-temp-file "agent-wt-" t))))
           (db-file (expand-file-name "test.db" tmp))
@@ -29,17 +27,8 @@ in `timers', run by `rsr/agent-wt-test--run-timers'."
           (process-environment (append '("GIT_AUTHOR_NAME=t" "GIT_AUTHOR_EMAIL=t@t"
                                          "GIT_COMMITTER_NAME=t" "GIT_COMMITTER_EMAIL=t@t")
                                        process-environment))
-          (panes "")
-          (tmux-calls nil)
           (timers nil))
-     (cl-letf (((symbol-function 'rsr/agent-tmux--call)
-                (lambda (args &optional _input)
-                  (push args tmux-calls)
-                  (pcase (car args)
-                    ("list-panes" (cons 0 panes))
-                    ("kill-pane" (setq panes "") (cons 0 ""))
-                    (_ (cons 1 "")))))
-               ((symbol-function 'run-at-time)
+     (cl-letf (((symbol-function 'run-at-time)
                 (lambda (_time _repeat fn &rest args)
                   (push (cons fn args) timers)))
                ((symbol-function 'rsr/agent-sessions--refresh-if-visible) #'ignore)
@@ -145,10 +134,8 @@ in `timers', run by `rsr/agent-wt-test--run-timers'."
                rsr/agent-sessions)
       (with-current-buffer agent
         (setq-local rsr/agent-session-title-override "mine")
-        ;; As a tmux proxy's close prompt is: the migration has already asked.
+        ;; A buffer-local close prompt: the migration has already asked.
         (add-hook 'kill-buffer-query-functions (lambda () (error "Asked again")) nil t))
-      ;; A shell opened in tmux directly, which no terminal stands for.
-      (setq panes (format "%%9\tproj\t@3\tzsh\t%s\n" root))
       (cl-letf (((symbol-function 'y-or-n-p) (lambda (&rest _) t))
                 ((symbol-function 'rsr/agent-sessions--migration-report)
                  rsr/agent-wt-test--report)
@@ -164,7 +151,6 @@ in `timers', run by `rsr/agent-wt-test--run-timers'."
       (should (get-buffer "*agent-sessions migration*"))
       (should-not (get-buffer-window "*agent-sessions migration*" t))
       (should-not (buffer-live-p agent))
-      (should (member '("kill-pane" "-t" "%9") tmux-calls))
       (should (file-exists-p (expand-file-name "file.txt" main)))
       (should (equal (car resumed) (list (concat main "sub/") 'claude "abc"
                                          rsr/agent-sessions-terminal)))
@@ -208,7 +194,7 @@ in `timers', run by `rsr/agent-wt-test--run-timers'."
                  (lambda (&rest _) "main"))
                 ((symbol-function 'rsr/agent-sessions--create-terminal)
                  (lambda (dir name)
-                   (should (eq rsr/agent-sessions-terminal 'tmux))
+                   (should (eq rsr/agent-sessions-terminal 'keel))
                    (push (cons dir name) sent)
                    terminal))
                 ((symbol-function 'rsr/agent-sessions--terminal-send)

@@ -590,7 +590,7 @@
                      (funcall orig proc req))))
                 ((symbol-function 'message)
                  (lambda (fmt &rest args) (push (apply #'format fmt args) messages))))
-        (let* ((rsr/agent-sessions--tmux-window-options '(:silent t))
+        (let* ((rsr/agent-sessions--open-options '(:silent t))
                (buf (let ((rsr/agent-keel--seed "x"))
                       (rsr/agent-sessions--create-terminal "/tmp/")))
                (starts (rsr/agent-keel-test--starts)))

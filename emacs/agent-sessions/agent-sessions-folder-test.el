@@ -531,7 +531,7 @@
         (delete-directory other-root t)))))
 
 (ert-deftest rsr/folders-new-terminal-placed-from-point ()
-  "`+' takes the tmux session and folder from point, asking only on a repo."
+  "`+' takes the worktree and folder from point, asking only on a repo."
   (rsr/folder-test-with-db
     (let* ((root (make-temp-file "repo-new-" t))
            (repo (rsr/agent-sessions--canonical-path root))
@@ -549,9 +549,6 @@
       (unwind-protect
           (progn
             (puthash "filed" session rsr/agent-sessions)
-            (with-current-buffer terminal
-              (setq major-mode 'rsr/agent-tmux-mode
-                    rsr/agent-tmux-session "study"))
             (rsr/agent-sessions--folder-set session (plist-get folder :id))
             (with-current-buffer dashboard
               (rsr/agent-sessions-mode)
@@ -559,12 +556,9 @@
                          (lambda () entries))
                         ((symbol-function 'rsr/agent-sessions--all-worktrees)
                          #'ignore)
-                        ;; The study session was started in this repo.
-                        ((symbol-function 'rsr/agent-sessions--tmux-session-home)
-                         (lambda (_) (list :repo "main" :repo-root repo)))
                         ((symbol-function 'rsr/agent-sessions--create-terminal)
-                         (lambda (&rest _)
-                           (push rsr/agent-tmux--target targets)
+                         (lambda (dir &rest _)
+                           (push dir targets)
                            (generate-new-buffer " *created*")))
                         ((symbol-function 'rsr/agent-sessions--folder-set)
                          (lambda (_ id) (push id assigned)))
@@ -575,17 +569,14 @@
                         ((symbol-function 'rsr/agent-sessions--goto-terminal-row)
                          #'ignore))
                 (rsr/agent-sessions--refresh)
-                (dolist (where '("^study" "^  Tasks" "Filed task"))
+                (dolist (where '("^main" "^  Tasks" "Filed task"))
                   (goto-char (point-min))
                   (re-search-forward where)
                   (beginning-of-line)
                   (rsr/agent-sessions-new-vterm))
-                ;; The repo's tmux session every time, never asked for.
-                (should (equal (make-list 3 (cons "study" repo))
-                               (mapcar (lambda (target)
-                                         (cons (car target)
-                                               (rsr/agent-sessions--canonical-path
-                                                (cdr target))))
+                ;; The repo's checkout every time, never asked for.
+                (should (equal (make-list 3 repo)
+                               (mapcar #'rsr/agent-sessions--canonical-path
                                        targets)))
                 ;; Every terminal joins Tasks; only the repo heading asked.
                 (should (equal (make-list 3 (plist-get folder :id)) assigned))
@@ -623,10 +614,6 @@
           (progn
             (puthash "one" session rsr/agent-sessions)
             (puthash "two" session2 rsr/agent-sessions)
-            (dolist (buf (list terminal other))
-              (with-current-buffer buf
-                (setq major-mode 'rsr/agent-tmux-mode
-                      rsr/agent-tmux-session "study")))
             (rsr/agent-sessions--folder-set session (plist-get folder :id))
             (rsr/agent-sessions--folder-set session2 (plist-get folder :id))
             (with-current-buffer dashboard
@@ -635,11 +622,9 @@
                          (lambda () entries))
                         ((symbol-function 'rsr/agent-sessions--all-worktrees)
                          (lambda (_) worktrees))
-                        ((symbol-function 'rsr/agent-sessions--tmux-session-home)
-                         (lambda (_) (list :repo "main" :repo-root repo)))
                         ((symbol-function 'rsr/agent-sessions--create-terminal)
-                         (lambda (&rest _)
-                           (push rsr/agent-tmux--target targets)
+                         (lambda (dir &rest _)
+                           (push dir targets)
                            (generate-new-buffer " *fwt-created*")))
                         ((symbol-function 'rsr/agent-sessions--folder-set)
                          #'ignore)
@@ -658,7 +643,7 @@
                             (rsr/agent-sessions-new-vterm ask))
                           (last-dir ()
                             (rsr/agent-sessions--canonical-path
-                             (cdr (car targets)))))
+                             (car targets))))
                   ;; The folder's sessions share one worktree: taken, not asked.
                   (plus-on-folder)
                   (should (null prompts))
@@ -683,7 +668,7 @@
         (delete-directory root t)
         (delete-directory side t)))))
 
-(ert-deftest rsr/folders-tmux-agent-asks-folder-outside-dashboard ()
+(ert-deftest rsr/folders-keel-agent-asks-folder-outside-dashboard ()
   "`C-c i i' away from the dashboard asks for a folder; in it, reads point."
   (rsr/folder-test-with-db
     (let* ((root (make-temp-file "repo-cii-" t))
@@ -692,15 +677,12 @@
            (created (generate-new-buffer " *cii-created*"))
            at-point assigned sent prompts)
       (unwind-protect
-          (cl-letf (((symbol-function 'rsr/agent-tmux-read-target)
-                     (lambda (&rest _) (cons "study" root)))
-                    ((symbol-function 'rsr/agent-sessions--create-terminal)
+          (cl-letf (((symbol-function 'rsr/agent-sessions--create-terminal)
                      (lambda (&rest _) created))
                     ((symbol-function 'rsr/agent-sessions--new-terminal-at-point)
                      (lambda () (push t at-point) created))
                     ((symbol-function 'rsr/agent-sessions--terminal-session)
                      (lambda (buf) (list :buffer buf :repo-root root)))
-                    ((symbol-function 'rsr/agent-sessions--tmux-home) #'ignore)
                     ((symbol-function 'rsr/agent-sessions--terminal-send)
                      (lambda (_ program) (push program sent)))
                     ((symbol-function 'rsr/agent-sessions--folder-set)
@@ -710,13 +692,13 @@
                     ((symbol-function 'rsr/agent-sessions--refresh-if-visible)
                      #'ignore))
             (with-temp-buffer
-              (rsr/agent-tmux-agent "claude"))
+              (rsr/agent-keel-agent "claude"))
             (should (equal (list (plist-get folder :id)) assigned))
             (should (equal '("Folder for the new agent: ") prompts))
             (should-not at-point)
             (with-temp-buffer
               (rsr/agent-sessions-mode)
-              (rsr/agent-tmux-agent "claude"))
+              (rsr/agent-keel-agent "claude"))
             ;; In the dashboard `+''s placement ran instead of the prompt.
             (should (equal '(t) at-point))
             (should (equal 1 (length prompts)))

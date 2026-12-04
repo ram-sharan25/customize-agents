@@ -24,10 +24,8 @@
 ;; that would notice it missing — long after this file loaded cleanly.
 (require 'format-spec)
 (require 'agent-sessions-spool)
-(require 'agent-sessions-tmux)
 (require 'agent-sessions-keel)
 (require 'agent-sessions-keel-layout)
-(require 'agent-sessions-keel-move)
 
 ;;; Repository and window helpers
 
@@ -134,14 +132,13 @@ the only binder.  A worker learns its role and its coordinator from the
 environment rather than from its launch command because the id it is addressed
 by is minted by that same advice, and so is not known to the caller yet.")
 
-(defvar rsr/agent-sessions--tmux-window-options nil
-  "Options for the next tmux window `rsr/agent-sessions--tmux-open' makes.
-A plist: `:name' is the tmux window name; `:detached' non-nil leaves the
-session's current window where it is (`new-window -d'); `:silent' non-nil
-skips showing the session in Emacs afterwards.  Bound around a
+(defvar rsr/agent-sessions--open-options nil
+  "Options for the next terminal a backend opens.
+A plist: `:name' names the terminal; `:silent' non-nil skips showing it in
+Emacs afterwards.  Bound around a
 terminal-creating call, for the reason `rsr/agent-sessions--extra-terminal-env'
 is: the backend is reached through `rsr/agent-sessions--create-terminal',
-which has no argument to carry them.  See `rsr/agent-sessions-explore-spawn'.")
+which has no argument to carry them.  See `rsr/agent-sessions-launch-spawn'.")
 
 (defun rsr/agent-sessions--terminal-environment (id)
   "Environment entries to inject into a session terminal identified by ID.
@@ -256,16 +253,13 @@ and existing-session identities are never changed by this preference."
 
 (defcustom rsr/agent-sessions-terminal 'vterm
   "Terminal emulator backend used for agent sessions.
-One of `vterm', `eat', `ghostel', `tmux' or `keel'.  Only the selected package
+One of `vterm', `eat', `ghostel' or `keel'.  Only the selected package
 needs to be installed; it is loaded lazily the first time a session terminal is created.
-`tmux' opens each terminal as a window in the repository's tmux session (see
-agent-sessions-tmux.el), shown in Emacs through ghostel.
 `keel' runs each terminal under the keel owner and shows it in a ghostel pane;
 see agent-sessions-keel.el."
   :type '(choice (const :tag "vterm" vterm)
                  (const :tag "eat" eat)
                  (const :tag "ghostel" ghostel)
-                 (const :tag "tmux" tmux)
                  (const :tag "keel" keel)))
 
 (defcustom rsr/agent-session-notify-on-attention t
@@ -481,7 +475,7 @@ Populates the cache on first use; `rsr/agent-sessions-refresh' clears it."
   "The terminal id a previous Emacs gave this session, when it was reattached.
 Its agent still carries that id in `EMACS_AGENT_SESSION_ID', so hooks and
 `emacs-share' keep resolving through it.
-See `rsr/agent-sessions-tmux-reattach'.")
+See `rsr/agent-keel--register'.")
 
 (defun rsr/agent-session--cleanup ()
   ;; A keel pane detached on purpose keeps its log row open and its identity
@@ -599,12 +593,8 @@ it is thinking/outputting).
 Deliberately does not rely on `current-buffer' here: vterm's process filter
 briefly makes its buffer current while inserting output even when it isn't
 the buffer the user is actually looking at, which would clear the flag
-spuriously.
-
-Looking at a tmux session's buffer counts as looking at the agent in that
-session's current window (`rsr/agent-tmux-window-of')."
-  (rsr/agent-session--clear-attention
-   (rsr/agent-tmux-window-of (window-buffer (selected-window)))))
+spuriously."
+  (rsr/agent-session--clear-attention (window-buffer (selected-window))))
 
 (defun rsr/agent-session--clear-attention (buf)
   "Record that the user is looking at BUF, clearing what that settles.
@@ -735,26 +725,11 @@ dashboard for good; its own resume menu brings it back."
 
 (defun rsr/agent-sessions--follow-agent-dir (buf canonical-cwd)
   "Non-nil when CANONICAL-CWD, a hook's `cwd', is where BUF's agent runs.
-A terminal's directory is the one it was opened in, but a tmux window's shell
-can `cd' elsewhere before starting an agent (into a worktree split off the
-checkout it opened in, say).  So when CANONICAL-CWD differs from a proxy's
-directory, ask tmux where the window's agent actually runs, and on a match
-move the proxy there: its repo, worktree and `@' label then follow the agent,
-and so does the directory a later resume starts in.  The tmux call is made only
-on a mismatch, so an ordinary hook still costs none."
-  (let ((dir (ignore-errors
-               (rsr/agent-sessions--canonical-path
-                (buffer-local-value 'default-directory buf)))))
-    (or (equal canonical-cwd dir)
-        (and (rsr/agent-tmux-proxy-p buf)
-             (when-let ((pane (rsr/agent-tmux-pane-path
-                               (buffer-local-value 'rsr/agent-tmux-window buf))))
-               (and (equal canonical-cwd
-                           (ignore-errors
-                             (rsr/agent-sessions--canonical-path pane)))
-                    (with-current-buffer buf
-                      (setq default-directory pane)
-                      t)))))))
+That is the directory BUF's terminal was opened in."
+  (equal canonical-cwd
+         (ignore-errors
+           (rsr/agent-sessions--canonical-path
+            (buffer-local-value 'default-directory buf)))))
 
 (defun rsr/agent-sessions--hook-buffer (transport-id agent-type payload)
   "Resolve a hook PAYLOAD to its terminal buffer.
@@ -993,15 +968,15 @@ its agent session id, so a parent whose terminal is gone does not count."
 
 (defun rsr/agent-sessions--buffer-repo-info (buf)
   "Return `rsr/agent-session--repo-info' for BUF, cached on its directory.
-A tmux proxy outside any git repository takes its place from elsewhere.  A
+A keel pane outside any git repository takes its place from elsewhere.  A
 child (a review in its Plans folder, say) belongs with its parent, so it
 carries the parent's repo and worktree: that is where its folder is, and the
-only group it can nest under the parent in, whichever tmux session either
-runs in.  Any other such proxy is grouped by its tmux session: the session's
-name stands in for the repo name and the session's start directory for the
-repo root.  Either way the tmux session's name is the worktree label (which
-the session log keeps, so a resume knows the session) and the proxy's own
-directory the worktree path (which the log keeps as the place to resume in)."
+only group it can nest under the parent in.  Any other such pane is grouped
+by its keel group: the group's name stands in for the repo name and the
+pane's own directory for the repo root.  Either way the group's name is the
+worktree label (which the session log keeps, so a resume knows the session)
+and the pane's own directory the worktree path (which the log keeps as the
+place to resume in)."
   (with-current-buffer buf
     (let* ((dir default-directory)
            (info (if (and rsr/agent-sessions--repo-info-cache
@@ -1010,8 +985,8 @@ directory the worktree path (which the log keeps as the place to resume in)."
                    (cdr (setq rsr/agent-sessions--repo-info-cache
                               (cons dir (rsr/agent-session--repo-info dir)))))))
       (if (and (null (plist-get info :repo))
-               (or (rsr/agent-tmux-proxy-p buf) (rsr/agent-keel-pane-p buf)))
-          (let ((session (or rsr/agent-tmux-session rsr/agent-keel--group))
+               (rsr/agent-keel-pane-p buf))
+          (let ((session rsr/agent-keel--group)
                 (parent (rsr/agent-sessions--parent-home buf)))
             (if parent
                 (list :repo (plist-get parent :repo)
@@ -1022,66 +997,12 @@ directory the worktree path (which the log keeps as the place to resume in)."
                       :branch (rsr/agent-sessions--session-branch parent)
                       :worktree-path (rsr/agent-sessions--canonical-path dir))
               (list :repo session
-                    :tmux-session (and (rsr/agent-tmux-proxy-p buf) session)
-                    :repo-root (or (and (rsr/agent-tmux-proxy-p buf)
-                                        (rsr/agent-tmux-session-path session))
-                                   (rsr/agent-sessions--canonical-path dir))
+                    :repo-root (rsr/agent-sessions--canonical-path dir)
                     :worktree session
                     :worktree-name session
                     :branch nil
                     :worktree-path (rsr/agent-sessions--canonical-path dir))))
         info))))
-
-(defun rsr/agent-sessions--session-tmux-group (session)
-  "The tmux session SESSION is grouped under, or nil when it groups by repo.
-Only an agent outside any git repository groups by its tmux session.  One
-working in a repo groups with that repo, whichever tmux session started it, so
-the agents changing the same code are always listed together."
-  (let ((buf (plist-get session :buffer)))
-    (and (buffer-live-p buf)
-         (plist-get (rsr/agent-sessions--buffer-repo-info buf) :tmux-session))))
-
-(defvar rsr/agent-sessions--tmux-home-cache (make-hash-table :test 'equal)
-  "Cache of tmux start directory -> its repo info, or `none' outside git.
-Reading repo info runs git, and the render path asks once per tmux agent.
-Cleared by `g'.")
-
-(defconst rsr/agent-sessions--repo-fields
-  '(:repo :repo-root :worktree :worktree-name :branch :worktree-path)
-  "The session fields that place it under a repo and worktree.")
-
-(defun rsr/agent-sessions--tmux-session-home (tmux)
-  "Repo info for the git checkout the tmux session TMUX was started in, or nil."
-  (when-let ((dir (rsr/agent-tmux-session-path tmux)))
-    (let ((info (or (gethash dir rsr/agent-sessions--tmux-home-cache)
-                    (puthash dir (or (rsr/agent-session--repo-info dir) 'none)
-                             rsr/agent-sessions--tmux-home-cache))))
-      (and (listp info) (plist-get info :repo) info))))
-
-(defun rsr/agent-sessions--tmux-home (session)
-  "Repo info for the git checkout SESSION's tmux session was started in, or nil.
-An agent outside git in a tmux session started inside a repo (a planning agent
-in a Plans folder, say) belongs with that repo's agents, not in a group of its
-own beside them."
-  (when-let ((tmux (rsr/agent-sessions--session-tmux-group session)))
-    (rsr/agent-sessions--tmux-session-home tmux)))
-
-(defun rsr/agent-sessions--adopt-tmux-entries (entries)
-  "ENTRIES, with each tmux agent outside git placed in its tmux session's repo.
-Such an entry gets a copy of its session carrying that repo's fields and is
-marked `:adopted', so grouping treats it as a repo agent.  The registry is
-left alone: only the tree's placement changes, and resume still uses the
-agent's own directory and tmux session."
-  (mapcar (lambda (e)
-            (let* ((session (plist-get e :session))
-                   (home (rsr/agent-sessions--tmux-home session)))
-              (if (not home)
-                  e
-                (let ((copy (copy-sequence session)))
-                  (dolist (field rsr/agent-sessions--repo-fields)
-                    (setq copy (plist-put copy field (plist-get home field))))
-                  (append (list :session copy :adopted t) e)))))
-          entries))
 
 (defun rsr/agent-sessions--buffer-terminal-type (buf)
   "Return a symbol naming BUF's terminal backend (`vterm', `eat', `ghostel', or `term')."
@@ -1091,15 +1012,13 @@ agent's own directory and tmux session."
       ('vterm-mode 'vterm)
       ('eat-mode 'eat)
       ('ghostel-mode 'ghostel)
-      ('rsr/agent-tmux-mode 'tmux)
       (_ 'term))))
 
 (defun rsr/agent-sessions--foreground-groups (buf)
   "Return (TPGID . PGRP) for BUF's terminal, or nil when the platform can't say.
 TPGID is the pty's foreground process group, PGRP the shell's own.  ghostel
 owns its pty natively, so `get-buffer-process' is only an event pipe there and
-the pair comes from ghostel's own probe instead.  A tmux proxy has no process
-at all; its window's shell pid, from tmux, takes the process's place."
+the pair comes from ghostel's own probe instead."
   (with-current-buffer buf
     (if (and (derived-mode-p 'ghostel-mode)
              (not (integerp (bound-and-true-p rsr/agent-keel--pid))))
@@ -1107,8 +1026,6 @@ at all; its window's shell pid, from tmux, takes the process's place."
           (and (integerp fg) (cons fg (ghostel--shell-pgid fg))))
       (let* ((pid (cond ((integerp (bound-and-true-p rsr/agent-keel--pid))
                          rsr/agent-keel--pid)
-                        ((derived-mode-p 'rsr/agent-tmux-mode)
-                         (rsr/agent-tmux-pane-pid buf))
                         (t (let ((proc (get-buffer-process buf)))
                              (and proc (process-live-p proc) (process-id proc))))))
              (attrs (and pid (ignore-errors (process-attributes pid)))))
@@ -1378,18 +1295,13 @@ Includes both real agent sessions (those a hook event has fired for) and
 plain vterm/eat buffers with no agent session yet, so idle terminals still
 show up in the dashboard.  Opportunistically drops registry entries whose
 buffer has been killed, since `kill-buffer-hook' cleanup can be missed (e.g.
-buffer killed without running local hooks).  A tmux proxy whose window has
-closed counts as dead (`rsr/agent-sessions--sync-tmux')."
-  (let ((dead (rsr/agent-sessions--sync-tmux))
-        entries)
+buffer killed without running local hooks)."
+  (let (entries)
     ;; Real agent sessions: a hook event has fired for these.
     (maphash
      (lambda (id session)
        (let ((buf (plist-get session :buffer)))
          (cond
-          ;; Left for its scheduled kill, whose cleanup logs the close and
-          ;; needs the registry entry to do it.
-          ((memq buf dead))
           ;; Its terminal went with the owner: a lost row, not a live one.
           ((rsr/agent-keel-gone-pane-p buf))
           ((buffer-live-p buf)
@@ -1404,13 +1316,12 @@ closed counts as dead (`rsr/agent-sessions--sync-tmux')."
            (remhash id rsr/agent-sessions)
            (remhash id rsr/agent-session-id->buffer)))))
      rsr/agent-sessions)
-    ;; Plain terminal buffers with no agent session yet.  A reattached proxy
-    ;; is also filed under its previous Emacs's id, an alias for hooks and
-    ;; `emacs-share' only; listing it would show the buffer twice.
+    ;; Plain terminal buffers with no agent session yet.  An adopted keel
+    ;; pane is also filed under its previous Emacs's id, an alias for hooks
+    ;; and `emacs-share' only; listing it would show the buffer twice.
     (maphash
      (lambda (id buf)
-       (cond ((memq buf dead))
-             ((rsr/agent-keel-gone-pane-p buf))
+       (cond ((rsr/agent-keel-gone-pane-p buf))
              ((not (buffer-live-p buf))
               (remhash id rsr/agent-session-id->buffer))
              ((not (equal id (buffer-local-value 'rsr/agent-session-id buf))))
@@ -1424,23 +1335,6 @@ closed counts as dead (`rsr/agent-sessions--sync-tmux')."
      rsr/agent-session-id->buffer)
     ;; The terminals lost with the owner: not-running rows, from memory.
     (append (nreverse entries) (rsr/agent-keel-lost-entries))))
-
-(defun rsr/agent-sessions--sync-tmux ()
-  "Bring tmux proxies up to date; return those whose windows have closed.
-Titles follow the window's title, as OSC titles do for the other backends.
-Closed windows' proxies are killed just after the current render (killing
-one refreshes the dashboard, which must not happen inside a render); their
-cleanup logs the close.  Asks tmux nothing when there are no proxies."
-  (when-let ((proxies (rsr/agent-tmux-proxies)))
-    (let ((dead (rsr/agent-tmux-dead-proxies proxies)))
-      (dolist (buf proxies)
-        (unless (memq buf dead)
-          (when-let ((title (rsr/agent-tmux-pane-title buf)))
-            (with-current-buffer buf
-              (setq-local rsr/agent-session-title title)))))
-      (when dead
-        (run-at-time 0 nil #'rsr/agent-tmux-reap dead))
-      dead)))
 
 (defface rsr/agent-session-needs-attention
   '((t :inherit warning :weight bold :extend t
@@ -1608,7 +1502,6 @@ an agent reading its inbox must not fail because the database is busy."
 
 (defconst rsr/agent-sessions--icon-specs
   '((repo nerd-icons-octicon "nf-oct-repo" rsr/agent-session-repo)
-    (tmux nerd-icons-codicon "nf-cod-terminal_tmux" rsr/agent-session-repo)
     (worktree nerd-icons-octicon "nf-oct-file_directory" font-lock-function-name-face)
     (folder nerd-icons-mdicon "nf-md-folder_star" font-lock-function-name-face)
     (note nerd-icons-mdicon "nf-md-note_text_outline" rsr/agent-session-note)
@@ -2558,7 +2451,7 @@ all a plain terminal has to be identified by.  See
 An agent session is keyed by the agent's own session id, so renaming its
 terminal buffer keeps the note; a plain terminal has no such id and falls back
 to its terminal id, or its buffer name when it has neither.  Not the buffer
-name first: every child of one skill reuses a name like `implement-plan-tmux',
+name first: every child of one skill reuses a name like `implement-plan-keel',
 so a name key collects every such child's brief under each later one.  Both
 keys are consulted when reading, so a note written on a bare terminal is still
 found once `claude'/`codex' starts in it and the session gains an id — at which
@@ -4078,52 +3971,10 @@ same path under another session by magit's parent chain."
   (dolist (file (rsr/agent-sessions--session-files session))
     (rsr/agent-sessions--insert-file file indent)))
 
-(defun rsr/agent-sessions--entries-tmux-session (entries)
-  "The tmux session of the repo ENTRIES belong to, or nil when none runs in tmux.
-Each repository is meant to have one tmux session, named by the user and
-started inside it, so a session started in the repo wins.  Agents of one repo
-are often launched from another repo's session (a plan opening its implementer
-from where the user happened to be), and before this they renamed the repo as
-soon as they outnumbered its own agents.  Without a session started in the
-repo, the one most of ENTRIES run in stands in."
-  (let ((root (and entries (rsr/agent-sessions--session-repo
-                            (plist-get (car entries) :session))))
-        counts)
-    (dolist (e entries)
-      (let ((buf (plist-get (plist-get e :session) :buffer)))
-        (when-let* (((buffer-live-p buf))
-                    ((rsr/agent-tmux-proxy-p buf))
-                    (name (buffer-local-value 'rsr/agent-tmux-session buf)))
-          (setf (alist-get name counts 0 nil #'equal)
-                (1+ (alist-get name counts 0 nil #'equal))))))
-    (setq counts (sort counts (lambda (a b) (> (cdr a) (cdr b)))))
-    (or (and root
-             (car (seq-find (lambda (count)
-                              (equal (plist-get (rsr/agent-sessions--tmux-session-home
-                                                 (car count))
-                                                :repo-root)
-                                     root))
-                            counts)))
-        (car (car counts)))))
-
 (defun rsr/agent-sessions--repo-heading-name (entries)
   "The name the heading of the repo ENTRIES belong to shows.
-The tmux session started in the repo, when one of ENTRIES runs in it: the
-user's name for the project, where a checkout folder may be called `main'.
-Spelled as the repo when the session's name is only the repo's made safe for
-tmux (`.emacs.d' for `-emacs-d').  A session started in another repo does not
-name this one; the repo's own name does."
-  (let* ((session (plist-get (car entries) :session))
-         (repo (plist-get session :repo))
-         (root (rsr/agent-sessions--session-repo session))
-         (tmux (rsr/agent-sessions--entries-tmux-session entries))
-         (home (and tmux (rsr/agent-sessions--tmux-session-home tmux))))
-    (cond
-     ((and tmux root (equal (plist-get home :repo-root) root))
-      (if (and repo (equal tmux (rsr/agent-sessions--safe-name repo))) repo tmux))
-     (repo)
-     (tmux)
-     (t "?"))))
+The repo's own name, which for a keel pane outside git is its group."
+  (or (plist-get (plist-get (car entries) :session) :repo) "?"))
 
 (defun rsr/agent-sessions--shared-at-label (entries)
   "The `@' label most of ENTRIES share, or nil when ENTRIES is empty.
@@ -4159,11 +4010,8 @@ its folder's, or for a row in no folder, its repo's."
 
 (defun rsr/agent-sessions--build-tree (entries)
   "Group live ENTRIES into repos, each named by `--repo-heading-name'.
-The tmux session started in the repository is the user's name for it; the
-git checkout's folder name is the fallback, since with worktrees kept together
-inside a project folder the main checkout is often called `main'.  An agent outside
-any git repository joins the repo its tmux session was started in (see
-`rsr/agent-sessions--tmux-home')."
+The repo's name is the heading; an agent outside any git repository is grouped
+by its keel group, or with its parent (`rsr/agent-sessions--buffer-repo-info')."
   (let* ((repos
           (mapcar
            (lambda (rentries)
@@ -4175,7 +4023,7 @@ any git repository joins the repo its tmux session was started in (see
                    (seq-group-by
                     (lambda (e)
                       (rsr/agent-sessions--session-repo (plist-get e :session)))
-                    (rsr/agent-sessions--adopt-tmux-entries entries)))))
+                    entries))))
          (sorted
           (mapcar
            (lambda (repo)
@@ -4449,9 +4297,6 @@ Unlike the internal re-render used by hooks and the sort toggle, this
 invalidates the worktree cache and re-reads each session's repo/branch info."
   (interactive)
   (clrhash rsr/agent-sessions--worktrees-cache)
-  (clrhash rsr/agent-sessions--tmux-home-cache)
-  (when (boundp 'rsr/agent-tmux--session-paths)
-    (clrhash rsr/agent-tmux--session-paths))
   (rsr/agent-sessions--reread-repo-info)
   (rsr/agent-sessions--refresh))
 
@@ -4462,12 +4307,8 @@ invalidates the worktree cache and re-reads each session's repo/branch info."
         (rsr/agent-sessions--refresh)))))
 
 (defun rsr/agent-sessions--on-screen-buffers ()
-  "Buffers in a window of a visible frame, with the proxies tmux terminals show.
-A tmux agent's row is keyed by its proxy, which is never itself on screen:
-*tmux: S* standing for whichever window its client shows."
-  (let ((shown (delete-dups (mapcar #'window-buffer
-                                    (window-list-1 nil 'nomini 'visible)))))
-    (append shown (rsr/agent-tmux-shown-proxies shown))))
+  "Buffers in a window of a visible frame."
+  (delete-dups (mapcar #'window-buffer (window-list-1 nil 'nomini 'visible))))
 
 (defun rsr/agent-sessions--mark-on-screen (dashboard)
   "Mark DASHBOARD's rows whose terminals are on screen, unmarking the rest.
@@ -4509,9 +4350,7 @@ background of its own."
 For `window-buffer-change-functions', which runs at every buffer switch in
 any window, and `window-configuration-change-hook', the one that also runs
 when a window is closed: nothing is scheduled unless the dashboard is on screen, and the
-update reads the windows when it runs, so one serves the whole burst.  A
-window change is when a tmux client moves, so the update asks tmux afresh
-rather than trusting the snapshot renders share."
+update reads the windows when it runs, so one serves the whole burst."
   (let ((dashboard (get-buffer rsr/agent-sessions-buffer-name)))
     (when (and dashboard
                (not rsr/agent-sessions--on-screen-timer)
@@ -4525,7 +4364,6 @@ rather than trusting the snapshot renders share."
 (defun rsr/agent-sessions--mark-on-screen-now (dashboard)
   "The update `rsr/agent-sessions--mark-on-screen-soon' schedules."
   (setq rsr/agent-sessions--on-screen-timer nil)
-  (rsr/agent-tmux-forget-clients)
   (when (buffer-live-p dashboard)
     (rsr/agent-sessions--mark-on-screen dashboard)))
 
@@ -4643,15 +4481,10 @@ external links open in the browser."
 
 (defun rsr/agent-sessions--show-terminal (buf &optional display)
   "Select session terminal BUF, or with DISPLAY only show it in another window.
-A tmux proxy has no screen of its own: show its session's buffer with its
-window selected, and count that as looking at the session.  Switching the
-window of a *tmux: S* already on screen changes no Emacs window, so the
-on-screen mark is moved here as well."
+A keel pane is shown by `rsr/agent-keel-show', and counts as looking at the
+session.  The on-screen mark is moved here as well."
   (prog1
       (cond
-       ((rsr/agent-tmux-proxy-p buf)
-        (rsr/agent-tmux-show-proxy buf display)
-        (rsr/agent-session--clear-attention buf))
        ((rsr/agent-keel-pane-p buf)
         (rsr/agent-keel-show buf display)
         (rsr/agent-session--clear-attention buf))
@@ -4666,8 +4499,8 @@ on-screen mark is moved here as well."
 Agents are the live buffers of `rsr/agent-sessions' entries, so plain shells
 never count; recency is their `rsr/agent-session--viewed-at' stamp.  The newest is
 skipped only when it is the agent in front, which the focus hook records in
-`rsr/agent-sessions--last-focused-buffer' (for a *tmux: S*, the proxy of its
-current window); a shell or other buffer in front skips nothing."
+`rsr/agent-sessions--last-focused-buffer'; a shell or other buffer in front
+skips nothing."
   (let* ((agents (delete-dups
                   (seq-filter #'buffer-live-p
                               (mapcar (lambda (session) (plist-get session :buffer))
@@ -4684,8 +4517,8 @@ current window); a shell or other buffer in front skips nothing."
 
 (defun rsr/agent-sessions-visit-last-agent ()
   "Show the agent viewed before the current one; again to toggle back.
-Unlike `previous-buffer' this goes by agent, not Emacs buffer: agents of one
-repository share a *tmux: S* buffer.  The agent replaces the selected window,
+Unlike `previous-buffer' this goes by agent, not Emacs buffer, so buffers
+that are not agents are skipped.  The agent replaces the selected window,
 see `rsr/agent-sessions--display-buffer-here'."
   (interactive)
   (if-let ((buf (rsr/agent-sessions--last-agent-buffer)))
@@ -4767,14 +4600,11 @@ caller's action selects it: a second copy of the same terminal is no use."
   "Like `rsr/agent-sessions-jump', but always in a window picked with ace-window.
 RET replaces the only window beside the dashboard; this splits it instead, so
 two sessions or a session and its file can sit side by side.  See
-`rsr/agent-sessions--display-buffer-in-ace-window'.  A tmux agent whose
-session's terminal is on screen showing another agent gets a terminal of its
-own (`rsr/agent-tmux-own-view'), so both stay in view.  A keel pane of a
+`rsr/agent-sessions--display-buffer-in-ace-window'.  A keel pane of a
 split set brings the set into the picked space."
   (interactive)
   (let ((display-buffer-overriding-action
-         '(rsr/agent-sessions--display-buffer-in-ace-window))
-        (rsr/agent-tmux-own-view t))
+         '(rsr/agent-sessions--display-buffer-in-ace-window)))
     (rsr/agent-sessions--jump)))
 
 (defun rsr/agent-sessions-display-or-browse ()
@@ -5357,11 +5187,26 @@ hides dimmed, with a new-folder entry first; see
              repo (plist-get (oref repo-section value) :name))
         (rsr/agent-sessions--refresh))))))
 
+(defvar rsr/agent-sessions--tmux-retired-said nil
+  "Non-nil once `rsr/agent-sessions--terminal-choice' has said tmux is gone.")
+
+(defun rsr/agent-sessions--terminal-choice ()
+  "`rsr/agent-sessions-terminal', with the retired `tmux' read as `keel'.
+A configuration written before the tmux backend went may still name it; it
+gets keel, and a message says so once per Emacs."
+  (if (not (eq rsr/agent-sessions-terminal 'tmux))
+      rsr/agent-sessions-terminal
+    (unless rsr/agent-sessions--tmux-retired-said
+      (setq rsr/agent-sessions--tmux-retired-said t)
+      (message "agent-sessions: the tmux backend is gone; using keel \
+(set `rsr/agent-sessions-terminal' to `keel')"))
+    'keel))
+
 (defun rsr/agent-sessions--terminal-open (dir bufname)
   "Open the configured terminal in DIR in another window; return the buffer.
 BUFNAME is the desired buffer name.  Loads the backend package lazily."
   (let ((default-directory (file-name-as-directory dir)))
-    (pcase rsr/agent-sessions-terminal
+    (pcase (rsr/agent-sessions--terminal-choice)
       ('vterm (require 'vterm) (vterm-other-window bufname))
       ('eat (require 'eat)
             (let ((eat-buffer-name bufname))
@@ -5369,212 +5214,15 @@ BUFNAME is the desired buffer name.  Loads the backend package lazily."
               (eat-other-window nil t)))
       ('ghostel (require 'ghostel)
                 (ghostel-create bufname rsr/agent-sessions-other-window-action))
-      ('tmux (rsr/agent-sessions--tmux-open default-directory bufname))
       ('keel (rsr/agent-keel-open default-directory bufname))
       (_ (error "Unknown `rsr/agent-sessions-terminal': %S"
                 rsr/agent-sessions-terminal)))))
-
-(defun rsr/agent-sessions--tmux-open (dir bufname)
-  "Open a window in DIR's tmux session and register a proxy buffer BUFNAME.
-The window gets the same environment the other backends inject, so hooks and
-`emacs-share' find this session; the proxy carries its dashboard state.  A
-session created here starts in the repo's main checkout even when DIR is a
-linked worktree: its start directory names the repo it belongs to, and must
-outlive the worktree."
-  (pcase-let* ((`(,session . ,_root) (rsr/agent-tmux-target dir))
-               (options rsr/agent-sessions--tmux-window-options)
-               (id (format "%d-%d" (emacs-pid) (cl-incf rsr/agent-session-counter)))
-               (home (or (nth 3 (rsr/agent-sessions--checkout dir)) dir))
-               (created (rsr/agent-tmux-ensure-session session home))
-               (window (and created
-                            (rsr/agent-tmux-new-window
-                             session dir (rsr/agent-sessions--terminal-environment id)
-                             (plist-get options :name)
-                             (plist-get options :detached)))))
-    ;; A new session's own window is a placeholder; the agent's window replaces
-    ;; it, so the session ends with its last agent.
-    (when (stringp created)
-      (rsr/agent-tmux-kill-window created))
-    (unless window
-      (error "Could not open a tmux window in session %s" session))
-    (rsr/agent-tmux-tag-window window id)
-    (rsr/agent-tmux-forget-panes)
-    (let ((buf (rsr/agent-tmux-make-proxy bufname session window dir)))
-      (puthash id buf rsr/agent-session-id->buffer)
-      (with-current-buffer buf
-        (setq-local rsr/agent-session-id id)
-        (setq-local rsr/agent-session--created-at (current-time))
-        (add-hook 'kill-buffer-hook #'rsr/agent-session--cleanup nil t))
-      (rsr/agent-sessions--log-open buf)
-      ;; Like the other backends, select the new terminal: show the session,
-      ;; whose current window `new-window' has just made this one.  A caller
-      ;; acting for an agent rather than the user asks for `:silent' instead.
-      (unless (plist-get options :silent)
-        (rsr/agent-tmux-show session dir))
-      (rsr/agent-sessions--refresh-if-visible)
-      buf)))
-
-;;;###autoload
-(defun rsr/agent-sessions-tmux-reattach ()
-  "Give a proxy back to each tmux agent a previous Emacs left running.
-Quitting Emacs leaves tmux windows open (no `kill-buffer-hook' runs), and the
-log has closed their sessions as `emacs-exit'.  For every window tagged with a
-terminal id that this database logged, and whose Emacs is gone, make a proxy
-under a fresh id, keep the old id as an alias so the agent's hooks and
-`emacs-share' still reach it, and open a new log row carrying the last known
-agent identity.  That identity also makes `rsr/agent-sessions-restore-previous'
-see the session as live, so it is not started a second time.  Windows of a
-still-running Emacs, such as a test bed on the same server, are left alone.
-Returns the new proxies."
-  (interactive)
-  (let ((proxied (mapcar (lambda (b) (buffer-local-value 'rsr/agent-tmux-window b))
-                         (rsr/agent-tmux-proxies)))
-        adopted)
-    (dolist (w (rsr/agent-tmux-agent-windows))
-      (let* ((old-id (plist-get w :id))
-             (log-id (plist-get w :log-id))
-             (row (and (not (member (plist-get w :window) proxied))
-                       (not (gethash old-id rsr/agent-session-id->buffer))
-                       (not (rsr/agent-sessions--emacs-alive-p log-id))
-                       (car (sqlite-select
-                             (rsr/agent-sessions--db)
-                             "SELECT agent_sid, agent_type, worktree, title
-                                FROM sessions WHERE emacs_sid = ?
-                               ORDER BY id DESC LIMIT 1"
-                             (list log-id))))))
-        (when (and row (plist-get w :restored) (car row)
-                   (rsr/agent-sessions--buffer-for-agent-session (car row)))
-          ;; A window tmux-resurrect restored, for a conversation already
-          ;; resumed elsewhere (restored before tmux was): it is a bare shell
-          ;; that would only stand beside the agent as a stray.
-          (rsr/agent-tmux-kill-window (plist-get w :window))
-          (setq row nil))
-        (when row
-          (pcase-let* ((`(,agent-sid ,agent-type ,worktree ,title) row)
-                       (dir (if (and worktree (file-directory-p worktree))
-                                worktree
-                              (plist-get w :dir)))
-                       (id (format "%d-%d" (emacs-pid)
-                                   (cl-incf rsr/agent-session-counter)))
-                       (buf (rsr/agent-tmux-make-proxy
-                             (format "%s-tmux" (file-name-nondirectory
-                                                (directory-file-name dir)))
-                             (plist-get w :session) (plist-get w :window) dir)))
-            (rsr/agent-tmux-tag-window (plist-get w :window) old-id id)
-            (puthash id buf rsr/agent-session-id->buffer)
-            (puthash old-id buf rsr/agent-session-id->buffer)
-            (with-current-buffer buf
-              (setq-local rsr/agent-session-id id)
-              (setq-local rsr/agent-session--previous-id old-id)
-              (setq-local rsr/agent-session--created-at (current-time))
-              (setq-local rsr/agent-session-title title)
-              (add-hook 'kill-buffer-hook #'rsr/agent-session--cleanup nil t))
-            (rsr/agent-sessions--log-open buf)
-            (when agent-sid
-              (let ((info (rsr/agent-sessions--buffer-repo-info buf)))
-                ;; What a hook event would have recorded.  The status is a
-                ;; guess until the agent's next event corrects it.
-                (puthash id (list :buffer buf
-                                  :agent-type agent-type
-                                  :agent-session-id agent-sid
-                                  :status 'stopped
-                                  :last-event "reattach"
-                                  :updated-at (current-time)
-                                  :repo (plist-get info :repo)
-                                  :repo-root (plist-get info :repo-root)
-                                  :worktree (plist-get info :worktree)
-                                  :worktree-name (plist-get info :worktree-name)
-                                  :branch (plist-get info :branch)
-                                  :worktree-path (plist-get info :worktree-path))
-                         rsr/agent-sessions))
-              (rsr/agent-sessions--log-update buf agent-type agent-sid)
-              (rsr/agent-sessions--folder-hydrate buf agent-sid)
-              (rsr/agent-orchestration--hydrate id))
-            (when (plist-get w :restored)
-              (rsr/agent-sessions--tmux-resume-restored buf agent-type agent-sid))
-            (push buf adopted)))))
-    (rsr/agent-tmux-forget-panes)
-    (when adopted (rsr/agent-sessions--refresh-if-visible))
-    (when (called-interactively-p 'interactive)
-      (message "Reattached %d tmux session%s" (length adopted)
-               (if (= 1 (length adopted)) "" "s")))
-    (nreverse adopted)))
-
-;;;###autoload
-(defun rsr/agent-sessions-tmux-adopt-all ()
-  "Give a proxy to every tmux window that has none, agent or not.
-Runs `rsr/agent-sessions-tmux-reattach' first, so windows agent-sessions
-opened keep their logged identity; every other window (a shell started
-outside Emacs, a tmux-resurrect window with no tags) becomes a plain
-terminal row under a fresh id, tagged and logged like one opened here, so a
-later Emacs reattaches it.  Its shell lacks `EMACS_AGENT_SESSION_ID', so an
-agent started in it later is matched to the row by directory only.
-Returns the proxies made."
-  (interactive)
-  (let* ((reattached (rsr/agent-sessions-tmux-reattach))
-         (proxied (mapcar (lambda (b) (buffer-local-value 'rsr/agent-tmux-window b))
-                          (rsr/agent-tmux-proxies)))
-         (out (rsr/agent-tmux--output
-               "list-windows" "-a" "-F"
-               "#{window_id}\t#{session_name}\t#{pane_current_path}"))
-         adopted)
-    (dolist (line (and out (split-string out "\n" t)))
-      (pcase (split-string line "\t")
-        (`(,win ,session ,dir)
-         (unless (or (member win proxied)
-                     (rsr/agent-tmux-view-session-p session)
-                     (not (file-directory-p dir)))
-           (push win proxied)
-           (let* ((id (format "%d-%d" (emacs-pid)
-                              (cl-incf rsr/agent-session-counter)))
-                  (buf (rsr/agent-tmux-make-proxy
-                        (format "%s-tmux" (file-name-nondirectory
-                                           (directory-file-name dir)))
-                        session win dir)))
-             (rsr/agent-tmux-tag-window win id)
-             (puthash id buf rsr/agent-session-id->buffer)
-             (with-current-buffer buf
-               (setq-local rsr/agent-session-id id)
-               (setq-local rsr/agent-session--created-at (current-time))
-               (add-hook 'kill-buffer-hook #'rsr/agent-session--cleanup nil t))
-             (rsr/agent-sessions--log-open buf)
-             (push buf adopted))))))
-    (rsr/agent-tmux-forget-panes)
-    (when adopted (rsr/agent-sessions--refresh-if-visible))
-    (setq adopted (append reattached (nreverse adopted)))
-    (when (called-interactively-p 'interactive)
-      (message "Adopted %d tmux window%s" (length adopted)
-               (if (= 1 (length adopted)) "" "s")))
-    adopted))
-
-(defun rsr/agent-sessions--tmux-resume-restored (buf agent-type agent-sid)
-  "Start the agent again in BUF's window, which tmux-resurrect restored.
-The restored shell lacks the environment that lets the agent's hooks reach
-Emacs, so it is replaced by one that has it, in the same window; then the
-conversation AGENT-SID of AGENT-TYPE, when there is one, is resumed there."
-  (with-current-buffer buf
-    (let ((window rsr/agent-tmux-window)
-          (template (and agent-sid agent-type
-                         (alist-get (intern agent-type)
-                                    rsr/agent-session-resume-commands))))
-      (rsr/agent-tmux-respawn window default-directory
-                              (rsr/agent-sessions--terminal-environment
-                               rsr/agent-session-id))
-      ;; The new shell carries this proxy's id, so the window is tagged with it.
-      (rsr/agent-tmux-tag-window window rsr/agent-session-id)
-      (rsr/agent-tmux--ok "set-option" "-w" "-u" "-t" window
-                          rsr/agent-tmux--restored-option)
-      (when template
-        (setq-local rsr/agent-session--resuming-session-id agent-sid)
-        (rsr/agent-sessions--terminal-send buf (format template agent-sid))))))
 
 (defun rsr/agent-sessions--terminal-send (buf string)
   "Send STRING followed by Enter to the terminal in BUF."
   (rsr/agent-keel-ensure-connected buf)
   (with-current-buffer buf
     (pcase (rsr/agent-sessions--terminal-backend buf)
-      ('tmux (rsr/agent-tmux-send-text rsr/agent-tmux-window string)
-             (rsr/agent-tmux-send-enter rsr/agent-tmux-window))
       ('vterm (vterm-send-string string) (vterm-send-return))
       ('eat (eat-term-send-string eat-terminal string)
             (eat-term-send-string eat-terminal "\r"))
@@ -5592,9 +5240,7 @@ conversation AGENT-SID of AGENT-TYPE, when there is one, is resumed there."
      ((derived-mode-p 'eat-mode)
       (eat-term-send-string-as-yank eat-terminal string))
      ((derived-mode-p 'ghostel-mode) (ghostel-paste-string string))
-     ((derived-mode-p 'rsr/agent-tmux-mode)
-      (rsr/agent-tmux-paste rsr/agent-tmux-window string))
-     (t (user-error "Current buffer is not an Eat, vterm, ghostel or tmux terminal")))))
+     (t (user-error "Current buffer is not an Eat, vterm or ghostel terminal")))))
 
 (defun rsr/agent-session-insert-org-link ()
   "Prompt for an Org link and paste it into the current terminal input."
@@ -5611,7 +5257,7 @@ conversation AGENT-SID of AGENT-TYPE, when there is one, is resumed there."
 NAME defaults to DIR's basename (typically the worktree name).  The backend
 is `rsr/agent-sessions-terminal'."
   (let* ((base (or name (file-name-nondirectory (directory-file-name dir))))
-         (bufname (format "%s-%s" base rsr/agent-sessions-terminal)))
+         (bufname (format "%s-%s" base (rsr/agent-sessions--terminal-choice))))
     (rsr/agent-sessions--terminal-open dir bufname)))
 
 (defun rsr/agent-sessions--goto-terminal-row (buf)
@@ -5642,14 +5288,6 @@ displays its own point, not the buffer's."
       (walk section))
     (nreverse sessions)))
 
-(defun rsr/agent-sessions--section-tmux-session (section)
-  "The tmux session the rows under SECTION run in, as its heading names it.
-Read from the rows rather than kept in the section's value, which is also
-its identity for the fold state a refresh restores."
-  (rsr/agent-sessions--entries-tmux-session
-   (mapcar (lambda (session) (list :session session))
-           (rsr/agent-sessions--section-sessions section))))
-
 (defun rsr/agent-sessions--section-worktrees (section worktrees)
   "Those of WORKTREES that a row under SECTION runs in, in WORKTREES' order.
 A row outside every listed worktree (an agent outside git) counts for none."
@@ -5678,9 +5316,7 @@ ASK, always choose.  Where it lands comes from point; see
 
 (defun rsr/agent-sessions--new-terminal-at-point (&optional ask)
   "Open a terminal for the dashboard section at point; return it, or nil.
-The tmux window opens in the tmux session of the row at point, or else of the
-repo heading, rather than one asked for or derived from the checkout's folder
-name.  The terminal joins the folder of the row or folder heading at point;
+The terminal joins the folder of the row or folder heading at point;
 on a repo heading it asks which folder.  The worktree is the row's; on a
 folder heading, the one its sessions share, asked for only when they span
 several or ASK is non-nil; on a repo heading, asked for when it has several."
@@ -5695,13 +5331,6 @@ several or ASK is non-nil; on a repo heading, asked for when it has several."
                         'rsr/agent-session-repo))
          (repo (and repo-section (oref repo-section value)))
          (repo-root (plist-get repo :root))
-         (tmux-session (or (and (buffer-live-p row-buf)
-                                (rsr/agent-tmux-proxy-p row-buf)
-                                (buffer-local-value 'rsr/agent-tmux-session
-                                                    row-buf))
-                           (and repo-section
-                                (rsr/agent-sessions--section-tmux-session
-                                 repo-section))))
          (worktrees (and (not row) repo-root
                          (rsr/agent-sessions--all-worktrees repo-root)))
          (folder-worktrees (and folder-section worktrees (not ask)
@@ -5736,9 +5365,6 @@ several or ASK is non-nil; on a repo heading, asked for when it has several."
                                  (rsr/agent-sessions--canonical-path repo-root)
                                  "Folder for the new agent: ")
                                 :id))))
-             (rsr/agent-tmux--target (if tmux-session
-                                         (cons tmux-session dir)
-                                       rsr/agent-tmux--target))
              (buf (rsr/agent-sessions--create-terminal dir name)))
         (when folder-id
           (rsr/agent-sessions--folder-set
@@ -5749,12 +5375,10 @@ several or ASK is non-nil; on a repo heading, asked for when it has several."
 (defun rsr/agent-sessions--ask-folder-for (buf)
   "Ask which folder of BUF's repo the new terminal BUF joins, and file it.
 For a terminal opened outside the dashboard, where there is no point to read
-the folder from.  The repo is the one the dashboard lists BUF under: an agent
-outside git belongs to the repo its tmux session started in."
+the folder from.  The repo is the one the dashboard lists BUF under."
   (let* ((session (rsr/agent-sessions--terminal-session buf))
          (repo (rsr/agent-sessions--canonical-path
-                (or (plist-get (rsr/agent-sessions--tmux-home session) :repo-root)
-                    (rsr/agent-sessions--session-repo session)))))
+                (rsr/agent-sessions--session-repo session))))
     (when repo
       (when-let ((folder (rsr/agent-sessions--read-folder
                           repo "Folder for the new agent: ")))
@@ -6333,16 +5957,9 @@ A resumed session is given `rsr/agent-sessions--restore-prompt' when set."
       (message "Nothing to resume: that %s session was never used."
                (plist-get row :agent-type)))
      (t
-      ;; A tmux session outside git can't be derived from the folder; its
-      ;; name is the row's label (see `rsr/agent-sessions--buffer-repo-info'),
-      ;; so resume into it rather than asking.
-      (let ((rsr/agent-tmux--target
-             (and (not (rsr/agent-sessions--checkout wt))
-                  (plist-get row :label)
-                  (cons (plist-get row :label) wt))))
-        (rsr/agent-sessions--restore-title
-         (rsr/agent-session-start wt type sid rsr/agent-sessions--restore-prompt)
-         row))))))
+      (rsr/agent-sessions--restore-title
+       (rsr/agent-session-start wt type sid rsr/agent-sessions--restore-prompt)
+       row)))))
 
 ;;; The `R' picker
 
@@ -6366,7 +5983,7 @@ default minibuffer and under Vertico alike.")
 (defun rsr/agent-sessions--log-row-repo (row)
   "The repo name ROW is filed under in the `R' picker's repo filter.
 The repo root's name when the log has one; otherwise the label, which for a
-tmux session outside git is that session's name."
+keel terminal outside git is its group's name."
   (let ((repo (plist-get row :repo)))
     (if repo
         (rsr/agent-sessions--repo-name repo)
@@ -6594,13 +6211,9 @@ no longer exist, and what is left is shown for confirmation before anything
 is spawned.  Under keel it only says so: the lost terminals are already
 not-running rows, and `R' restarts them."
   (interactive)
-  (if (eq rsr/agent-sessions-terminal 'keel)
+  (if (eq (rsr/agent-sessions--terminal-choice) 'keel)
       ;; Under keel the lost terminals are already rows; R restarts them.
       (message "The terminals are on the dashboard; R restarts a not-running row, a folder or a repository")
-    ;; Agents still running in tmux would otherwise be offered for a second
-    ;; copy; reattaching first makes them count as open.
-    (when (eq rsr/agent-sessions-terminal 'tmux)
-      (rsr/agent-sessions-tmux-reattach))
     (let* ((rows (rsr/agent-sessions--log-rows
                   "close_reason IN ('crash', 'emacs-exit')
                    AND closed_at = (SELECT MAX(closed_at) FROM sessions
@@ -6735,7 +6348,7 @@ terminal buffer with a live session) stores an `agent-session:' resume link."
     (rsr/agent-sessions--store-file-link
      (nth 1 (rsr/agent-sessions--file-at-point))))
    (t
-    (let ((terminal (rsr/agent-tmux-window-of (current-buffer))))
+    (let ((terminal (current-buffer)))
       (rsr/agent-sessions--store-link-for
        (cond ((derived-mode-p 'rsr/agent-sessions-mode)
               (rsr/agent-sessions--session-at-point))
@@ -7147,8 +6760,7 @@ changed and not redrawn since: both read as typed text, the safe side."
 Claude renders its Tab completion with the terminal's ANSI faint face.  A
 typed prefix is not faint, so a partially accepted or edited completion remains
 a real draft rather than becoming eligible for mail delivery.
-Eat marks faint text with `eat-term-faint', and a tmux proxy's screen marks
-it with `rsr/agent-tmux-faint' (see `rsr/agent-tmux-faint-text').  ghostel,
+Eat marks faint text with `eat-term-faint'.  ghostel,
 which draws keel panes, leaves no face to inherit; there
 `rsr/agent-orchestration--ghostel-faint-p' recognises its blended colour."
   (let ((pos 0)
@@ -7166,7 +6778,7 @@ which draws keel panes, leaves no face to inherit; there
                           (get-text-property pos 'face text) faint)
                          (rsr/agent-orchestration--face-inherits-p
                           (get-text-property pos 'font-lock-face text) faint)))
-                   '(eat-term-faint rsr/agent-tmux-faint))
+                   '(eat-term-faint))
             (unless (rsr/agent-orchestration--ghostel-faint-p
                      (get-text-property pos 'face text))
               (setq all-faint nil))))
@@ -7175,10 +6787,10 @@ which draws keel panes, leaves no face to inherit; there
 
 (defun rsr/agent-sessions--sync-screen (buf)
   "Make BUF's text the terminal's current screen; return non-nil if usable.
-Terminal buffers are their screen already.  A tmux proxy reads its window's;
-when that fails it returns nil, so callers treat the screen as unknown."
-  (cond ((rsr/agent-tmux-proxy-p buf) (rsr/agent-tmux-refresh-screen buf))
-        ((rsr/agent-keel-pane-p buf) (rsr/agent-keel-sync-screen buf))
+Terminal buffers are their screen already.  A keel pane is brought up to
+date first; when that fails it returns nil, so callers treat the screen as
+unknown."
+  (cond ((rsr/agent-keel-pane-p buf) (rsr/agent-keel-sync-screen buf))
         (t t)))
 
 (defun rsr/agent-orchestration--claude-composer-text (session)
@@ -7232,9 +6844,7 @@ live human draft and left untouched."
      ((derived-mode-p 'vterm-mode) (vterm-send-string string))
      ((derived-mode-p 'eat-mode) (eat-term-send-string eat-terminal string))
      ((derived-mode-p 'ghostel-mode) (ghostel-send-string string))
-     ((derived-mode-p 'rsr/agent-tmux-mode)
-      (rsr/agent-tmux-send-text rsr/agent-tmux-window string))
-     (t (user-error "Current buffer is not an Eat, vterm, ghostel or tmux terminal")))))
+     (t (user-error "Current buffer is not an Eat, vterm or ghostel terminal")))))
 
 (defun rsr/agent-orchestration--call-with-timeout (program args timeout)
   "Run PROGRAM with ARGS, returning its exit status within TIMEOUT seconds.
@@ -7339,8 +6949,7 @@ feed it the rest as separate prompts."
          (pcase (rsr/agent-sessions--terminal-backend target)
            ('vterm (vterm-send-return))
            ('eat (eat-term-send-string eat-terminal "\r"))
-           ('ghostel (ghostel-send-string "\r"))
-           ('tmux (rsr/agent-tmux-send-enter rsr/agent-tmux-window))))))
+           ('ghostel (ghostel-send-string "\r"))))))
    buf))
 
 ;;; Sending selected text to an agent
@@ -7864,22 +7473,23 @@ The launcher (`bin/agent-launch', used by the workflow stage keys, review and
 bug-fix children, and explore-session) calls this over emacsclient so the new
 session gets what only Emacs can give it: a tracked id in its environment
 (hooks, the session log, restore, `emacs-share') and a dashboard row.  The
-script keeps every other decision — the command, its environment, the tmux
-window options — so that its plain-tmux fallback opens the same session.
+script keeps every other decision: the command and its environment.  The
+session always opens under keel.
 
 PARENT-ID, when non-empty, is the terminal id of the session this one is a
 child of: the row nests under it and the child learns it as
-`EMACS_AGENT_PARENT'.  SESSION, when non-empty, is the tmux session to open
-in (a child shares its parent's); otherwise the usual repository-derived
-target applies.  CWD is the working directory, NAME the window name, ATTACH a
+`EMACS_AGENT_PARENT'.  SESSION, when non-empty, is the keel group to open
+in; otherwise a child takes its parent's group, a top-level session its
+opener's, and anything else the group of CWD.  CWD is the working directory, NAME the window name, ATTACH a
 file to show under the new row (labelled ATTACH-LABEL, default \"brief\"),
 TITLE the row's title, COMMAND the shell line that starts the agent and ENV
-its extra `VAR=VALUE' entries, one per line.  DETACHED non-nil leaves the
-current tmux window selected.  Emacs's own window layout is never rearranged.
+its extra `VAR=VALUE' entries, one per line.  DETACHED is accepted for the
+script's sake and changes nothing: the new terminal is never shown, and
+Emacs's own window layout is never rearranged.
 OPENER-ID is the terminal a top-level session was opened from, when it was
 opened from a dashboard session: the new session starts in that session's
 folder, as a fork starts in its parent's, without being nested under it.
-Returns \"Opened WINDOW TERMINAL-ID\" on success; failures are returned as
+Returns \"Opened KEEL-ID TERMINAL-ID\" on success; failures are returned as
 text because emacsclient's printed value is the script's only channel back."
   (let* ((parent-id (and parent-id (not (string-empty-p parent-id)) parent-id))
          (parent (and parent-id (rsr/agent-sessions--session-for-id parent-id)))
@@ -7903,17 +7513,13 @@ text because emacsclient's printed value is the script's only channel back."
       "Refusing to open a session with an empty command")
      (t
       (let ((buf (save-window-excursion
-                   (let ((rsr/agent-sessions-terminal
-                          (if (eq rsr/agent-sessions-terminal 'keel) 'keel 'tmux))
+                   (let ((rsr/agent-sessions-terminal 'keel)
                          (rsr/agent-keel--group-override
-                          (and (eq rsr/agent-sessions-terminal 'keel)
-                               (or session
-                                   (and parent (rsr/agent-keel--group-of-session parent))
-                                   (and opener (rsr/agent-keel--group-of-session opener)))))
-                         (rsr/agent-tmux--target (if session (cons session cwd)
-                                                   rsr/agent-tmux--target))
-                         (rsr/agent-sessions--tmux-window-options
-                          (list :name name :detached detached :silent t))
+                          (or session
+                              (and parent (rsr/agent-keel--group-of-session parent))
+                              (and opener (rsr/agent-keel--group-of-session opener))))
+                         (rsr/agent-sessions--open-options
+                          (list :name name :silent t))
                          (rsr/agent-sessions--extra-terminal-env
                           (append env
                                   (and parent-id
@@ -7950,41 +7556,8 @@ text because emacsclient's printed value is the script's only channel back."
             (rsr/agent-sessions--terminal-send buf command)
             (rsr/agent-sessions--refresh-if-visible)
             (format "Opened %s %s"
-                    (if (rsr/agent-keel-pane-p buf)
-                        (buffer-local-value 'rsr/agent-keel--id buf)
-                      (buffer-local-value 'rsr/agent-tmux-window buf))
+                    (buffer-local-value 'rsr/agent-keel--id buf)
                     child-id)))))))))
-
-;;;; Exploration children (called from skills/explore-session/scripts/open-window.sh)
-
-(defun rsr/agent-sessions-explore-spawn (parent-id session cwd name dir slug
-                                                   command env &optional detached)
-  "Open an exploration child window for the agent in terminal PARENT-ID.
-Kept for callers of the original interface; `rsr/agent-sessions-launch-spawn'
-does the work.  SESSION is the parent's tmux session, which the child must
-share; DIR holds `brief.md', which is attached to the child's row; SLUG titles
-the row `explore: SLUG'; NAME defaults to `explore-SLUG'.  See
-`rsr/agent-sessions-launch-spawn' for the rest."
-  (let* ((brief (and dir (not (string-empty-p dir))
-                     (expand-file-name "brief.md" dir)))
-         (slug (string-trim (or slug "")))
-         (name (if (or (null name) (string-empty-p name))
-                   (concat "explore-" slug)
-                 name)))
-    (cond
-     ((null (rsr/agent-sessions--session-for-id parent-id))
-      (format "No Emacs terminal registered for session id %s" parent-id))
-     ((or (null session) (string-empty-p session))
-      "No tmux session named for the child")
-     ((or (null brief) (not (file-exists-p brief)))
-      (format "No brief at %s (write it first)" (or brief "")))
-     ((string-empty-p slug) "Refusing to open an exploration with no slug")
-     ((string-empty-p (string-trim (or command "")))
-      "Refusing to open an exploration with an empty command")
-     (t
-      (rsr/agent-sessions-launch-spawn
-       parent-id session cwd name brief (format "explore: %s" slug)
-       command env detached "exploration brief")))))
 
 (defun rsr/agent-orchestration--logged-recipient (value &optional by-agent-session)
   "Return the most recent resumable session matching VALUE.
@@ -8420,18 +7993,16 @@ See `rsr/agent-sessions-symlink-directories'."
 (defun rsr/agent-sessions--terminal-backend (buf)
   "The `rsr/agent-sessions-terminal' backend terminal BUF runs on."
   (with-current-buffer buf
-    (cond ((derived-mode-p 'rsr/agent-tmux-mode) 'tmux)
-          ((derived-mode-p 'vterm-mode) 'vterm)
+    (cond ((derived-mode-p 'vterm-mode) 'vterm)
           ((derived-mode-p 'eat-mode) 'eat)
           ((derived-mode-p 'ghostel-mode) 'ghostel)
-          (t rsr/agent-sessions-terminal))))
+          (t (rsr/agent-sessions--terminal-choice)))))
 
 (defun rsr/agent-sessions--migration-terminals (root)
   "What a migration of ROOT stops and brings back: one plist per terminal.
 Every terminal whose directory is under ROOT, with what reopening it needs:
 :buffer, :backend, :dir, :name, :folder, and for an agent :agent-type,
-:agent-sid, :title and :running.  A `*tmux: S*' client is left out: it
-shows a session rather than running in a directory."
+:agent-sid, :title and :running."
   (let ((sessions (make-hash-table :test 'eq)))
     (maphash (lambda (_id session)
                (when (buffer-live-p (plist-get session :buffer))
@@ -8445,12 +8016,10 @@ shows a session rather than running in a directory."
                              (buffer-local-value 'default-directory buf))))
                (when (and (or session
                               (with-current-buffer buf
-                                (or (derived-mode-p 'rsr/agent-tmux-mode)
-                                    (and (derived-mode-p 'vterm-mode 'eat-mode
-                                                         'ghostel-mode)
-                                         (or (get-buffer-process buf)
-                                             (rsr/agent-keel-pane-p buf))))))
-                          (not (string-prefix-p "*tmux: " (buffer-name buf)))
+                                (and (derived-mode-p 'vterm-mode 'eat-mode
+                                                     'ghostel-mode)
+                                     (or (get-buffer-process buf)
+                                         (rsr/agent-keel-pane-p buf)))))
                           (rsr/agent-sessions--path-under-p dir root))
                  (list :buffer buf
                        :backend (rsr/agent-sessions--terminal-backend buf)
@@ -8464,38 +8033,16 @@ shows a session rather than running in a directory."
                        :running (eq (plist-get session :status) 'running)))))
            (buffer-list)))))
 
-(defun rsr/agent-sessions--migration-panes (root)
-  "(PANE SESSION COMMAND) for each tmux pane under ROOT no terminal stands for.
-These are closed by a migration and not brought back: a shell opened in
-tmux directly, say, which Emacs has no record of."
-  (let ((windows (mapcar (lambda (b) (buffer-local-value 'rsr/agent-tmux-window b))
-                         (rsr/agent-tmux-proxies))))
-    (delq nil
-          (mapcar (lambda (line)
-                    (pcase (split-string line "\t")
-                      (`(,pane ,session ,window ,command ,path)
-                       (and (not (member window windows))
-                            (rsr/agent-sessions--path-under-p path root)
-                            (list pane session command)))))
-                  (split-string (or (rsr/agent-tmux--output
-                                     "list-panes" "-a" "-F"
-                                     (concat "#{pane_id}\t#{session_name}\t#{window_id}"
-                                             "\t#{pane_current_command}\t#{pane_current_path}"))
-                                    "")
-                                "\n" t)))))
-
-(defun rsr/agent-sessions--migration-stop (terminals panes)
-  "Close TERMINALS and tmux PANES before their directory moves."
+(defun rsr/agent-sessions--migration-stop (terminals)
+  "Close TERMINALS before their directory moves."
   (dolist (terminal terminals)
     (when-let ((buf (plist-get terminal :buffer)))
       (when (buffer-live-p buf)
-        ;; Bound in the buffer: a tmux proxy's close prompt is a buffer-local
-        ;; member, and the migration has already asked.
+        ;; Bound in the buffer, where a close prompt may be a buffer-local
+        ;; member; the migration has already asked.
         (with-current-buffer buf
           (let ((kill-buffer-query-functions nil))
-            (kill-buffer buf))))))
-  (dolist (pane panes)
-    (rsr/agent-tmux--ok "kill-pane" "-t" (car pane))))
+            (kill-buffer buf)))))))
 
 (defun rsr/agent-sessions--migration-reopen-quietly (terminal old new)
   "Reopen TERMINAL out of sight, reporting rather than signalling a failure.
@@ -8516,7 +8063,6 @@ terminal, start afresh."
          (type (plist-get terminal :agent-type))
          (sid (plist-get terminal :agent-sid))
          (rsr/agent-sessions-terminal (plist-get terminal :backend))
-         (rsr/agent-tmux--target nil)
          (buf (if (and type sid
                        (not (rsr/agent-sessions--never-saved-p
                              (list :agent-type type :agent-sid sid))))
@@ -8602,10 +8148,10 @@ Magit and Dired buffers cache paths of their own, so those are killed."
                       (rsr/agent-sessions--move-path default-directory old new))))))))
 
 (defun rsr/agent-sessions--migration-report (root main links history
-                                                    &optional terminals panes)
+                                                    &optional terminals)
   "Show what migrating ROOT to MAIN will do.
-LINKS and HISTORY are the symlinks and history folders found, TERMINALS and
-PANES what is running there and will be stopped."
+LINKS and HISTORY are the symlinks and history folders found, TERMINALS what
+is running there and will be stopped."
   (with-current-buffer (get-buffer-create "*agent-sessions migration*")
     (let ((inhibit-read-only t))
       (erase-buffer)
@@ -8620,10 +8166,6 @@ PANES what is running there and will be stopped."
                           (if (plist-get terminal :running)
                               "  mid-turn: its current turn is lost"
                             "")))))
-      (when panes
-        (insert "\ntmux panes closed and not brought back:\n")
-        (pcase-dolist (`(,pane ,session ,command) panes)
-          (insert (format "  %s in session %s (%s)\n" pane session command))))
       (when-let ((stale (seq-filter (lambda (dir)
                                       (rsr/agent-sessions--path-under-p dir root))
                                     load-path)))
@@ -8658,7 +8200,6 @@ paths moved, and, if chosen, symlinks and agent history re-pointed."
       (user-error "Save these before migrating %s: %s"
                   name (string-join unsaved ", ")))
     (let* ((terminals (rsr/agent-sessions--migration-terminals root))
-           (panes (rsr/agent-sessions--migration-panes root))
            (links (rsr/agent-sessions--symlinks-into root))
            (history (rsr/agent-sessions--history-moves root main))
            (linked (seq-remove
@@ -8671,13 +8212,13 @@ paths moved, and, if chosen, symlinks and agent history re-pointed."
             ;; left there, its window is where `Z' shows the new agent.
             (save-window-excursion
               (rsr/agent-sessions--migration-report
-               root main links history terminals panes)
+               root main links history terminals)
               (unless (y-or-n-p
                        (concat (format "%s is not in the %s/<branch> layout.  Migrate it"
                                        name name)
-                               (if (or terminals panes)
+                               (if terminals
                                    (format ", stopping what runs there (%d)? "
-                                           (+ (length terminals) (length panes)))
+                                           (length terminals))
                                  "? ")))
                 (user-error "Not migrated"))
               (list (and links (y-or-n-p (format "Re-point the %d symlink%s to %s? "
@@ -8688,7 +8229,7 @@ paths moved, and, if chosen, symlinks and agent history re-pointed."
                          (y-or-n-p (format "Rename the %d agent history folder%s? "
                                            (length history)
                                            (if (cdr history) "s" ""))))))))
-        (rsr/agent-sessions--migration-stop terminals panes)
+        (rsr/agent-sessions--migration-stop terminals)
         (let ((temp (make-temp-name (concat (directory-file-name root) ".migrating-"))))
           (rename-file (directory-file-name root) temp)
           (condition-case err
@@ -8776,7 +8317,7 @@ starting point asked for as Magit's branch commands ask.  Returns
 The repo is the one at point in the dashboard, else the current buffer's.
 The worktree goes in REPO/<branch>/, beside the main checkout, a `/' in the
 branch name made `-'; a repo not laid out so is offered a migration first.
-The worktree gets a folder of the same name, and a tmux session in which
+The worktree gets a folder of the same name, and a keel terminal in which
 the configured default agent starts.  With PREFIX, start the alternate agent.
 An explicit `rsr/agent-sessions-worktree-agent' overrides the normal command."
   (interactive "P")
@@ -8805,8 +8346,7 @@ An explicit `rsr/agent-sessions-worktree-agent' overrides the normal command."
          (name (file-name-nondirectory (directory-file-name path)))
          (folder (rsr/agent-sessions--folder-create
                   name (rsr/agent-sessions--canonical-path main)))
-         (buf (let ((rsr/agent-sessions-terminal 'tmux)
-                    (rsr/agent-tmux--target nil))
+         (buf (let ((rsr/agent-sessions-terminal 'keel))
                 (rsr/agent-sessions--create-terminal path name))))
     (clrhash rsr/agent-sessions--worktrees-cache)
     (rsr/agent-sessions--folder-set (list :buffer buf :repo-root main)
@@ -9160,7 +8700,7 @@ scripts on disk.  Safe to run whether or not `rsr/agent-sessions-install' ran."
 Namely: the vterm/eat/ghostel advice (session-id injection
 and terminal-title capture), the focus hook that clears the needs-attention
 highlight, the `agent-session' Org link type, the `C-x p a' project binding,
-the tmux reattach at startup, and starting the Emacs server
+the keel adoption at startup, and starting the Emacs server
 \(hook scripts reach us via emacsclient).  Idempotent; call from init/config."
   ;; vterm: inject EMACS_AGENT_SESSION_ID and capture the terminal title.
   (with-eval-after-load 'vterm
@@ -9192,17 +8732,9 @@ the tmux reattach at startup, and starting the Emacs server
   ;; away in an orderly fashion; `kill-buffer-hook' covers the other half, and
   ;; the fact that Emacs runs one but not the other is what distinguishes them.
   (add-hook 'kill-emacs-hook #'rsr/agent-sessions--log-close-all)
-  ;; The other side of that: tmux agents outlive Emacs, so pick them back up.
-  ;; Only for the tmux backend, so other setups never shell out to tmux.
-  (when (eq rsr/agent-sessions-terminal 'tmux)
-    (let ((startup (lambda ()
-                     (rsr/agent-sessions-tmux-reattach)
-                     (rsr/agent-sessions-spool-replay))))
-      (if after-init-time
-          (run-at-time 0 nil startup)
-        (add-hook 'emacs-startup-hook startup))))
-  ;; keel terminals outlive Emacs too; pick them up and keep them in sync.
-  (when (eq rsr/agent-sessions-terminal 'keel)
+  ;; The other side of that: keel terminals outlive Emacs, so pick them back
+  ;; up and keep them in sync.
+  (when (eq (rsr/agent-sessions--terminal-choice) 'keel)
     (if after-init-time
         (run-at-time 0 nil #'rsr/agent-keel-startup)
       (add-hook 'emacs-startup-hook #'rsr/agent-keel-startup)))

@@ -404,54 +404,22 @@ events that followed left it there for the rest of the turn."
       (kill-buffer older)
       (kill-buffer newer))))
 
-(ert-deftest rsr/agent-sessions-tmux-agents-join-their-sessions-repo ()
-  "A non-git tmux agent whose tmux session started in a repo joins that repo."
-  (rsr/agent-sessions-test--with-temp-db
-    (let* ((rsr/agent-sessions-sort-by-activity nil)
-           (home (list :repo "my-app" :repo-root "/code/my-app/"
-                       :worktree "my-app (main)" :worktree-name "my-app"
-                       :branch "main" :worktree-path "/code/my-app/"))
-           (planner (list :tmux "my-app" :repo "my-app" :repo-root "/plans/x/"
-                          :worktree "my-app" :worktree-path "/plans/x/"))
-           (entries
-            (list (list :id "a" :session planner)
-                  (list :id "b" :session (list :repo "my-app"
-                                               :repo-root "/code/my-app/"
-                                               :worktree "my-app (main)"
-                                               :worktree-path "/code/my-app/")))))
-      (cl-letf (((symbol-function 'rsr/agent-sessions--session-tmux-group)
-                 (lambda (session) (plist-get session :tmux)))
-                ((symbol-function 'rsr/agent-tmux-session-path)
-                 (lambda (_) "/code/my-app/"))
-                ((symbol-function 'rsr/agent-session--repo-info)
-                 (lambda (_) home)))
-        (clrhash rsr/agent-sessions--tmux-home-cache)
-        (let ((repos (rsr/agent-sessions--build-tree entries)))
-          (should (= (length repos) 1))
-          (should (equal (plist-get (car repos) :name) "my-app"))
-          (should (equal (sort (mapcar (lambda (e) (plist-get e :id))
-                                       (plist-get (car repos) :entries))
-                               #'string<)
-                         '("a" "b")))
-          ;; The registry's own record is untouched.
-          (should (equal (plist-get planner :worktree-path) "/plans/x/")))))))
-
 (ert-deftest rsr/agent-sessions-non-git-child-takes-its-parents-repo ()
-  "A tmux child outside git is placed in its live parent's repo, not in the
-repo its tmux session started in, so it can nest under the parent and share
-the parent's folder.  Without a live parent it groups by its tmux session."
+  "A keel child outside git is placed in its live parent's repo, so it can
+nest under the parent and share the parent's folder.  Without a live parent
+it groups by its keel group."
+  (rsr/agent-sessions-test--with-temp-db
   (let* ((rsr/agent-sessions (make-hash-table :test 'equal))
          (plans (file-name-as-directory (make-temp-file "plans-" t)))
-         (proxy (lambda ()
-                  (let ((buf (generate-new-buffer " *proxy*")))
-                    (with-current-buffer buf
-                      (setq major-mode 'rsr/agent-tmux-mode)
-                      (setq default-directory plans)
-                      (setq-local rsr/agent-tmux-session "Brain"))
-                    buf)))
+         (pane (lambda ()
+                 (let ((buf (generate-new-buffer " *pane*")))
+                   (with-current-buffer buf
+                     (setq default-directory plans)
+                     (setq-local rsr/agent-keel--group "Brain"))
+                   buf)))
          (parent-buf (generate-new-buffer " *parent*"))
-         (child (funcall proxy))
-         (alone (funcall proxy))
+         (child (funcall pane))
+         (alone (funcall pane))
          (none (list :repo nil :repo-root nil :worktree nil :worktree-name nil
                      :branch nil :worktree-path nil)))
     (puthash "p" (list :buffer parent-buf :agent-session-id "parent-sid"
@@ -462,98 +430,40 @@ the parent's folder.  Without a live parent it groups by its tmux session."
     (with-current-buffer child
       (setq-local rsr/agent-session--branched-from '("parent-sid" . "Plan")))
     (unwind-protect
+        ;; Panes in name only: a real pane id would reach keel's kill hooks.
         (cl-letf (((symbol-function 'rsr/agent-session--repo-info)
                    (lambda (_) none))
-                  ((symbol-function 'rsr/agent-tmux-session-path)
-                   (lambda (_) "/code/brain/")))
+                  ((symbol-function 'rsr/agent-keel-pane-p)
+                   (lambda (&optional buf) (memq buf (list child alone)))))
           (let ((info (rsr/agent-sessions--buffer-repo-info child)))
             (should (equal (plist-get info :repo-root) "/code/emacs/"))
             (should (equal (plist-get info :repo) ".emacs.d"))
             (should (equal (plist-get info :branch) "lean-fast"))
-            ;; Resume still knows the tmux session and the child's own folder.
+            ;; Resume still knows the group and the child's own folder.
             (should (equal (plist-get info :worktree) "Brain"))
             (should (equal (plist-get info :worktree-path)
-                           (rsr/agent-sessions--canonical-path plans)))
-            ;; And the render does not move it back to the tmux session's repo.
-            (should-not (rsr/agent-sessions--session-tmux-group
-                         (list :buffer child))))
+                           (rsr/agent-sessions--canonical-path plans))))
           (let ((info (rsr/agent-sessions--buffer-repo-info alone)))
-            (should (equal (plist-get info :repo-root) "/code/brain/"))
-            (should (equal (plist-get info :repo) "Brain"))
-            (should (equal (rsr/agent-sessions--session-tmux-group
-                            (list :buffer alone))
-                           "Brain")))
+            (should (equal (plist-get info :repo-root)
+                           (rsr/agent-sessions--canonical-path plans)))
+            (should (equal (plist-get info :repo) "Brain")))
           ;; A parent whose terminal is gone no longer places the child.
           (kill-buffer parent-buf)
           (should (equal (plist-get (rsr/agent-sessions--buffer-repo-info child)
-                                    :repo-root)
-                         "/code/brain/")))
+                                    :repo)
+                         "Brain")))
       (dolist (b (list parent-buf child alone))
-        (when (buffer-live-p b) (kill-buffer b))))))
+        (when (buffer-live-p b) (kill-buffer b)))
+      (delete-directory plans t)))))
 
-(ert-deftest rsr/agent-sessions-repo-is-named-after-its-tmux-session ()
-  "A repo's heading is the tmux session started inside it, so a checkout
-folder called `main' does not name the project.  A session started in another
-repo never names this one, however many of its agents run there, and a
-session that is only the repo's name made tmux-safe is spelled as the repo."
-  (rsr/agent-sessions-test--with-temp-db
-    (let* ((rsr/agent-sessions-sort-by-activity nil)
-           (proxy (lambda (tmux)
-                    (let ((buf (generate-new-buffer " *proxy*")))
-                      (with-current-buffer buf
-                        (setq major-mode 'rsr/agent-tmux-mode)
-                        (setq-local rsr/agent-tmux-session tmux))
-                      buf)))
-           (a (funcall proxy "tina"))
-           (b (funcall proxy "elsewhere"))
-           (c (funcall proxy "elsewhere"))
-           (d (funcall proxy "-emacs-d"))
-           (plain (generate-new-buffer " *plain*"))
-           (paths '(("tina" . "/projects/tina/main/")
-                    ("elsewhere" . "/projects/other/")
-                    ("-emacs-d" . "/home/me/.emacs.d/")))
-           (roots '(("/projects/tina/main/" . "/projects/tina/main/")
-                    ("/projects/other/" . "/projects/other/")
-                    ("/home/me/.emacs.d/" . "/home/me/.emacs.d/")))
-           (session (lambda (buf &optional repo root)
-                      (list :buffer buf :repo (or repo "main")
-                            :repo-root (or root "/projects/tina/main/")
-                            :worktree-path (or root "/projects/tina/main/"))))
-           (name (lambda (&rest entries)
-                   (plist-get (car (rsr/agent-sessions--build-tree entries)) :name)))
-           (entry (lambda (buf &optional repo root)
-                    (list :id (buffer-name buf)
-                          :session (funcall session buf repo root)))))
-      (unwind-protect
-          (cl-letf (((symbol-function 'rsr/agent-sessions--tmux-home) #'ignore)
-                    ((symbol-function 'rsr/agent-tmux-session-path)
-                     (lambda (tmux) (cdr (assoc tmux paths))))
-                    ((symbol-function 'rsr/agent-session--repo-info)
-                     (lambda (dir)
-                       (when-let ((root (cdr (assoc dir roots))))
-                         (list :repo (file-name-nondirectory
-                                      (directory-file-name root))
-                               :repo-root root)))))
-            (clrhash rsr/agent-sessions--tmux-home-cache)
-            ;; Started in the repo, it names it even when outnumbered.
-            (should (equal (funcall name (funcall entry a) (funcall entry b)
-                                    (funcall entry c))
-                           "tina"))
-            ;; Started elsewhere, it does not; the repo's own name stands in.
-            (should (equal (funcall name (funcall entry b) (funcall entry c))
-                           "main"))
-            ;; The tmux spelling of the repo's own name reads as the repo.
-            (should (equal (funcall name (funcall entry d ".emacs.d"
-                                                  "/home/me/.emacs.d/"))
-                           ".emacs.d"))
-            ;; With no agent in tmux, the checkout's own name stands in.
-            (should (equal (funcall name (funcall entry plain)) "main"))
-            ;; `+' on the heading still goes to the repo's own session.
-            (should (equal (rsr/agent-sessions--entries-tmux-session
-                            (list (funcall entry b) (funcall entry c)
-                                  (funcall entry a)))
-                           "tina")))
-        (mapc #'kill-buffer (list a b c d plain))))))
+(ert-deftest rsr/agent-sessions-repo-heading-is-the-repo-name ()
+  "A repo's heading is its own name, \"?\" when it has none."
+  (should (equal (rsr/agent-sessions--repo-heading-name
+                  (list (list :session (list :repo "tina"))))
+                 "tina"))
+  (should (equal (rsr/agent-sessions--repo-heading-name
+                  (list (list :session (list :repo nil))))
+                 "?")))
 
 (ert-deftest rsr/agent-sessions-folder-heading-names-the-shared-worktree ()
   "A row repeats its `@' label only when it differs from its folder's."
@@ -1350,13 +1260,13 @@ Two terminals that reuse one buffer name, as every child of one skill does,
 must not see each other's files."
   (rsr/agent-sessions-test--with-temp-db
     (let ((source (make-temp-file "agent-brief-"))
-          (first (generate-new-buffer "implement-plan-tmux")))
+          (first (generate-new-buffer "implement-plan-keel")))
       (unwind-protect
           (progn
             (with-current-buffer first (setq-local rsr/agent-session-id "t-1"))
             (rsr/agent-sessions--share-file (list :buffer first) source "brief")
             (kill-buffer first)
-            (let ((second (generate-new-buffer "implement-plan-tmux")))
+            (let ((second (generate-new-buffer "implement-plan-keel")))
               (unwind-protect
                   (progn
                     (with-current-buffer second
@@ -1371,7 +1281,7 @@ must not see each other's files."
   "Learning the agent id moves files, links, note and state onto it at once."
   (rsr/agent-sessions-test--with-temp-db
     (let ((source (make-temp-file "agent-brief-"))
-          (buffer (generate-new-buffer "implement-plan-tmux"))
+          (buffer (generate-new-buffer "implement-plan-keel"))
           (rsr/agent-sessions--notes nil)
           (rsr/agent-sessions--states nil))
       (unwind-protect
@@ -2229,17 +2139,6 @@ variable loses it once the scheduling function returns."
     (should (rsr/agent-sessions-test--marked-p dashboard "beta"))
     (should-not rsr/agent-sessions--on-screen-timer)))
 
-(ert-deftest rsr/agent-sessions-on-screen-update-reads-clients-afresh ()
-  "A window change is when a client moves, so the update asks tmux again."
-  (rsr/agent-sessions-test--with-on-screen
-    (let ((forgot nil))
-      (cl-letf (((symbol-function 'run-at-time)
-                 (lambda (_time _repeat fn &rest args) (apply fn args) (timer-create)))
-                ((symbol-function 'rsr/agent-tmux-forget-clients)
-                 (lambda () (setq forgot t))))
-        (rsr/agent-sessions--mark-on-screen-soon)
-        (should forgot)))))
-
 ;; C-c i l: back to the last agent
 
 (ert-deftest rsr/agent-sessions-display-here-reuses-a-showing-window ()
@@ -2283,7 +2182,7 @@ variable loses it once the scheduling function returns."
       (mapc #'kill-buffer (list buf side)))))
 
 (defmacro rsr/agent-sessions-test--with-last-agent (&rest body)
-  "Run BODY with agents `x', `y', `z', a shell `s' and a *tmux: repo* `term'.
+  "Run BODY with agents `x', `y', `z', a shell `s' and an untracked `term'.
 `--show-terminal' is stubbed: it pushes (BUFFER . OVERRIDING-ACTION) onto
 `shown', stamps BUFFER and records it as focused, as the real path does.
 Set `rsr/agent-sessions--last-focused-buffer' to what is in front.  `stamp' sets a viewed time
@@ -2310,8 +2209,6 @@ N seconds after the epoch, so every stamp is older than a press."
              (puthash (car pair) (cdr pair) rsr/agent-session-id->buffer)
              (unless (equal (car pair) "s")
                (puthash (car pair) (list :buffer (cdr pair)) rsr/agent-sessions)))
-           (with-current-buffer term
-             (setq-local rsr/agent-tmux-session "repo"))
            (delete-other-windows)
            (switch-to-buffer term)
            (cl-letf (((symbol-function 'rsr/agent-sessions--show-terminal)
@@ -2325,7 +2222,7 @@ N seconds after the epoch, so every stamp is older than a press."
          (when (buffer-live-p buf) (kill-buffer buf))))))
 
 (ert-deftest rsr/agent-sessions-last-agent-goes-back-and-toggles ()
-  "From Y's *tmux: S*, the last agent is X; pressing again returns to Y."
+  "From Y, the last agent is X; pressing again returns to Y."
   (rsr/agent-sessions-test--with-last-agent
     (funcall stamp x 1)
     (funcall stamp y 2)
@@ -2389,8 +2286,8 @@ N seconds after the epoch, so every stamp is older than a press."
     (rsr/agent-sessions-visit-last-agent)
     (should (eq (car (car shown)) x))))
 
-(ert-deftest rsr/agent-sessions-last-agent-from-a-tmux-shell ()
-  "A *tmux: S* on a window that is no agent: the newest agent is the last one."
+(ert-deftest rsr/agent-sessions-last-agent-from-an-untracked-terminal ()
+  "A terminal that is no agent in front: the newest agent is the last one."
   (rsr/agent-sessions-test--with-last-agent
     (funcall stamp x 1)
     (funcall stamp y 2)
@@ -2509,31 +2406,26 @@ Each payload is camelCase with no event name, as agy sends it."
                   (rsr/agent-orchestration--model-flag 'agy "gemini-x"))
                  "agy --model gemini-x -i \"$(cat /b/brief.md)\"")))
 
-(ert-deftest rsr/agent-sessions-org-store-link-resolves-tmux-view ()
-  "A tmux view stores the live session behind the selected chat window."
-  (let* ((view (generate-new-buffer " *agent-tmux-view*"))
-         (proxy (generate-new-buffer " *agent-tmux-proxy*"))
-         (session (list :buffer proxy :agent-type "pi"
+(ert-deftest rsr/agent-sessions-org-store-link-from-a-terminal ()
+  "A terminal buffer stores the live session it runs."
+  (let* ((terminal (generate-new-buffer " *agent-terminal*"))
+         (session (list :buffer terminal :agent-type "pi"
                         :agent-session-id "native-session"))
          (rsr/agent-sessions (make-hash-table :test 'equal))
          stored)
     (unwind-protect
         (progn
-          (with-current-buffer proxy
+          (with-current-buffer terminal
             (setq-local rsr/agent-session-id "terminal-session"))
           (puthash "terminal-session" session rsr/agent-sessions)
-          (cl-letf (((symbol-function 'rsr/agent-tmux-window-of)
-                     (lambda (buffer)
-                       (should (eq buffer view))
-                       proxy))
-                    ((symbol-function 'rsr/agent-sessions--store-link-for)
+          (cl-letf (((symbol-function 'rsr/agent-sessions--store-link-for)
                      (lambda (candidate)
                        (setq stored candidate)
                        t)))
-            (with-current-buffer view
+            (with-current-buffer terminal
               (should (rsr/agent-sessions--org-store-link)))
             (should (eq stored session))))
-      (mapc #'kill-buffer (list view proxy)))))
+      (kill-buffer terminal))))
 
 (provide 'agent-sessions-test)
 ;;; agent-sessions-test.el ends here

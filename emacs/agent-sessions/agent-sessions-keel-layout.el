@@ -33,7 +33,7 @@
 (declare-function magit-list-repos "magit-repos")
 (defvar projectile-known-projects)
 (defvar rsr/agent-sessions-terminal)
-(defvar rsr/agent-sessions--tmux-window-options)
+(defvar rsr/agent-sessions--open-options)
 (defvar rsr/agent-sessions-buffer-name)
 (defvar rsr/agent-session-id->buffer)
 (defvar rsr/agent-sessions-other-window-action)
@@ -276,7 +276,7 @@ plain Emacs scattered, is not saved."
 (defun rsr/agent-keel--restore-job (job)
   "Open the terminal JOB describes; return its new owner id, or nil.
 JOB is (agent ROW OLD) or (shell (:owner-id :cwd :group))."
-  (let* ((rsr/agent-sessions--tmux-window-options '(:silent t))
+  (let* ((rsr/agent-sessions--open-options '(:silent t))
          (old nil)
          (new
           (pcase job
@@ -522,7 +522,7 @@ on screen to take its place; a pane alone keeps its window."
 (defun rsr/agent-keel--open-shell (dir group)
   "Open a silent shell in DIR for GROUP and return its pane."
   (let ((rsr/agent-keel--group-override group)
-        (rsr/agent-sessions--tmux-window-options '(:silent t)))
+        (rsr/agent-sessions--open-options '(:silent t)))
     (rsr/agent-sessions--create-terminal dir)))
 
 (defun rsr/agent-keel--split (split)
@@ -731,6 +731,14 @@ With PLAIN, open a plain ghostel shell instead."
   "Open Antigravity CLI in a new keel terminal."
   (interactive)
   (rsr/agent-keel-agent "agy"))
+
+;; The tmux backend's commands, which init files still bind; they open keel
+;; terminals now.
+(define-obsolete-function-alias 'rsr/agent-tmux-terminal #'rsr/agent-keel-terminal "2026-12")
+(define-obsolete-function-alias 'rsr/agent-tmux-default #'rsr/agent-keel-default "2026-12")
+(define-obsolete-function-alias 'rsr/agent-tmux-claude #'rsr/agent-keel-claude "2026-12")
+(define-obsolete-function-alias 'rsr/agent-tmux-pi #'rsr/agent-keel-pi "2026-12")
+(define-obsolete-function-alias 'rsr/agent-tmux-antigravity #'rsr/agent-keel-antigravity "2026-12")
 
 (provide 'agent-sessions-keel-layout)
 ;;; agent-sessions-keel-layout.el ends here
