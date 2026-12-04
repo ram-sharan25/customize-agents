@@ -22,7 +22,7 @@ Depth is set by an explicit marker: `~~` followed by a level.
 | no marker | **1** |
 
 The same ladder is a standing rule in your harness's global instructions file
-(`~/.claude/CLAUDE.md`, `~/.config/pi/AGENTS.md`, or Codex's `AGENTS.md`) and applies to
+(`~/.claude/CLAUDE.md`, `~/.pi/agent/AGENTS.md`, or Codex's `AGENTS.md`) and applies to
 ordinary replies too. This skill is the expanded reference for the shape of
 each level.
 

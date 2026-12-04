@@ -73,7 +73,7 @@ emacs-share link linear|pr <url>         # when #+issue: / #+pr: is set
 ## 3. Each task, test first
 
 Read only the task at hand:
-`~/.claude/skills/plan-implementation/scripts/extract-task <plan.org> <N>`.
+`~/.customize-agents/repo/skills/plan-implementation/scripts/extract-task <plan.org> <N>`.
 Set its heading to `NEXT`, then:
 
 1. Write the test the task gives.

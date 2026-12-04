@@ -8,10 +8,10 @@
 # Layout (user decision, 2026-10-28):
 #   parent is working on a Plans task  ->  <task-dir>/artifacts/<date>-<slug>/
 #   otherwise, the cwd's repo has a Plans project
-#                                      ->  Plans/<repo>/artifacts/explorations/<date>-<slug>/
+#                                      ->  <plans>/<repo>/artifacts/explorations/<date>-<slug>/
 #   otherwise                          ->  refuse (exit 3); the agent asks the user
 #
-# No shared Plans/explorations/ folder: Plans/AGENTS.md forbids combining
+# No shared <plans>/explorations/ folder: <plans>/AGENTS.md forbids combining
 # unrelated efforts in one directory, so an untasked tangent belongs to the
 # project of the repo it came from.  The repo name is the main checkout's
 # basename (worktrees resolve to it), matched to a Plans project

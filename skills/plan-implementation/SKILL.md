@@ -99,7 +99,7 @@ Fold setup and documentation into the task whose deliverable needs them.
 Split tasks only where a reviewer could reject one and approve its neighbour.
 
 Implementers read one task at a time with the extraction helper:
-`~/.claude/skills/plan-implementation/scripts/extract-task <plan.org> <N>`.
+`~/.customize-agents/repo/skills/plan-implementation/scripts/extract-task <plan.org> <N>`.
 Write each task so it stands on its own when read that way.
 
 ## 5. Self-review, then hand to review

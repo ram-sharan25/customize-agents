@@ -22,8 +22,8 @@ marking, statuses and gates, the `next:` line, and never closing the session.
   the conventions). Otherwise ask for the task, search
   `<plans>/` by folder name and `#+title:`,
   and let the user pick; never pick for them.
-- A new task: agree on a kebab-case name (`Plans/<project>/<task>/` when it
-  belongs to a project, else `Plans/<task>/`), get the user's okay, then copy
+- A new task: agree on a kebab-case name (`<plans>/<project>/<task>/` when it
+  belongs to a project, else `<plans>/<task>/`), get the user's okay, then copy
   the three templates from `<plans>/templates/`.
   Never overwrite an existing file.
 - Fill the headers from the start, in all three files:

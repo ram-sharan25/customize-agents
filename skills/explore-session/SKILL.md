@@ -51,7 +51,7 @@ files, optional slug / task_dir / fork / focus / start_now). It does steps
    DIR=$(${CLAUDE_SKILL_DIR}/scripts/explore-dir.sh --slug <slug> --task-dir <that dir>)
    ```
    Otherwise run it without `--task-dir`: it files the exploration under the
-   cwd repo's Plans project (`Plans/<repo>/artifacts/explorations/`). If it
+   cwd repo's Plans project (`<plans>/<repo>/artifacts/explorations/`). If it
    exits 3 (not in a repo, or the repo has no Plans project), relay its
    message to the user, ask where it should go, and rerun with `--root DIR`
    (do not pick a directory yourself). In Pi, pass that as the tool's `root`.

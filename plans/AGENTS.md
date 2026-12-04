@@ -2,7 +2,7 @@
 
 ## Scope
 
-These instructions apply whenever working in this `Plans` directory or any directory beneath it.
+These instructions apply whenever working in this plans directory (`PLANS_DIR` in `~/.customize-agents/config`, called `<plans>` below) or any directory beneath it.
 
 ## Required Project Structure is the one 
 
@@ -18,7 +18,7 @@ Every planning effort must have its own descriptively named, kebab-case director
 
 This is the `issue-workflow` package format, and every planning workflow uses it.
 
-Do not place project-specific planning documents directly in `Plans/`.
+Do not place project-specific planning documents directly in `<plans>/`.
 Do not combine unrelated planning efforts in one project directory.
 
 ## Document Format
@@ -54,7 +54,7 @@ Every file carries one `#+status:` value:
 7. Keep `plan.org` consistent with `requirements.org`; update requirements first when scope changes.
 8. Clearly mark assumptions, unresolved questions, and deferred decisions.
 9. Do not begin implementation unless the user explicitly requests it.
-10. Keep implementation repositories and source code outside `Plans/`; retain only planning material and relevant artifacts here.
+10. Keep implementation repositories and source code outside `<plans>/`; retain only planning material and relevant artifacts here.
 
 ## Existing Projects
 

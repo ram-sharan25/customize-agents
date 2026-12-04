@@ -119,7 +119,7 @@ back" (an exploration or a bug fix):
    `<skill> <slug> done — ready to bring in (<dir>)`
    - `EXPLORE_PARENT_PID` set (a Claude parent opened it): the `SendMessage`
      tool, to the name `parent-address.sh --pid $EXPLORE_PARENT_PID --field name`
-     prints (`~/.claude/skills/explore-session/scripts/`).
+     prints (`~/.customize-agents/repo/skills/explore-session/scripts/`).
    - Pi: the `report_to_parent` tool.
    - Otherwise, `EMACS_AGENT_PARENT` set (the user opened it from Emacs):
      `emacs-agent send --to "$EMACS_AGENT_PARENT" --type done --subject "<the line>" --files <dir>/summary.md`.
@@ -231,7 +231,7 @@ next: /review-plan <task folder>/
 `<task folder>` is the absolute path of the task folder this stage worked on,
 exactly as given or confirmed at invocation; never rebuild it from the Plans
 root or the task's name, since a task may live in a project subfolder or
-outside `Plans/`.
+outside `<plans>/`.
 
 Before it, in a few lines: the documents and their `#+status:`, what is still
 open, and what the user decides next. When the next step is the user's (a
