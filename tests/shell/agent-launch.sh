@@ -6,7 +6,12 @@ tmp=$(cd "$(mktemp -d)" && pwd -P); trap 'rm -rf "$tmp"' EXIT
 task="$tmp/plans/t"; mkdir -p "$task/artifacts/r"; printf 'brief text\n' > "$task/artifacts/r/brief.md"
 out="$tmp/out"
 
-run() { env -u AGENT_DEFAULT -u EMACS_AGENT_SESSION_ID "$@" > "$out" 2>&1; }
+# Hermetic: drop every agent marker the invoking agent (Claude, Pi, a dashboard
+# terminal) left in the environment; a case that needs one sets it itself.
+scrub=()
+while IFS= read -r v; do scrub+=(-u "$v"); done < <(
+  env | sed 's/=.*//' | grep -E '^(CLAUDE|PI_|EMACS_AGENT|AGENT_|EXPLORE|LAUNCH)')
+run() { env "${scrub[@]}" "$@" > "$out" 2>&1; }
 has() { grep -qF -- "$1" "$out" || fail "$2: expected '$1' in: $(cat "$out")"; }
 lacks() { if grep -qF -- "$1" "$out"; then fail "$2: unexpected '$1' in: $(cat "$out")"; fi; }
 
@@ -61,7 +66,7 @@ run "$launch" --dry-run --top --skill review-plan --task "$task" --cwd "$tmp" \
 has "cat '$task/artifacts/r/brief.md'" brief
 
 # Child: the parent's identity reaches the child; task folder and output dir too.
-run env EMACS_AGENT_SESSION_ID=7-1 \
+run env EMACS_AGENT_SESSION_ID=7-1 CLAUDE_PID=4242 \
   "$launch" --dry-run --child --skill review-plan --task "$task" --slug review-plan \
   --dir "$task/artifacts/r" --brief "$task/artifacts/r/brief.md" --cwd "$tmp" \
   || fail "child: exit $?"
@@ -71,6 +76,14 @@ has "EXPLORE_PARENT_AGENT=claude" child
 has "EXPLORE_DIR=$task/artifacts/r" child
 has "LAUNCH_TASK=$task/" child
 has "LAUNCH_SKILL=review-plan" child
+
+# The same child opened from a Pi terminal: the parent's agent is Pi.
+run env EMACS_AGENT_SESSION_ID=7-1 PI_CODING_AGENT=1 PI_SESSION_ID=x \
+  "$launch" --dry-run --child --skill review-plan --task "$task" --slug review-plan \
+  --dir "$task/artifacts/r" --brief "$task/artifacts/r/brief.md" --cwd "$tmp" \
+  || fail "pi child: exit $?"
+has "EXPLORE_PARENT_AGENT=pi" "pi child"
+lacks "EXPLORE_PARENT_AGENT=claude" "pi child"
 
 # Child with no known parent cannot open anything.
 run "$launch" --dry-run --child --skill review-plan --task "$task" --slug x --dir "$task/artifacts/r" --cwd "$tmp"

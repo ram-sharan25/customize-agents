@@ -14,7 +14,7 @@ mkdir -p "$tmp/fake" "$tmp/task"
 printf '#!/bin/sh\necho "\\"Opened 77-2 77-2\\""\n' > "$tmp/fake/emacsclient"
 chmod +x "$tmp/fake/emacsclient"
 
-env PATH="$tmp/fake:/usr/bin:/bin" \
+env -i HOME="$HOME" PATH="$tmp/fake:/usr/bin:/bin" \
   sh "$bin" --top --skill understand --task "$tmp/task" >"$tmp/out" 2>"$tmp/err"; rc=$?
 check test "$rc" -eq 0
 check grep -q '^via: *emacs (terminal 77-2)' "$tmp/out"
