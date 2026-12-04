@@ -9,7 +9,7 @@ disable-model-invocation: true
 Review one task's requirements as someone who was not in the conversation.
 You read files only, write only your findings, and change nothing else.
 
-Shared rules: `/Users/me/Workspace/Development/customize-agents/main/instructions/shared/workflow-conventions.md`.
+Shared rules: `~/.customize-agents/repo/instructions/shared/workflow-conventions.md`.
 Read it first; this skill uses its path confirmation, findings-file format,
 children and report-back, and `next:` line sections.
 

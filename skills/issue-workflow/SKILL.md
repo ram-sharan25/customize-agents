@@ -12,7 +12,7 @@ and adds only what is particular to working from an issue. Each stage's rules
 live in its own skill; read that skill when you enter the stage, and follow
 it as written.
 
-Shared rules: `/Users/me/Workspace/Development/customize-agents/main/instructions/shared/workflow-conventions.md`.
+Shared rules: `~/.customize-agents/repo/instructions/shared/workflow-conventions.md`.
 
 ## The sequence
 

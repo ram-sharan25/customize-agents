@@ -74,13 +74,14 @@ The stages, in order, each its own skill: `clarify-requirements`,
 `explore-session` children). Each stage's rules live only in its skill, and
 the rules they share live in
 `instructions/shared/workflow-conventions.md` in the `customize-agents` repository
-(normally `~/Workspace/Development/customize-agents/`);
+(linked at `~/.customize-agents/repo`);
 follow those, not a summary here. Run on their own, the stages each run in a
 fresh session the user starts; `issue-workflow` runs the same stage skills in
 one session, with the user approving each gate. Implementation needs an
 explicit request to implement; the preflight lives in `implement-plan`.
 
-Planning documents live in `~/Workspace/Agent_Stuffs/Plans/`,
+Planning documents live in the plans directory (`PLANS_DIR` in
+`~/.customize-agents/config`),
 never in an implementation repository.
 
 ## Code folder in the Emacs dashboard

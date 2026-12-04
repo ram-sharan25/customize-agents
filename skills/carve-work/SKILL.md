@@ -210,7 +210,9 @@ and a line under the new file's `* Outcome` pointing back ("Carved <date>
 with carve-work; the earlier task of the same name in <file> holds the
 devlog and the clock lines from before the carving") (agent's guess, from the
 basemap walk). File names are kebab-case under
-`~/Workspace/Brain/Areas/<Area>/`.
+`<notes>/Areas/<Area>/`, where `<notes>` is `NOTES_DIR` in
+`~/.customize-agents/config` (`~/.customize-agents/repo/scripts/ca-config NOTES_DIR`
+prints it).
 
 ## 4. Writing, on the user's word
 
@@ -218,7 +220,7 @@ The skill writes nothing until the user has seen the Org text and says to
 write. On the user's word:
 
 - Write the heading under `* Tasks` of the file the user names, or the
-  project file at `~/Workspace/Brain/Areas/<Area>/<kebab-name>.org`.
+  project file at `<notes>/Areas/<Area>/<kebab-name>.org`.
 - Add the `:ID:` (a fresh upper-case UUID) and `:CREATED:` (now, as an
   inactive timestamp, `[YYYY-MM-DD Day HH:MM]`) drawer to the file and to
   each heading, as every Brain heading carries.

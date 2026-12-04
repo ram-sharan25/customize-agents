@@ -4,6 +4,8 @@ Rules shared by every stage skill of the planning workflow. Each skill points
 here and keeps only its own stage's rules. A skill's own text wins where it is
 more specific.
 
+`<plans>` is the plans directory: `PLANS_DIR` in `~/.customize-agents/config`, which `~/.customize-agents/repo/scripts/ca-config PLANS_DIR` prints.
+
 The stages, in order, each its own skill:
 
 | Stage | Skill | Writes | Dashboard state while working | Waiting state |
@@ -26,13 +28,13 @@ next one, and the user approves every gate.
 ## A path given at invocation is confirmed
 
 When the user starts a stage with a task folder or document path in the same
-message (`/plan-implementation /Users/me/Workspace/Agent_Stuffs/Plans/<task>/`),
+message (`/plan-implementation <plans>/<task>/`),
 that path is confirmed. Resolve it, say in one line which documents you found
 and their `#+status:`, and start. Ask only when no path was given, when the
 path matches nothing, or when it matches more than one task. Never choose
 between candidates yourself.
 
-Every task is a package under `/Users/me/Workspace/Agent_Stuffs/Plans/`:
+Every task is a package under `<plans>/`:
 `requirements.org`, `decisions.org`, `plan.org`, and an optional `artifacts/`,
 whether or not it starts from an issue. Follow the workspace's `AGENTS.md`.
 Planning documents never go into an implementation repository.

@@ -9,7 +9,7 @@ disable-model-invocation: true
 Build what `plan.org` says, one task at a time, test first, with proof of
 every claim written under the task. Changes end staged; the user commits.
 
-Shared rules: `/Users/me/Workspace/Development/customize-agents/main/instructions/shared/workflow-conventions.md`.
+Shared rules: `~/.customize-agents/repo/instructions/shared/workflow-conventions.md`.
 Read it first; it covers path confirmation, the self-sufficient documents,
 dashboard registration, children and report-back, findings files, user/agent
 marking, statuses and gates, the `next:` line, and never closing the session.

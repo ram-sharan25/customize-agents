@@ -10,7 +10,8 @@ Write one `plan.org` that an implementer can follow without making a naming,
 file, or test choice, and that a reviewer can check line by line. Planning
 never implements and never starts another stage.
 
-Shared rules: `/Users/me/Workspace/Development/customize-agents/main/instructions/shared/workflow-conventions.md`.
+Shared rules: `~/.customize-agents/repo/instructions/shared/workflow-conventions.md`.
+`<plans>` is the plans directory: `PLANS_DIR` in `~/.customize-agents/config`, which `~/.customize-agents/repo/scripts/ca-config PLANS_DIR` prints.
 Read it first; it covers path confirmation, the self-sufficient documents,
 dashboard registration, children and report-back, findings files, user/agent
 marking, statuses and gates, the `next:` line, and never closing the session.
@@ -34,7 +35,7 @@ emacs-share folder code <repository>     # once per #+implementation-repository:
 emacs-share link linear|pr <url>         # only when #+issue: is set
 ```
 
-4. Start `plan.org` from `/Users/me/Workspace/Agent_Stuffs/Plans/templates/plan.org`
+4. Start `plan.org` from `<plans>/templates/plan.org`
    when it does not exist; never overwrite one that does. Copy the
    repository and baseline lines from `requirements.org`, one
    `#+implementation-repository:` / `#+baseline:` pair per repository.

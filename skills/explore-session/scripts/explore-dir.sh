@@ -20,12 +20,20 @@
 
 set -eu
 
-PLANS_ROOT=${PLANS_ROOT:-/Users/me/Workspace/Agent_Stuffs/Plans}
 fallback_root=${EXPLORE_FALLBACK_ROOT:-}
 
 slug=""; task_dir=""; root=""; date=""
 usage() { sed -n '2,8p' "$0" | sed -e 's/^# \{0,1\}//' >&2; }
 die() { printf 'explore-dir: %s\n' "$1" >&2; exit "${2:-1}"; }
+
+# The plans directory: $PLANS_ROOT, else PLANS_DIR in
+# ~/.customize-agents/config (read by the checkout's scripts/ca-config,
+# found through this script's physical path, since skills are linked in).
+if [ -z "${PLANS_ROOT:-}" ]; then
+  here=$(cd "$(dirname "$0")" && pwd -P)
+  PLANS_ROOT=$("$here/../../../scripts/ca-config" PLANS_DIR) || die "cannot read PLANS_DIR"
+fi
+PLANS_ROOT=${PLANS_ROOT%/}
 
 while [ $# -gt 0 ]; do
   case "$1" in

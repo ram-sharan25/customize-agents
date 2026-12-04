@@ -1,1 +1,1 @@
-@/Users/me/Workspace/Development/customize-agents/main/instructions/shared/core.md
+@~/.customize-agents/repo/instructions/shared/core.md

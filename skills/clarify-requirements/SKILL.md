@@ -10,7 +10,8 @@ Turn a task into one clear `requirements.org` (what is needed and why) and a
 `decisions.org` ledger of the user's decisions, through a conversation the
 user leads. This stage never plans, implements, or starts another stage.
 
-Shared rules: `/Users/me/Workspace/Development/customize-agents/main/instructions/shared/workflow-conventions.md`.
+Shared rules: `~/.customize-agents/repo/instructions/shared/workflow-conventions.md`.
+`<plans>` is the plans directory: `PLANS_DIR` in `~/.customize-agents/config`, which `~/.customize-agents/repo/scripts/ca-config PLANS_DIR` prints.
 Read it first; it covers path confirmation, the self-sufficient documents,
 dashboard registration, children and report-back, findings files, user/agent
 marking, statuses and gates, the `next:` line, and never closing the session.
@@ -19,11 +20,11 @@ marking, statuses and gates, the `next:` line, and never closing the session.
 
 - A task folder or document path in the invoking message is confirmed (see
   the conventions). Otherwise ask for the task, search
-  `/Users/me/Workspace/Agent_Stuffs/Plans/` by folder name and `#+title:`,
+  `<plans>/` by folder name and `#+title:`,
   and let the user pick; never pick for them.
 - A new task: agree on a kebab-case name (`Plans/<project>/<task>/` when it
   belongs to a project, else `Plans/<task>/`), get the user's okay, then copy
-  the three templates from `/Users/me/Workspace/Agent_Stuffs/Plans/templates/`.
+  the three templates from `<plans>/templates/`.
   Never overwrite an existing file.
 - Fill the headers from the start, in all three files:
   - `#+implementation-repository:` — one line per repository the work will

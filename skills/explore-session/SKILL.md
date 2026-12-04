@@ -45,8 +45,8 @@ files, optional slug / task_dir / fork / focus / start_now). It does steps
 
 1. Pick a kebab-case slug (≤ 48 chars, from the topic).
 2. Decide where it lives. If this conversation is about a task under
-   `/Users/me/Workspace/Agent_Stuffs/Plans/<project>/<task>/` (plan.org /
-   requirements.org in play, or cwd inside it), pass that directory:
+   `<plans>/<project>/<task>/` (plan.org /
+   requirements.org in play, or cwd inside it; `<plans>` is the plans directory: `PLANS_DIR` in `~/.customize-agents/config`, which `~/.customize-agents/repo/scripts/ca-config PLANS_DIR` prints), pass that directory:
    ```
    DIR=$(${CLAUDE_SKILL_DIR}/scripts/explore-dir.sh --slug <slug> --task-dir <that dir>)
    ```
