@@ -1421,6 +1421,121 @@ fake's terminal, \"t1\" by default."
           (should (equal (buffer-local-value 'rsr/agent-keel--group child) "repo"))
           (should (eq (window-buffer (selected-window)) before)))))))
 
+;; The backend-independent contracts of `rsr/agent-sessions-launch-spawn':
+;; what `agent-launch', workflow children and explore-session rely on.
+
+(defmacro rsr/agent-keel-test--with-launch (&rest body)
+  "Run BODY with a tracked parent terminal and a work directory, on the fake owner.
+Binds PARENT, PARENT-ID (its terminal id, registered with agent session id
+\"parent-sid\"), WORK (a directory holding brief.md) and BRIEF, and isolates
+the shared-file tables.  The parent is opened by hand, so the
+`start' requests of everything else are the launches under test."
+  (declare (indent 0) (debug t))
+  `(rsr/agent-keel-test--with-ghostel
+     (rsr/agent-keel-test--with-fake-owner
+       (cl-letf (((symbol-function 'process-attributes) #'ignore))
+         (let* ((rsr/agent-sessions-file-snapshot-directory
+                 (make-temp-file "agent-sessions-launch-snap-" t))
+                (rsr/agent-sessions--shared-files nil)
+                (rsr/agent-sessions--shared-paths nil)
+                (work (file-name-as-directory (make-temp-file "launch-" t)))
+                (brief (expand-file-name "brief.md" work))
+                (parent (rsr/agent-keel-test--open (rsr/agent-keel-test--repo dir)))
+                (parent-id (buffer-local-value 'rsr/agent-session-id parent)))
+           (ignore brief)
+           (with-temp-file brief (insert "# Brief\n"))
+           (puthash parent-id (list :buffer parent :agent-type "claude"
+                                    :agent-session-id "parent-sid" :status 'stopped)
+                    rsr/agent-sessions)
+           (unwind-protect (progn ,@body)
+             (remhash parent-id rsr/agent-sessions)))))))
+
+(defun rsr/agent-keel-test--launched (reply)
+  "The buffer of the terminal REPLY (\"Opened KEEL-ID TERMINAL-ID\") names."
+  (should (string-match "\\`Opened \\(\\S-+\\) \\(\\S-+\\)\\'" reply))
+  (gethash (match-string 2 reply) rsr/agent-session-id->buffer))
+
+(defun rsr/agent-keel-test--parent-env (start)
+  "START's `EMACS_AGENT_PARENT' value, or nil."
+  (cdr (assoc "EMACS_AGENT_PARENT" (rsr/agent-keel-test--env-of start))))
+
+(ert-deftest rsr/agent-keel-launch-spawn-child-is-titled-nested-and-briefed ()
+  (rsr/agent-keel-test--with-launch
+    (let* ((child (rsr/agent-keel-test--launched
+                   (rsr/agent-sessions-launch-spawn
+                    parent-id "" work "review-plan" brief "review-plan"
+                    "claude -n 'review-plan'" "LAUNCH_SKILL=review-plan")))
+           (child-id (buffer-local-value 'rsr/agent-session-id child))
+           (start (car (last (rsr/agent-keel-test--starts)))))
+      (should (equal (rsr/agent-keel-test--parent-env start) parent-id))
+      (should (equal (car (buffer-local-value 'rsr/agent-session--branched-from child))
+                     "parent-sid"))
+      (should (equal (buffer-local-value 'rsr/agent-session-title-override child)
+                     "review-plan"))
+      (let ((files (rsr/agent-sessions--session-files
+                    (rsr/agent-sessions--session-for-id child-id))))
+        (should (equal (mapcar (lambda (f) (plist-get f :path)) files) (list brief)))
+        (should (equal (plist-get (car files) :label) "brief"))
+        (should-not (plist-get (car files) :visited-at))))))
+
+(ert-deftest rsr/agent-keel-launch-spawn-attach-label-is-the-callers ()
+  (rsr/agent-keel-test--with-launch
+    (let* ((child (rsr/agent-keel-test--launched
+                   (rsr/agent-sessions-launch-spawn
+                    parent-id "" work "x" brief "" "claude" "" nil
+                    "exploration brief")))
+           (files (rsr/agent-sessions--session-files
+                   (rsr/agent-sessions--session-for-id
+                    (buffer-local-value 'rsr/agent-session-id child)))))
+      (should (equal (plist-get (car files) :label) "exploration brief"))
+      ;; No title given: the row keeps its own.
+      (should-not (buffer-local-value 'rsr/agent-session-title-override child)))))
+
+(ert-deftest rsr/agent-keel-launch-spawn-top-level-has-no-parent ()
+  (rsr/agent-keel-test--with-launch
+    (let* ((child (rsr/agent-keel-test--launched
+                   (rsr/agent-sessions-launch-spawn
+                    "" "" work "plan-implementation" "" "" "claude" "")))
+           (start (car (last (rsr/agent-keel-test--starts)))))
+      (should-not (rsr/agent-keel-test--parent-env start))
+      (should-not (buffer-local-value 'rsr/agent-session--branched-from child)))))
+
+(ert-deftest rsr/agent-keel-launch-spawn-top-level-starts-in-openers-folder ()
+  "A top-level session opened from a dashboard session takes that session's
+folder as its default, and is still not nested under it."
+  (rsr/agent-keel-test--with-launch
+    (cl-letf (((symbol-function 'rsr/agent-sessions--folder-for-session)
+               (lambda (session) (and (eq (plist-get session :buffer) parent) 7))))
+      (let* ((child (rsr/agent-keel-test--launched
+                     (rsr/agent-sessions-launch-spawn
+                      "" "" work "implement-plan" "" "" "claude" ""
+                      nil "brief" parent-id)))
+             (start (car (last (rsr/agent-keel-test--starts)))))
+        (should-not (rsr/agent-keel-test--parent-env start))
+        (should-not (buffer-local-value 'rsr/agent-session--branched-from child))
+        (should (equal (buffer-local-value 'rsr/agent-session--folder-id child) 7))))))
+
+(ert-deftest rsr/agent-keel-launch-spawn-refuses-bad-requests ()
+  (rsr/agent-keel-test--with-launch
+    (let ((opened (length (rsr/agent-keel-test--starts)))
+          (terminals (hash-table-count rsr/agent-session-id->buffer)))
+      (should (string-prefix-p
+               "No Emacs terminal registered"
+               (rsr/agent-sessions-launch-spawn "0-0" "" work "x" "" "" "claude" "")))
+      (should (string-prefix-p
+               "No such directory"
+               (rsr/agent-sessions-launch-spawn "" "" "/no/such/dir/" "x" "" "" "claude" "")))
+      (should (string-prefix-p
+               "No file to attach"
+               (rsr/agent-sessions-launch-spawn
+                "" "" work "x" "/no/such/brief.md" "" "claude" "")))
+      (should (string-prefix-p
+               "Refusing"
+               (rsr/agent-sessions-launch-spawn "" "" work "x" "" "" "  " "")))
+      ;; Nothing was asked of the owner, and no terminal was registered.
+      (should (= opened (length (rsr/agent-keel-test--starts))))
+      (should (= terminals (hash-table-count rsr/agent-session-id->buffer))))))
+
 (ert-deftest rsr/agent-keel-orchestration-spawn-is-hidden ()
   (rsr/agent-keel-test--with-ghostel
     (rsr/agent-keel-test--with-fake-owner
