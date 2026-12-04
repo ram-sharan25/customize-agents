@@ -1,0 +1,69 @@
+#+title: Limitations
+
+What this repository does not do, what has not been checked, and what is tied to the owner's machine.  Sources: the code, =emacs/agent-sessions/CLAUDE.md=, and the results in =tests/keel/acceptance.org= (all dated 2026-12-03).
+
+* Platform
+
+- *macOS only.*  keel runs only on macOS (it uses macOS system calls and launchd), and the dashboard's default keel socket is =~/Library/Application Support/keel/keel.sock= (=rsr/agent-keel-socket=, or =KEEL_SOCKET=).  Linux and Windows are not supported.
+- *keel at login comes from launchd.*  The job in keel's repository expects the binary at =/opt/homebrew/bin/keel= (an Apple silicon Homebrew path); elsewhere, edit the plist.
+- *Emacs 29 or later.*  The dashboard needs Emacs's built-in SQLite.  Only Emacs 29.4 has been used.
+- *keel is the only backend documented.*  The code still has =vterm=, =eat= and =ghostel= backends (=rsr/agent-sessions-terminal=; =vterm= is its default), but terminals then die with Emacs, and those backends are not covered here.
+
+* Not verified
+
+| What                                      | State                                                                                     |
+|-------------------------------------------+-------------------------------------------------------------------------------------------|
+| Claude Code under keel                    | Checked: real agent, hooks, mail, spawning, Emacs restart (AC7, AC16 to AC19).            |
+| Pi under keel                             | Checked: hooks, status, detach and adopt (AC25).                                          |
+| Codex under keel                          | *Never checked* (not installed on the test machine).                                      |
+| =agy= under keel                          | *Not checked.*  It asks once to trust a folder; that has not been gone through.           |
+| A real laptop reboot                      | *Not tried.*  The harness stops the keel owner and starts it empty instead (AC20 passes). |
+| The graphical look                        | *Not checked*: fonts, selecting text with the mouse inside a pane, images (Kitty graphics) in a pane, the dashboard beside panes.  The tests run Emacs in a terminal. |
+| Resizing in a graphical Emacs             | *Failed* (AC3, graphical pass): after a frame resize the pane kept an older size; the stale size is in ghostel.  The graphical pass stopped there, so AC15, AC22 and AC23 were not run graphically. |
+| Several viewers of one terminal, stable ids, private files | No script and no result yet (AC5, AC11, AC12).                            |
+
+* What a restart costs
+
+*Emacs restart.*  Nothing that runs is lost: terminals stay under keel and come back as hidden panes; events and mail sent meanwhile wait in the spool and are replayed.  Lost: the "unread" mark set with =u= (it lives only in memory), the window layout of anything that is not a split set, and the dashboard ids (=<emacs-pid>-<n>=) — old ids are kept as aliases, so mail to them still arrives.
+
+*keel owner restart* (reboot, keel upgrade, owner crash).  keel does not keep programs across its own restart:
+
+- Every program in every terminal ends (=SIGHUP=).  Work an agent was doing mid-turn stops.
+- A shell's state goes: environment, jobs, anything not written to disk.  Its row comes back as =◌=; =R= starts a new shell in the last known directory, with the old output shown above.
+- An agent comes back only by resuming its conversation (=R= runs =claude --resume=, =codex resume=, =pi --session=, =agy --conversation=).  The agent's own resume decides what survives.
+- A full-screen program (vim, a TUI) is not restarted; its last screen is replayed as output.
+- Mail filed under a bare shell's terminal id does not survive; mail to an agent is filed under its session id and does.
+
+* Known defects and gaps
+
+- =M-n= / =M-p= do nothing on a not-running (=◌=) row.
+- Loading new code into a running Emacs can skip one-time database steps.  Restart Emacs after an update; that is the supported way.
+- Mail and spawning need Emacs running.  While it is down, =emacs-agent send= is held in the spool and delivered at the next start, but =spawn= and =ask= fail, and =agent-launch= (child sessions) exits 2 (AC18).
+- =rsr/agent-sessions-restore-previous= does nothing under keel but print a message; use =R=.
+- Mail reaches Pi and =agy= only when they are idle; only Claude and Codex take questions and reports mid-turn.
+- Fork detection is a guess and works for Claude only; =B= sets a parent by hand.  =b= (branch) has no command for =agy=.
+- =emacs-agent help= prints its usage and then the first lines of a comment, cut off mid-sentence.
+- The design notes, =emacs/agent-sessions/CLAUDE.md=, are partly out of date: they still mention a dashboard key =f= (not bound), vterm/eat as the terminals, and a wiring file =../agent-session-config.el= that does not exist, and a Claude hook forwarder outside the repository (it is =agent-sessions-claude-hook.sh=, in it).  The code wins where they differ.
+
+* Tied to the owner's setup
+
+Things a stranger has to change.  "The owner's home" below is an absolute path under =/Users/<owner>/=.
+
+| Where                                                   | What                                                                                   | Change                                                   |
+|---------------------------------------------------------+----------------------------------------------------------------------------------------+----------------------------------------------------------|
+| =rsr/agent-workflow-plans-directory=                    | defaults to the owner's =…/Workspace/Agent_Stuffs/Plans/=                              | set it in your init file                                 |
+| =skills/*/SKILL.md= of the workflow stages, =instructions/shared/workflow-conventions.md= | name the Plans folder and the shared rules file by absolute paths in the owner's home | edit the paths, or create the same layout |
+| Plans templates                                         | =plan-implementation= and =clarify-requirements= start from templates in =Plans/templates/=, which are not in this repository | supply your own templates               |
+| =skills/explore-session/scripts/explore-dir.sh=, =extensions/pi/explore-session.ts=, =extensions/pi/requirements-plan/paths.ts=, =extensions/pi/todos.ts= | the Plans folder, by absolute or =~/Workspace/…= path | =PLANS_ROOT= overrides it in =explore-dir.sh=; edit the others |
+| =skills/carve-work/=                                    | writes to =~/Workspace/Brain/Areas/=                                                   | edit, or do not use it                                   |
+| =rsr/agent-sessions-linear-org-file=                    | defaults to =~/Workspace/Brain/output/linear.org=                                      | set it, or ignore Linear links                           |
+| =instructions/claude/CLAUDE.md=                         | one line importing =core.md= by an absolute path into the owner's checkout             | point it at your clone                                   |
+| =settings/claude/settings.json=                         | hook commands name the owner's checkout by absolute path, and Orca's =~/.orca/agent-hooks/claude-hook.sh= | do not link it as is; run =M-x rsr/agent-sessions-install= instead |
+| =instructions/shared/core.md=                           | the owner's personal rules (Bitwarden for secrets, installs under =/opt/=, Plans path) | read it before letting your agents load it               |
+| =commands/claude/profile.md=                            | calls a =profile= command that is not in this repository                               | drop it                                                  |
+| The owner's Emacs config, =~/.emacs.d/=                 | *not in this repository.*  It binds the =C-c i= keys, sets keel as the backend, and calls =rsr/agent-session-setup=.  INSTALL.org gives the equivalent lines. | use INSTALL.org's lines |
+| =emacs/test-bed/init.el=                                | loads =linear-emacs= from the owner's clone and a key from =~/.emacs.d/secrets.el.gpg= | remove the Linear part                                   |
+| =tests/=                                                | Emacs at =/Applications/Emacs.app=, packages in =~/.emacs.d/elpa=, the keel checkout at the owner's path (=KEEL_SRC=) | set =EMACS_BIN= and =KEEL_SRC= / =KEEL_BIN= |
+| Dashboard data                                          | =~/.emacs.d/agent-sessions.db= and =~/.emacs.d/agent-sessions-spool/= (under =user-emacs-directory=) | nothing; they follow your Emacs directory |
+
+All Emacs names are prefixed =rsr/=, the owner's initials.  Nothing is packaged: there is no MELPA recipe and no =Package-Requires= header, so dependencies are not installed for you.
