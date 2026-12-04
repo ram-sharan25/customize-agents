@@ -50,7 +50,8 @@ answered or becomes inapplicable. Handle routine choices already determined by
 the human's standing instructions yourself instead of adding them to the list.
 
 Agent mail is persisted immediately. Codex uses its native session queue;
-Claude stashes and restores any human draft around its queue-submit action.
+Claude leaves a human draft untouched and queue-submits only once the composer
+is empty; mail waits for the next prompt otherwise.
 Questions, answers, blocked reports, and done reports can steer a running
 Claude or Codex conversation; plain status updates wait unless later actionable
 mail carries them along. Other agent types receive pending mail when idle.
