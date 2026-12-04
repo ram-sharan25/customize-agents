@@ -51,38 +51,20 @@ What this repository does not do, what has not been checked, and what is tied to
 
 * Tied to the owner's setup
 
-Things a stranger has to change.  "The owner's home" below is an absolute path under =/Users/<owner>/=.
+No file here holds the owner's home path, user name or a device id.  Personal paths live in =~/.customize-agents/config=, which =install.sh= writes with defaults that work (see INSTALL.org, step 4), and every skill, instruction file and setting names this checkout through the link =~/.customize-agents/repo=.  What is still the owner's:
 
 | Where                                                   | What                                                                                   | Change                                                   |
 |---------------------------------------------------------+----------------------------------------------------------------------------------------+----------------------------------------------------------|
-| =rsr/agent-workflow-plans-directory=                    | defaults to the owner's =…/Workspace/Agent_Stuffs/Plans/=                              | set it in your init file                                 |
-| =skills/*/SKILL.md= of the workflow stages, =instructions/shared/workflow-conventions.md= | name the Plans folder and the shared rules file by absolute paths in the owner's home | edit the paths, or create the same layout |
-| Plans templates                                         | =plan-implementation= and =clarify-requirements= start from templates in =Plans/templates/=, which are not in this repository | supply your own templates               |
-| =skills/explore-session/scripts/explore-dir.sh=, =extensions/pi/explore-session.ts=, =extensions/pi/requirements-plan/paths.ts=, =extensions/pi/todos.ts= | the Plans folder, by absolute or =~/Workspace/…= path | =PLANS_ROOT= overrides it in =explore-dir.sh=; edit the others |
-| =skills/carve-work/=                                    | writes to =~/Workspace/Brain/Areas/=                                                   | edit, or do not use it                                   |
-| =rsr/agent-sessions-linear-org-file=                    | defaults to =~/Workspace/Brain/output/linear.org=                                      | set it, or ignore Linear links                           |
-| =instructions/claude/CLAUDE.md=                         | one line importing =core.md= by an absolute path into the owner's checkout             | point it at your clone                                   |
-| =settings/claude/settings.json=                         | the owner's whole Claude setup: model =opus[1m]=, plugins (=caveman=, =pyright-lsp=, =typescript-lsp=), a =rex= session-start hook, hook commands with absolute paths into the owner's checkout, and Orca's =~/.orca/agent-hooks/claude-hook.sh= | do not link it as is; run =M-x rsr/agent-sessions-install= instead |
-| =settings/pi/settings.json=                             | a hard-coded Plannotator path and a Pi =deviceId= (see the list below)                 | edit before linking                                      |
-| =instructions/shared/core.md=                           | the owner's personal rules (Bitwarden for secrets, installs under =/opt/=, Plans path) | read it before letting your agents load it               |
+| =~/.customize-agents/= is fixed                         | the link and the config file are always under your home; =$XDG_CONFIG_HOME= is not read, because agents read the path literally from skill text | nothing                                                  |
+| =instructions/shared/core.md=                           | the owner's personal rules (Bitwarden for secrets, installs under =/opt/=, the depth ladder, never committing) | read it before letting your agents load it               |
+| =settings/claude/settings.json=                         | the owner's whole Claude setup: model, plugins (=caveman=, =pyright-lsp=, =typescript-lsp=), a =rex= session-start hook and Orca's =~/.orca/agent-hooks/claude-hook.sh= | do not link it as is; run =M-x rsr/agent-sessions-install= instead |
 | =commands/claude/profile.md=                            | calls a =profile= command that is not in this repository                               | drop it                                                  |
 | The owner's Emacs config, =~/.emacs.d/=                 | *not in this repository.*  It binds the =C-c i= keys, sets keel as the backend, and calls =rsr/agent-session-setup=.  INSTALL.org gives the equivalent lines. | use INSTALL.org's lines |
-| =emacs/test-bed/init.el=                                | loads =linear-emacs= from the owner's clone and a key from =~/.emacs.d/secrets.el.gpg= | remove the Linear part                                   |
-| =tests/=                                                | Emacs at =/Applications/Emacs.app=, packages in =~/.emacs.d/elpa=, the keel checkout at the owner's path (=KEEL_SRC=) | set =EMACS_BIN= and =KEEL_SRC= / =KEEL_BIN= |
+| =emacs/test-bed/init.el=                                | the Linear part loads only when =LINEAR_EMACS_DIR= is set, and reads its key as =my/linear-key= from =~/.emacs.d/secrets.el.gpg= | set both, or leave it off                                |
+| =tests/=                                                | Emacs at =/Applications/Emacs.app=, packages in =~/.emacs.d/elpa=; the keel tests need =KEEL_SRC= (environment or config) | set =EMACS_BIN=, =KEEL_SRC= / =KEEL_BIN=                  |
 | Dashboard data                                          | =~/.emacs.d/agent-sessions.db= and =~/.emacs.d/agent-sessions-spool/= (under =user-emacs-directory=) | nothing; they follow your Emacs directory |
+| =rsr/agent-sessions-linear-org-file=                    | =NOTES_DIR/output/linear.org=, the layout the owner's Linear pull writes               | set it, or ignore Linear links                           |
 
-Files that contain the owner's absolute home path (the =/Users/<owner>/= above); every other file here, and these four documents, use =~=-relative paths.  Edit these if you use them:
-
-- =emacs/agent-sessions/agent-workflow.el=
-- =extensions/pi/explore-session.ts=
-- =extensions/pi/requirements-plan/paths.ts=, =service.ts= and =docs/contract.org=
-- =instructions/claude/CLAUDE.md=
-- =instructions/shared/workflow-conventions.md=
-- =settings/claude/settings.json=, =settings/pi/settings.json=
-- =SKILL.md= of =clarify-requirements=, =review-requirements=, =plan-implementation=, =review-plan=, =implement-plan=, =review-implementation=, =issue-workflow=, =fix-bug= and =explore-session=
-- =skills/issue-workflow/references/artifacts.md=, =skills/explore-session/scripts/explore-dir.sh=
-- =tests/keel/acceptance.org=, =tests/keel/lib.sh=, =tests/skills/templates.sh=
-
-The Pi =deviceId= (a device UUID) is in =settings/pi/settings.json=, line 15.  =extensions/pi/requirements-plan/index.ts.disabled= is switched off.
+Pi writes =deviceId= and the changelog versions it has shown into =~/.pi/agent/settings.json=, through a link if there is one, so that file is not tracked: =settings/pi/settings.example.json= is the starting point, and =settings/pi/settings.json= is ignored.  =extensions/pi/requirements-plan/index.ts.disabled= is switched off.
 
 All Emacs names are prefixed =rsr/=, the owner's initials.  Nothing is packaged: there is no MELPA recipe and no =Package-Requires= header, so dependencies are not installed for you.

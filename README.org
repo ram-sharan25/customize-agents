@@ -1,6 +1,6 @@
 #+title: customize-agents
 
-Everything that customizes my coding agents (Claude Code, Pi, Codex, Antigravity's =agy=), in one repository and shared by all of them.  It is a personal setup published as is: it runs on macOS, in my Emacs, and some paths assume my home layout.  [[file:docs/LIMITATIONS.org][LIMITATIONS.org]] says what you would have to change.
+Everything that customizes my coding agents (Claude Code, Pi, Codex, Antigravity's =agy=), in one repository and shared by all of them.  It is a personal setup published as is: it runs on macOS, in my Emacs.  Your own paths (plans, notes) live in one file, =~/.customize-agents/config=, which =install.sh= writes with working defaults; [[file:docs/LIMITATIONS.org][LIMITATIONS.org]] says what is still mine.
 
 * What you get
 
@@ -39,20 +39,22 @@ You need macOS, Emacs 29 or later, the ghostel and magit packages, keel running,
 
 | Path                                   | What                                                                                   |
 |----------------------------------------+----------------------------------------------------------------------------------------|
-| =install.sh=                           | Links every skill into each agent's skill folder, and two Pi instruction files.       |
+| =install.sh=                           | Links every skill into each agent's skill folder, and two Pi instruction files; makes =~/.customize-agents/repo= (a link to this checkout) and =~/.customize-agents/config= (personal values), and seeds the plans directory from =plans/=. |
+| =scripts/ca-config=                    | Prints one value of =~/.customize-agents/config=, with its default.                  |
+| =plans/=                               | The planning workflow's templates and workspace =AGENTS.md=, copied into the plans directory by =install.sh=. |
 | =emacs/agent-sessions/=                | The dashboard (=agent-sessions.el=), the keel backend (=agent-sessions-keel*.el=), held events (=agent-sessions-spool.el=), the workflow keys (=agent-workflow.el=), the hook scripts and their ERT tests. |
 | =emacs/agent-sessions/bin/=            | Commands on every session terminal's =PATH=: =emacs-agent=, =emacs-share= (=emacs-share-file= is a link to it) and =agent-launch=. |
 | =emacs/agent-sessions/orchestration/=  | Notes on how the Orca app does orchestration; background, not a description of this code. |
 | =emacs/test-bed/=                      | A separate Emacs for trying the dashboard (=--init-directory=); it uses ghostel, not keel. |
 | =skills/=                              | Agent skills, one folder each.  The workflow stages are =clarify-requirements=, =review-requirements=, =plan-implementation=, =review-plan=, =implement-plan=, =review-implementation=; =fix-bug= and =explore-session= open child sessions; =issue-workflow= runs the stages in one session; =orca= teaches an agent =emacs-agent=. |
-| =skills/carve-work/=                   | Breaks one piece of work into 90-minute sittings before any Org task exists, the user answering first; writes to the owner's notes only on the user's word. |
+| =skills/carve-work/=                   | Breaks one piece of work into 90-minute sittings before any Org task exists, the user answering first; writes to your notes (=NOTES_DIR=) only on the user's word. |
 | =instructions/shared/=                 | =core.md= (rules every agent loads) and =workflow-conventions.md= (rules the workflow stages share). |
 | =instructions/<agent>/=                | Global instructions per agent: Claude =CLAUDE.md=, Pi =AGENTS.md=.                    |
-| =settings/<agent>/=                    | Agent settings (=settings.json=; Claude's =statusline.sh=).                          |
+| =settings/<agent>/=                    | Agent settings (Claude's =settings.json= and =statusline.sh=; Pi's =settings.example.json=). |
 | =commands/claude/=                     | Claude slash commands.                                                                 |
 | =prompts/pi/=                          | Pi prompt templates.                                                                   |
-| =extensions/pi/=                       | Pi extensions (TypeScript).                                                            |
+| =extensions/pi/=                       | Pi extensions (TypeScript); =lib/= holds code they share, not an extension.          |
 | =hooks/=                               | Empty; the hook scripts live in =emacs/agent-sessions/=.                               |
 | =tests/=                               | =tests/run.sh= runs the suite (skill text checks, shell tests, ERT).  =tests/keel/= is the keel acceptance harness; =tests/e2e/run-stage.sh= runs one workflow stage headless (slow, not in the suite). |
 
-Planning documents do not live here; the workflow keeps them in =~/Workspace/Agent_Stuffs/Plans/=.
+Planning documents do not live here; the workflow keeps them in the plans directory, =PLANS_DIR= in =~/.customize-agents/config= (default =~/agent-plans=).
