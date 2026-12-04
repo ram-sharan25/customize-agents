@@ -33,6 +33,7 @@ import * as path from "node:path";
 
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
+import { plansDir } from "./lib/config.ts";
 
 const NOTICE_TYPE = "explore-notice";
 const INBOX_ROOT = `/tmp/pi-explore-${os.userInfo().uid}`;
@@ -251,7 +252,7 @@ export default function (pi: ExtensionAPI) {
 		task_dir: Type.Optional(
 			Type.String({
 				description:
-					"When this conversation is about a Plans task, its directory /Users/me/Workspace/Agent_Stuffs/Plans/<project>/<task>; findings then go under its artifacts/. Otherwise omit: they go under the cwd repo's Plans/<repo>/artifacts/explorations/.",
+					`When this conversation is about a Plans task, its directory ${plansDir()}/<project>/<task>; findings then go under its artifacts/. Otherwise omit: they go under the cwd repo's Plans/<repo>/artifacts/explorations/.`,
 			}),
 		),
 		root: Type.Optional(

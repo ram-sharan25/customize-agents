@@ -24,7 +24,7 @@ The normative outcome kinds are =stage_active=, =idle=, =decision_applied=, =sta
 * Illustrative JSON (non-normative)
 
 #+begin_src json
-{"action":"start","state":"pending_human_decision","session_id":"session-123","stage":"review-requirements","task":{"id":"config/task","directory":"/Users/me/Workspace/Agent_Stuffs/Plans/config/task"},"artifacts":[{"kind":"requirements","path":"/Users/me/Workspace/Agent_Stuffs/Plans/config/task/requirements.org","content_hash":"sha256:..."}],"decision":{"id":"decision-789","kind":"review-mode","prompt":"Where should the review run?","choices":[{"id":"current","label":"Current conversation"},{"id":"isolated","label":"Isolated branch"}]}}
+{"action":"start","state":"pending_human_decision","session_id":"session-123","stage":"review-requirements","task":{"id":"config/task","directory":"/home/user/agent-plans/config/task"},"artifacts":[{"kind":"requirements","path":"/home/user/agent-plans/config/task/requirements.org","content_hash":"sha256:..."}],"decision":{"id":"decision-789","kind":"review-mode","prompt":"Where should the review run?","choices":[{"id":"current","label":"Current conversation"},{"id":"isolated","label":"Isolated branch"}]}}
 #+end_src
 
 #+begin_src json
@@ -33,7 +33,7 @@ The normative outcome kinds are =stage_active=, =idle=, =decision_applied=, =sta
 
 * Operational state and recovery
 
-Cross-session metadata is stored with mode 0700/0600 under =/Users/me/Workspace/Agent_Stuffs/Plans/.pi/workflow-state/=. Task records use a SHA-256 digest of the normalized absolute task directory and verify the stored task path. Replaceable JSON uses same-directory temporary-write/rename; ownership and decision-consumption use exclusive creation. Audit events are append-only. Authoritative document content remains only in =requirements.org= and =plan.org=.
+Cross-session metadata is stored with mode 0700/0600 under =<plans>/.pi/workflow-state/= (=<plans>= is =PLANS_DIR= in =~/.customize-agents/config=). Task records use a SHA-256 digest of the normalized absolute task directory and verify the stored task path. Replaceable JSON uses same-directory temporary-write/rename; ownership and decision-consumption use exclusive creation. Audit events are append-only. Authoritative document content remains only in =requirements.org= and =plan.org=.
 
 Writable ownership never expires. =complete= and =cancel= release it; =release= preserves resumable state and approved writes. Operation locks become stale after 30 minutes but may be stolen only after explicit approval. Cancellation does not roll back approved writes.
 

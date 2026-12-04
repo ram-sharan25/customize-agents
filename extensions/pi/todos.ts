@@ -1,6 +1,7 @@
 /**
  * This extension stores todo items as files under <todo-dir> (defaults to
- * ~/Workspace/Agent_Stuffs/Plans/<git-repo>/.pi/todos, or the path in PI_TODO_PATH). When the
+ * <plans>/<git-repo>/.pi/todos, where <plans> is PLANS_DIR in
+ * ~/.customize-agents/config, or the path in PI_TODO_PATH). When the
  * working directory is not Git-tracked, the user is prompted for the project
  * directory name only when creating a todo. Each todo is a standalone markdown file named
  * <id>.md and an optional <id>.lock file is used while a session is editing it.
@@ -41,6 +42,7 @@ import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import crypto from "node:crypto";
+import { plansDir } from "./lib/config.ts";
 import {
 	Container,
 	type Focusable,
@@ -60,7 +62,7 @@ import {
 
 const TODO_DIR_NAME = ".pi/todos";
 const TODO_PATH_ENV = "PI_TODO_PATH";
-const PLANS_ROOT = path.join(os.homedir(), "Workspace", "Agent_Stuffs", "Plans");
+const PLANS_ROOT = plansDir();
 const execFileAsync = promisify(execFile);
 const TODO_SETTINGS_NAME = "settings.json";
 const TODO_ID_PREFIX = "TODO-";
@@ -800,7 +802,7 @@ async function resolveTodosDir(
 function getTodosDirLabel(cwd: string): string {
 	const overridePath = getTodoPathOverride(cwd);
 	if (overridePath) return overridePath;
-	return path.join("~", "Workspace", "Agent_Stuffs", "Plans", "<git-repo>", TODO_DIR_NAME);
+	return path.join(PLANS_ROOT, "<git-repo>", TODO_DIR_NAME);
 }
 
 function getTodoSettingsPath(todosDir: string): string {

@@ -2,7 +2,8 @@ import path from "node:path";
 import fs from "node:fs/promises";
 import type { Artifact, Stage, Task } from "./domain.ts";
 import { hashFile, readOrg } from "./org.ts";
-export const PLANS_ROOT = "/Users/me/Workspace/Agent_Stuffs/Plans";
+import { plansDir } from "../lib/config.ts";
+export const PLANS_ROOT = plansDir();
 const RESERVED = new Set(["templates", ".pi"]);
 export function stripAt(v: string): string {
   return v
