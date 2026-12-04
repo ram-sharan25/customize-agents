@@ -282,6 +282,12 @@ sessions under it registered, and asks when there are several."
             (should (equal (rsr/agent-sessions--session-folder-paths session "plans")
                            (list new)))))))))
 
+(ert-deftest rsr/agent-workflow-tasks-without-a-workspace ()
+  "A plans directory that does not exist yet lists no tasks."
+  (let ((rsr/agent-workflow-plans-directory
+         (expand-file-name "missing/" (make-temp-file "plans-" t))))
+    (should-not (rsr/agent-workflow--tasks))))
+
 (ert-deftest rsr/agent-workflow-assign-folder-refuses-a-heading ()
   (rsr/agent-workflow-test--with-db
     (rsr/agent-workflow-test--at-section 'rsr/agent-session-repo (list :root "/tmp/")

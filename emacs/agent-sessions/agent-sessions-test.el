@@ -2373,6 +2373,47 @@ Each payload is camelCase with no event name, as agy sends it."
     (should (equal (plist-get (car (last rows)) :agent-session-id) "agy-cid"))
     (should-not (plist-get (car (last rows)) :turn-open))))
 
+(ert-deftest rsr/agent-sessions-config-reads-the-file-then-defaults ()
+  "A set key wins, ~/ expands, the last line wins, an empty value defaults."
+  (let* ((home (make-temp-file "ca-home-" t))
+         (process-environment (cons (concat "HOME=" home) process-environment))
+         (file (expand-file-name ".customize-agents/config" home)))
+    (unwind-protect
+        (progn
+          (should (equal (rsr/agent-sessions-config "PLANS_DIR")
+                         (expand-file-name "agent-plans" home)))
+          (should-not (rsr/agent-sessions-config "KEEL_SRC"))
+          (make-directory (file-name-directory file) t)
+          (with-temp-file file
+            (insert "# PLANS_DIR=~/no\nPLANS_DIR=~/a\n PLANS_DIR = ~/b/Plans/  \n"
+                    "NOTES_DIR=\nKEEL_SRC=/src/keel\n"))
+          (should (equal (rsr/agent-sessions-config "PLANS_DIR")
+                         (expand-file-name "b/Plans/" home)))
+          (should (equal (rsr/agent-sessions-config "NOTES_DIR")
+                         (expand-file-name "notes" home)))
+          (should (equal (rsr/agent-sessions-config "KEEL_SRC") "/src/keel")))
+      (delete-directory home t))))
+
+(ert-deftest rsr/agent-sessions-claude-hook-command-goes-through-the-link ()
+  "Through ~/.customize-agents/repo when it leads to the script."
+  (let* ((home (make-temp-file "ca-home-" t))
+         (checkout (expand-file-name "checkout" home))
+         (script (expand-file-name "emacs/agent-sessions/hook.sh" checkout))
+         (process-environment (cons (concat "HOME=" home) process-environment)))
+    (unwind-protect
+        (progn
+          (make-directory (file-name-directory script) t)
+          (with-temp-file script)
+          (should (equal (rsr/agent-sessions--claude-hook-command script) script))
+          (make-directory (expand-file-name ".customize-agents" home) t)
+          (make-symbolic-link checkout
+                              (expand-file-name ".customize-agents/repo" home))
+          (should (equal (rsr/agent-sessions--claude-hook-command script)
+                         "$HOME/.customize-agents/repo/emacs/agent-sessions/hook.sh"))
+          (should (equal (rsr/agent-sessions--claude-hook-command "/elsewhere/hook.sh")
+                         "/elsewhere/hook.sh")))
+      (delete-directory home t))))
+
 (ert-deftest rsr/agent-sessions-wire-agy-keeps-other-tools-hooks ()
   (let* ((file (make-temp-file "agy-hooks-" nil ".json"))
          (rsr/agent-sessions-agy-hooks-file file))

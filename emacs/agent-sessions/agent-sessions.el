@@ -3728,7 +3728,7 @@ Point may be on the link row or inside its note."
                           (rsr/agent-sessions--session-links session))))))))
 
 (defcustom rsr/agent-sessions-linear-org-file
-  (expand-file-name "~/Workspace/Brain/output/linear.org")
+  (expand-file-name "output/linear.org" (rsr/agent-sessions-config "NOTES_DIR"))
   "Org file of pulled Linear issues, one heading per issue with ID-LINEAR.
 RET on a Linear link row jumps to the issue's heading here.  nil, or a
 missing file, sends every Linear link to `rsr/agent-sessions-linear-app'."
@@ -8567,6 +8567,20 @@ Returns t when anything was removed."
     (dolist (event drop) (remhash event events-map))
     changed))
 
+(defun rsr/agent-sessions--claude-hook-command (script)
+  "SCRIPT as Claude runs it: through the checkout link when that leads here.
+install.sh links ~/.customize-agents/repo to this checkout; naming
+SCRIPT through it as `$HOME/...' (Claude runs a hook command in a shell)
+keeps a home path out of a settings.json that is a tracked file, and keeps
+the hook valid when the checkout moves.  Otherwise SCRIPT itself."
+  (let* ((link "~/.customize-agents/repo/")
+         (root (and (file-directory-p link) (file-truename link)))
+         (true (file-truename script)))
+    (if (and root (string-prefix-p root true))
+        (concat "$HOME/.customize-agents/repo/"
+                (substring true (length root)))
+      script)))
+
 (defun rsr/agent-sessions--wire (file events script)
   "Add SCRIPT hook groups for EVENTS into FILE's `hooks' map, idempotently.
 Strips any stale groups of ours first (so re-running after moving the package
@@ -8681,7 +8695,8 @@ hooks need to reach us."
     (when (or force (file-directory-p
                      (file-name-directory rsr/agent-sessions-claude-settings-file)))
       (rsr/agent-sessions--wire rsr/agent-sessions-claude-settings-file
-                               rsr/agent-sessions-claude-hook-events claude-script)
+                               rsr/agent-sessions-claude-hook-events
+                               (rsr/agent-sessions--claude-hook-command claude-script))
       (push "Claude" done))
     (when (or force (file-directory-p
                      (file-name-directory rsr/agent-sessions-codex-hooks-file)))

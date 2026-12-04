@@ -17,8 +17,9 @@
 ;;;; Launching sessions with a skill (`C-c i w', dashboard `c')
 
 (defcustom rsr/agent-workflow-plans-directory
-  "/Users/me/Workspace/Agent_Stuffs/Plans/"
-  "The Plans workspace: every task folder lives under it."
+  (file-name-as-directory (rsr/agent-sessions-config "PLANS_DIR"))
+  "The Plans workspace: every task folder lives under it.
+Defaults to PLANS_DIR in `rsr/agent-sessions-config-file'."
   :type 'directory
   :group 'rsr/agent-sessions)
 
@@ -49,14 +50,16 @@ child under `C-c i w c' and the dashboard's `c'.")
 (defun rsr/agent-workflow--tasks ()
   "Task folders under the Plans workspace, relative to it.
 A task folder is one or two levels down and holds `requirements.org' or
-`plan.org'; `templates' is not a task."
+`plan.org'; `templates' is not a task.  None while the workspace does not
+exist yet."
   (let ((root (file-name-as-directory rsr/agent-workflow-plans-directory))
         tasks)
-    (dolist (dir (append (directory-files root t "\\`[^.]")
-                         (seq-mapcat (lambda (d)
-                                       (and (file-directory-p d)
-                                            (directory-files d t "\\`[^.]")))
-                                     (directory-files root t "\\`[^.]"))))
+    (dolist (dir (and (file-directory-p root)
+                      (append (directory-files root t "\\`[^.]")
+                              (seq-mapcat (lambda (d)
+                                            (and (file-directory-p d)
+                                                 (directory-files d t "\\`[^.]")))
+                                          (directory-files root t "\\`[^.]")))))
       (when (and (file-directory-p dir)
                  (not (string-prefix-p (expand-file-name "templates" root) dir))
                  (or (file-exists-p (expand-file-name "requirements.org" dir))
