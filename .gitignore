@@ -16,3 +16,7 @@ emacs/test-bed/eln-cache/
 emacs/test-bed/transient/
 
 node_modules/
+
+# Pi writes its own state (deviceId, changelog versions) into this file;
+# start yours from settings.example.json.
+settings/pi/settings.json
