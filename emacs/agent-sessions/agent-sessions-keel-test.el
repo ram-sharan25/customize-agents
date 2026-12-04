@@ -1833,20 +1833,13 @@ backend, and tears everything down (panes, server, directory, database)."
           (rsr/agent-keel-test--keel-row "o-lost" "fake-0" "g1" "/private/tmp")
           (delete-other-windows)
           (switch-to-buffer "*scratch*")
-          (let ((before (rsr/agent-keel-test--windows))
-                (restores 0))
-            (if (fboundp 'rsr/agent-keel-restore-layout)
-                (cl-letf (((symbol-function 'rsr/agent-keel-restore-layout)
-                           (lambda (&rest _) (cl-incf restores))))
-                  (rsr/agent-keel-startup))
-              (rsr/agent-keel-startup))
+          (let ((before (rsr/agent-keel-test--windows)))
+            (rsr/agent-keel-startup)
             (should (equal (rsr/agent-keel-test--windows) before))
-            (should (= restores 0))
             (should (rsr/agent-keel--buffer-for-owner-id "o-live"))
             (should (rsr/agent-keel--lost-for-owner "o-lost"))
-            (when (fboundp 'rsr/agent-keel--layout-changed)
-              (should (memq #'rsr/agent-keel--layout-changed
-                            window-configuration-change-hook)))))))))
+            (should (memq #'rsr/agent-keel--layout-changed
+                          window-configuration-change-hook))))))))
 
 (ert-deftest rsr/agent-keel-owner-restart-makes-a-lost-row-in-place ()
   (rsr/agent-keel-test--with-ghostel
