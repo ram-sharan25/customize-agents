@@ -59,6 +59,21 @@ ea --strength 5 --avoid openai,anthropic; rc=$?
 check test "$rc" -eq 3
 check test ! -e "$tmp/call"
 
+ea --strength 5 --type claude --only pi; rc=$?
+check test "$rc" -eq 3
+check test ! -e "$tmp/call"
+
+ea --only pi --type pi; check test $? -ne 0
+check grep -q 'need --strength' "$tmp/err"
+check test ! -e "$tmp/call"
+
+# A bare value option at the end used to loop for ever.
+perl -e 'alarm 5; exec @ARGV' env -u EMACSCLIENT PATH="$tmp/fake:/usr/bin:/bin" \
+  EMACS_AGENT_SESSION_ID=1-2 sh "$bin" spawn --worktree "$tmp" --task T --strength \
+  >/dev/null 2>"$tmp/err"; rc=$?
+check test "$rc" -eq 1
+check grep -q -- '--strength needs a value' "$tmp/err"
+
 ea; check test $? -ne 0
 check grep -q 'needs --type' "$tmp/err"
 

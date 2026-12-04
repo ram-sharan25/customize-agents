@@ -176,9 +176,10 @@ When the human named no agent, pass `--strength` instead of `--type` and
 catalog and the quota each family has left (1 reading, 3 ordinary coding,
 5 hard design or a careful review). Add `--avoid <your family>` when the
 worker reviews your work, and `--only` when the human limited the families;
-a `--type` given with it limits the pick to that agent. When it refuses
-(nothing fits, or no fresh quota reading), nothing is spawned: relay its
-message to the human. The rest of this section is for when you name the
+a `--type` given with it stays the agent (the pick gives its model and
+effort, and refuses when `--avoid` or `--only` rule it out). When it refuses
+(exit 3, nothing fits; exit 5, no fresh quota reading), nothing is spawned:
+relay its message to the human. The rest of this section is for when you name the
 model yourself.
 
 `--model NAME` launches that worker on a specific model instead of the human's

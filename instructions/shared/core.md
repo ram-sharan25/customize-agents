@@ -101,8 +101,9 @@ Match my words exactly:
 
 ## Picking the agent for a new session
 
-When you open another agent session (`agent-launch`, `emacs-agent spawn`)
-and I named no agent or model, pass `--strength 1-5` instead: the launcher
+When you open a review or bug-fix child (`agent-launch`) or an orca worker
+(`emacs-agent spawn`) and I named no agent or model, pass `--strength 1-5`
+instead: the launcher
 asks `agent-pick`, which chooses the agent, model and effort from my
 catalog and the quota each family has left. Judge the strength from the
 work: 1 reading or bulk edits, 3 ordinary coding, 5 hard design or a
@@ -110,7 +111,9 @@ careful review. Add `--avoid <your own family>` when the session reviews
 your work, and `--only <families>` when I limited them ("only pi", "no
 claude" is `--avoid claude`). Tell me its one-line reason. When it refuses
 (nothing fits, or no fresh quota reading), nothing opens: tell me its
-message and ask; never pick by hand instead.
+message and ask; never pick by hand instead. An exploration
+(`explore-session`) is not picked: it reports back through your own
+agent's channel, so it runs on your agent.
 
 ## Installation location
 

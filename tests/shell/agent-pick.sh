@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
-# agent-pick: the cheapest fitting option, the --avoid/--only/--trait filters,
-# quota floors, and the refusals (exit 3 nothing fits, exit 4 no fresh
-# reading).  A small catalog and a fake CodexBar snapshot; nothing live.
+# agent-pick: the cheapest fitting option and its tie-breaks, the
+# --avoid/--only/--agent/--trait filters, quota floors, and the refusals
+# (exit 3 nothing fits, exit 5 no fresh reading, exit 2 bad input).  A small
+# catalog and a fake CodexBar snapshot; nothing live.
 source "$(dirname "$0")/../skills/lib.sh"
 pick="$repo/emacs/agent-sessions/bin/agent-pick"
 tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
@@ -25,6 +26,7 @@ cat > "$tmp/catalog.json" <<'JSON'
 JSON
 
 # snapshot CLAUDE_SESSION_USED CODEX_SESSION_USED AGY_WEEK_LEFT [AGE_MINUTES]
+# AGE_MINUTES may be negative (dated in the future).
 snapshot() {
   python3 - "$@" > "$tmp/snap.json" <<'PY'
 import datetime as dt, json, sys
@@ -38,7 +40,19 @@ print(json.dumps({"entries": [
    "usageRows": [{"id": "antigravity-quota-summary-gemini-weekly", "percentLeft": g}]}]}))
 PY
 }
-run() { CODEXBAR_SNAPSHOT="$tmp/snap.json" "$pick" --catalog "$tmp/catalog.json" "$@" > "$out" 2> "$err"; }
+# patch PYTHON: edit the snapshot `d' in place, `now' is a fresh time.
+patch() {
+  python3 - "$tmp/snap.json" "$1" <<'PY'
+import datetime as dt, json, sys
+p, code = sys.argv[1:]
+d = json.load(open(p))
+now = dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+by = {e["provider"]: e for e in d["entries"]}
+exec(code)
+json.dump(d, open(p, "w"))
+PY
+}
+run() { CODEXBAR_SNAPSHOT="$tmp/snap.json" "$pick" --catalog "${catalog:-$tmp/catalog.json}" "$@" > "$out" 2> "$err"; }
 picks() { # picks EXPECTED_STDOUT LABEL ARGS...
   local want=$1 label=$2; shift 2
   run "$@" || fail "$label: exit $?: $(cat "$err")"
@@ -50,6 +64,7 @@ refuses() { # refuses CODE LABEL ARGS...
   [ "$got" = "$code" ] || fail "$label: exit $got, want $code: $(cat "$err")"
   [ ! -s "$out" ] || fail "$label: printed a pick on refusal: $(cat "$out")"
 }
+said() { grep -qF -- "$1" "$err" || fail "$2: expected '$1' in: $(cat "$err")"; }
 
 snapshot 10 10 90
 picks "--agent claude --model cheap-c --effort low" "cheapest" --strength 1
@@ -58,8 +73,20 @@ picks "--agent agy --model gem-high --effort high" "strength 4" --strength 4
 picks "--agent pi --model astra --effort high" "avoid" --strength 5 --avoid anthropic
 picks "--agent agy --model gem-high --effort high" "only by agent" --strength 2 --only agy
 picks "--agent claude --model big-c --effort medium" "trait" --strength 1 --trait coding
-run --strength 3; grep -q "^agent-pick: pi terra medium: strength 3 (needed 3), cost 3.75, codex 90% session / 95% week left$" "$err" \
-  || fail "reason line: $(cat "$err")"
+picks "--agent claude --model big-c --effort medium" "named agent" --strength 3 --agent claude
+run --strength 3
+said "agent-pick: pi terra medium: strength 3 (needed 3), cost 3.75, codex 90% session / 95% week left" "reason line"
+
+# Ties: equal cost goes to the stronger option, then to catalog order.
+cat > "$tmp/ties.json" <<'JSON'
+{ "effort_cost": { "high": 1 },
+  "models": [
+    { "agent": "pi", "family": "openai", "quota": "codex", "model": "first", "price": 1, "efforts": { "high": 2 } },
+    { "agent": "pi", "family": "openai", "quota": "codex", "model": "second", "price": 1, "efforts": { "high": 3 } },
+    { "agent": "pi", "family": "openai", "quota": "codex", "model": "third", "price": 1, "efforts": { "high": 3 } } ] }
+JSON
+catalog=$tmp/ties.json picks "--agent pi --model second --effort high" "tie: stronger wins" --strength 2
+catalog=$tmp/ties.json picks "--agent pi --model second --effort high" "tie: catalog order" --strength 3
 
 # Quota floors: a family under min_left_percent is passed over, never picked.
 snapshot 95 10 90
@@ -67,38 +94,80 @@ picks "--agent pi --model astra --effort high" "claude session low" --strength 5
 snapshot 10 10 5
 picks "--agent claude --model big-c --effort medium" "agy week low (usageRows)" --strength 4 --avoid openai
 
-# Refusals.
+# Nothing fits: exit 3 with the reasons.
 snapshot 10 95 90
 refuses 3 "nothing fits" --strength 5 --only pi
-grep -q "codex session 5% left (min 10)" "$err" || fail "nothing-fits reason: $(cat "$err")"
+said "codex session 5% left (min 10)" "nothing-fits reason"
 refuses 3 "no family left" --strength 1 --avoid claude --only claude
+refuses 3 "named agent ruled out by --only" --strength 3 --agent claude --only pi
+refuses 3 "named agent avoided" --strength 3 --agent claude --avoid anthropic
 refuses 3 "trait nobody has at strength" --strength 5 --trait low-hallucination
-snapshot 10 10 90 30
-refuses 4 "stale reading" --strength 1
-grep -q "reading is 30 min old" "$err" || fail "stale reason: $(cat "$err")"
-# A stale reading for an excluded family does not block the pick.
-python3 - "$tmp/snap.json" <<'PY'
-import json, sys, datetime as dt
-p = sys.argv[1]; d = json.load(open(p))
-now = dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-for e in d["entries"]:
-    if e["provider"] == "codex": e["updatedAt"] = now
-json.dump(d, open(p, "w"))
-PY
-picks "--agent pi --model terra --effort medium" "stale but excluded" --strength 3 --only pi
-rm "$tmp/snap.json"
-refuses 4 "no snapshot" --strength 1
+# An impossible request is 3 even with no reading at all: quota is not the issue.
+patch 'd["entries"] = [by["claude"], by["codex"]]'
+refuses 3 "impossible for the only family" --strength 5 --only agy
 
-# Bad arguments.
+# No usable reading for a family that could win: exit 5.
+snapshot 10 10 90 30
+refuses 5 "stale reading" --strength 1
+said "reading is 30 min old" "stale reason"
+snapshot 10 10 90 -1440
+refuses 5 "dated a day ahead" --strength 1 --only claude
+said "dated 1440 min in the future" "future reason"
+snapshot 10 10 90
+patch 'del by["codex"]["secondary"]'
+refuses 5 "no week window" --strength 5 --only pi
+said "reading has no week window" "week reason"
+snapshot 10 10 90
+patch 'by["claude"]["updatedAt"] = "2026-12-04T10:00:00"'
+refuses 5 "no time zone" --strength 1 --only claude
+rm "$tmp/snap.json"
+refuses 5 "no snapshot" --strength 1
+
+# A reading that does not matter never blocks a pick, however broken.
+snapshot 10 10 90 30
+patch 'by["codex"]["updatedAt"] = now'
+picks "--agent pi --model terra --effort medium" "stale but excluded" --strength 3 --only pi
+snapshot 10 10 90
+patch 'by["claude"]["updatedAt"] = None; by["antigravity"]["primary"] = "x"'
+picks "--agent pi --model astra --effort high" "malformed but excluded" --strength 5 --only pi
+snapshot 10 10 90
+patch 'd["entries"] = [by["claude"], by["codex"]]'
+picks "--agent claude --model big-c --effort xhigh" "missing provider too weak to matter" --strength 5 --avoid openai
+
+# Bad arguments and catalogs: exit 2.
 snapshot 10 10 90
 refuses 2 "no strength" --only pi
+refuses 2 "empty strength" --strength ''
 refuses 2 "strength range" --strength 6
 refuses 2 "unknown trait" --strength 1 --trait fast
 refuses 2 "unknown family" --strength 1 --avoid mistral
+refuses 2 "empty --only" --strength 2 --only ','
+refuses 2 "agent not in catalog" --strength 2 --agent codex
+bad_catalog() { # bad_catalog LABEL PYTHON
+  python3 - "$tmp/catalog.json" "$2" > "$tmp/bad.json" <<'PY'
+import json, sys
+d = json.load(open(sys.argv[1])); m = d["models"]
+exec(sys.argv[2])
+print(json.dumps(d))
+PY
+  catalog=$tmp/bad.json refuses 2 "$1" --strength 1
+}
+bad_catalog "model without family" 'del m[0]["family"]'
+bad_catalog "model name with a space" 'm[2]["model"] = "Model A"'
+bad_catalog "effort with no cost" 'm[0]["efforts"] = {"custom": 1}'
+bad_catalog "strength out of range" 'm[0]["efforts"] = {"low": 9}'
+bad_catalog "no models list" 'd["models"] = None'
+
+# The personal catalog: a link to nothing is an error, not the example.
+home="$tmp/home"; mkdir -p "$home/.customize-agents"
+ln -s "$tmp/nowhere.json" "$home/.customize-agents/agent-models.json"
+HOME="$home" CODEXBAR_SNAPSHOT="$tmp/snap.json" "$pick" --strength 1 > "$out" 2> "$err"
+[ $? -eq 2 ] || fail "dangling personal catalog: expected exit 2: $(cat "$err")"
 
 # The shipped example catalog parses and gives a pick.
-CODEXBAR_SNAPSHOT="$tmp/snap.json" "$pick" --catalog "$repo/emacs/agent-sessions/agent-models.example.json" \
-  --strength 5 --avoid claude > "$out" 2> "$err" || fail "example catalog: $(cat "$err")"
-grep -q "^--agent " "$out" || fail "example catalog printed: $(cat "$out")"
+catalog=$repo/emacs/agent-sessions/agent-models.example.json run --strength 5 --avoid claude \
+  || fail "example catalog: $(cat "$err")"
+[ "$(cat "$out")" = "--agent pi --model openai-codex/gpt-6.2-astra --effort high" ] \
+  || fail "example catalog printed: $(cat "$out")"
 
 finish

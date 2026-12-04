@@ -77,9 +77,8 @@ files, optional slug / task_dir / fork / focus / start_now). It does steps
    ${CLAUDE_SKILL_DIR}/scripts/open-window.sh --agent claude --slug <slug> --dir "$DIR" [--fork] [--no-focus]
    ```
    When the user names an agent or a model for the child, pass `--agent
-   claude|pi|agy` and `--model <name>` as given; otherwise drop `--agent` and
-   pass `--strength`, as the core rules' "Picking the agent" says. With
-   `--fork` keep `--agent` as this session's own agent (a fork must be).
+   claude|pi|agy` and `--model <name>` as given; otherwise leave `--model` off
+   so the agent runs on its own default.
    It refuses (exit 2) when this session is not in a terminal the dashboard
    opened, or when Emacs does not answer; tell the user and do nothing else.
 5. Reply in two or three lines: the child's name, `$DIR`, and that you

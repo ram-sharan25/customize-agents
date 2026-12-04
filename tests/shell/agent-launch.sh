@@ -84,9 +84,26 @@ has "--model 'c5'" "strength avoid"
 picker "$launch" --dry-run --top --strength 5 --agent pi --model mine --skill review-plan --task "$task" --cwd "$tmp" \
   || fail "strength model: exit $?: $(cat "$out")"
 has "--model 'mine'" "strength model"
-picker "$launch" --dry-run --top --strength 5 --avoid openai,anthropic --skill review-plan --task "$task" --cwd "$tmp" \
-  && fail "strength refusal: expected a failure"
+picker "$launch" --dry-run --top --strength 5 --avoid openai,anthropic --skill review-plan --task "$task" --cwd "$tmp"
+[ $? -eq 3 ] || fail "strength refusal: expected exit 3: $(cat "$out")"
 lacks "command:" "strength refusal"
+# A named agent the filters rule out is refused, not launched anyway.
+picker "$launch" --dry-run --top --strength 5 --agent claude --only pi --skill review-plan --task "$task" --cwd "$tmp"
+[ $? -eq 3 ] || fail "named agent vs --only: expected exit 3: $(cat "$out")"
+lacks "command:" "named agent vs --only"
+# No reading is 5, distinct from the launcher's own 2 and 4.
+run env CODEXBAR_SNAPSHOT="$tmp/none.json" AGENT_MODELS="$tmp/models.json" \
+  "$launch" --dry-run --top --strength 5 --skill review-plan --task "$task" --cwd "$tmp"
+[ $? -eq 5 ] || fail "no reading: expected exit 5: $(cat "$out")"
+# Filters without --strength, an empty strength, a bare option: refused.
+picker "$launch" --dry-run --top --only pi --skill review-plan --task "$task" --cwd "$tmp"
+[ $? -eq 2 ] || fail "--only without --strength: expected exit 2: $(cat "$out")"
+has "--avoid and --only need --strength" "--only without --strength"
+picker "$launch" --dry-run --top --strength '' --skill review-plan --task "$task" --cwd "$tmp"
+[ $? -eq 2 ] || fail "empty strength: expected exit 2: $(cat "$out")"
+picker "$launch" --dry-run --top --skill review-plan --task "$task" --cwd "$tmp" --strength
+[ $? -eq 2 ] || fail "bare --strength: expected exit 2: $(cat "$out")"
+has "--strength needs a value" "bare --strength"
 
 # Machine preference applies only when --agent is omitted, and reaches children.
 run env AGENT_DEFAULT=pi "$launch" --dry-run --top --skill review-plan --task "$task" --cwd "$tmp" \

@@ -92,10 +92,16 @@ case "$verb" in -h|--help|help) usage; exit 0 ;; esac
 
 type_=""; to=""; subject=""; body=""; files=""; report_path=""
 worktree=""; task=""; title=""; summary=""; question=""; types=""; model=""
-effort=""; strength=""; avoid=""; only=""
+effort=""; strength=""; avoid=""; only=""; strength_given=""
 timeout=90; interval=3; peek=""; main=""
 
 while [ $# -gt 0 ]; do
+  # A value option at the end of the line would make `shift 2' fail and,
+  # without -e, loop here for ever.
+  case "$1" in
+    --peek|--main|-h|--help) ;;
+    -*) [ $# -ge 2 ] || die "$1 needs a value" ;;
+  esac
   case "$1" in
     --type) type_=${2:-}; shift 2 ;;
     --to) to=${2:-}; shift 2 ;;
@@ -109,7 +115,7 @@ while [ $# -gt 0 ]; do
     --title) title=${2:-}; shift 2 ;;
     --model) model=${2:-}; shift 2 ;;
     --effort) effort=${2:-}; shift 2 ;;
-    --strength) strength=${2:-}; shift 2 ;;
+    --strength) strength=${2:-}; strength_given=1; shift 2 ;;
     --avoid) avoid=${2:-}; shift 2 ;;
     --only) only=${2:-}; shift 2 ;;
     --summary) summary=${2:-}; shift 2 ;;
@@ -217,13 +223,17 @@ case "$verb" in
     need_session
     reachable || die "Emacs is not running; cannot spawn a worker (start Emacs, then retry)"
     # --strength asks agent-pick for the agent, model and effort; a named
-    # --model is the caller's own choice and skips it, a named --type
-    # limits it to that agent.  A refusal (nothing fits, no quota reading)
-    # spawns nothing and passes agent-pick's exit code on.
-    if [ -n "$strength" ] && [ -z "$model" ]; then
-      [ -z "$type_" ] || only=$type_
+    # --model is the caller's own choice and skips it, a named --type stays
+    # the agent (refused when --avoid or --only rule it out).  A refusal
+    # (nothing fits, no quota reading) spawns nothing and passes
+    # agent-pick's exit code on.
+    if [ -z "$strength_given" ] && { [ -n "$avoid" ] || [ -n "$only" ]; }; then
+      die "--avoid and --only need --strength"
+    fi
+    if [ -n "$strength_given" ] && [ -z "$model" ]; then
       picked=$("$selfdir/agent-pick" --strength "$strength" \
-                 ${avoid:+--avoid "$avoid"} ${only:+--only "$only"}) || exit $?
+                 ${avoid:+--avoid "$avoid"} ${only:+--only "$only"} \
+                 ${type_:+--agent "$type_"}) || exit $?
       set -f; set -- $picked; set +f
       while [ $# -gt 1 ]; do
         case "$1" in

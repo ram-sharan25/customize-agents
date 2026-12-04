@@ -116,12 +116,16 @@ back" (an exploration or a bug fix):
 1. Writes its findings file (format below) and a `summary.md` of at most 12
    lines in the same directory: `What:`, `Where:` (absolute paths), `Open:`.
 2. Sends the parent exactly one line:
-   `<skill> <slug> done — ready to bring in (<dir>)`
-   - `EXPLORE_PARENT_PID` set (a Claude parent opened it): the `SendMessage`
-     tool, to the name `parent-address.sh --pid $EXPLORE_PARENT_PID --field name`
-     prints (`~/.customize-agents/repo/skills/explore-session/scripts/`).
-   - Pi: the `report_to_parent` tool.
-   - Otherwise, `EMACS_AGENT_PARENT` set (the user opened it from Emacs):
+   `<skill> <slug> done — ready to bring in (<dir>)`, by the first route
+   that matches. The child may be a different agent from its parent
+   (`agent-pick` chooses across families), so the route depends on both:
+   - You are Claude and `EXPLORE_PARENT_PID` is set (a Claude parent opened
+     you): the `SendMessage` tool, to the name `parent-address.sh --pid
+     $EXPLORE_PARENT_PID --field name` prints
+     (`~/.customize-agents/repo/skills/explore-session/scripts/`).
+   - You are Pi and `EXPLORE_PARENT_SOCKET` is set (a Pi parent opened you):
+     the `report_to_parent` tool.
+   - Otherwise, with `EMACS_AGENT_PARENT` set:
      `emacs-agent send --to "$EMACS_AGENT_PARENT" --type done --subject "<the line>" --files <dir>/summary.md`.
 3. When `EMACS_AGENT_PARENT` is set, also runs
    `emacs-share file --to "$EMACS_AGENT_PARENT" <dir>/summary.md "<skill> <slug>: ready to bring in"`,

@@ -52,10 +52,14 @@ shq() { printf "'%s'" "$(printf '%s' "$1" | sed "s/'/'\\\\''/g")"; }
 skill=""; prompt_file=""; task=""; brief=""; agent=${AGENT_DEFAULT:-claude}; mode=top
 parent_id=${EMACS_AGENT_SESSION_ID:-}; slug=""; dir=""; cwd=""; name=""
 title=""; attach=""; attach_label=""; fork=""; session_file=""; focus=1; dry_run=""
-model=""; effort=""; strength=""; avoid=""; only=""; agent_named=""
+model=""; effort=""; strength=""; avoid=""; only=""; agent_named=""; strength_given=""
 envs=""   # newline-separated KEY=VALUE
 
 while [ $# -gt 0 ]; do
+  case "$1" in
+    --top|--child|--fork|--no-focus|--focus|--dry-run|-h|--help) ;;
+    -*) [ $# -ge 2 ] || die "$1 needs a value" 2 ;;
+  esac
   case "$1" in
     --skill) skill=${2:-}; shift 2 ;;
     --prompt-file) prompt_file=${2:-}; shift 2 ;;
@@ -76,7 +80,7 @@ while [ $# -gt 0 ]; do
     --session-file) session_file=${2:-}; shift 2 ;;
     --model) model=${2:-}; shift 2 ;;
     --effort) effort=${2:-}; shift 2 ;;
-    --strength) strength=${2:-}; shift 2 ;;
+    --strength) strength=${2:-}; strength_given=1; shift 2 ;;
     --avoid) avoid=${2:-}; shift 2 ;;
     --only) only=${2:-}; shift 2 ;;
     --no-focus) focus=""; shift ;;
@@ -90,10 +94,15 @@ ${2:-}"; shift 2 ;;
 done
 
 # --- Arguments ---------------------------------------------------------------
-if [ -n "$strength" ] && [ -z "$model" ]; then
-  [ -z "$agent_named" ] || only=$agent
+if [ -z "$strength_given" ] && { [ -n "$avoid" ] || [ -n "$only" ]; }; then
+  die "--avoid and --only need --strength" 2
+fi
+if [ -n "$strength_given" ] && [ -z "$model" ]; then
+  # A named --agent stays the agent: the pick gives its model and effort,
+  # and refuses when --avoid or --only rule that agent out.
   picked=$("$(dirname -- "$0")/agent-pick" --strength "$strength" \
-             ${avoid:+--avoid "$avoid"} ${only:+--only "$only"}) || exit $?
+             ${avoid:+--avoid "$avoid"} ${only:+--only "$only"} \
+             ${agent_named:+--agent "$agent"}) || exit $?
   set -f; set -- $picked; set +f
   while [ $# -gt 1 ]; do
     case "$1" in
