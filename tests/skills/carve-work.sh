@@ -133,7 +133,7 @@ basemap=$(example_org "6. Worked example, work room: Configurable basemap labels
 check_example basemap "$basemap" 4
 grep -qF -- "#+PROPERTY: AREA Impact" <<<"$basemap" || fail "basemap: AREA is not Impact"
 grep -qF -- "#+FILETAGS: :decide:" <<<"$basemap" || fail "basemap: FILETAGS is not :decide:"
-grep -qiE "seniors" <<<"$basemap" || fail "basemap: Outcome does not name the reader"
+grep -qiE "review group" <<<"$basemap" || fail "basemap: Outcome does not name the reader"
 grep -qiE "known only after sitting 3" <<<"$basemap" || fail "basemap: no rule for the sittings carved later"
 # The walks: entry, the user's answers, and a read-back with a (Qn) per sitting.
 for sec in "## 5. " "## 6. "; do
@@ -146,9 +146,9 @@ done
 require_text "$f" "Reading Codebase: Flask"
 require_text "$f" "Configurable basemap labels"
 require_regex "$f" "Q1.*understand how large codebases are written"
-# Review fix: the walk says what happened; TileCanvas was the user's own addition, not an answer to a question.
+# The fictional walk preserves two distinct ways into the problem.
 forbid_text "$f" "Asked for another way in"
-require_regex "$f" "added TileCanvas unprompted"
+require_regex "$f" "also want to inspect TileCanvas"
 # Task 5: the Excuse / Reality table, and the README row.
 require_regex "$f" '\| *Excuse *\| *Reality *\|'
 rows=$(awk '/^## Excuse \/ Reality/{on=1; next} on && /^## /{exit} on && /^\|/' "$f" | grep -vcE '^\| *(Excuse|-)')
