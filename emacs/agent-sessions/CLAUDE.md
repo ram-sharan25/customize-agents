@@ -1081,6 +1081,14 @@ terminal with no agent session id is kind `terminal`, so `C-c s t` goes to an
 existing shell and `C-c s a` lists only agents. An agent before its first
 hook has no id yet and briefly counts as a terminal.
 
+**`C-c s T` opens a new shell; `t` never does.** It starts at the root of the
+cursor's checkout (as `+` starts at a worktree's), shows beside the selected
+window so the code stays in view, and joins the place's dashboard folder,
+asking when there are several. Only folders of the checkout's own repository
+count, since `--folder-set` refuses any other. The folder is asked before the
+terminal opens, so `C-g` leaves nothing behind. Lowercase stays a jump;
+`C-u` could not mean "new" because on every jump key it means every level.
+
 **`O c`, `O p` and `O t` use the jump's lookup.** From a dashboard line they
 call `rsr/agent-jump--open-from`, so `O` and `C-c s` find the same things from
 the same line. `O c`/`O p` fall back to their own lookup (the registered
