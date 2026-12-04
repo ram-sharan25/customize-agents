@@ -108,6 +108,8 @@ of output is shown, or the failure with its output."
          (append (and (bound-and-true-p server-socket-dir)
                       (list (format "EMACS_SOCKET_NAME=%s"
                                     (expand-file-name server-name server-socket-dir))))
+                 (when-let* ((client (rsr/agent-sessions--emacsclient)))
+                   (list (concat "EMACSCLIENT=" client)))
                  ;; Emacs is not the parent session.
                  (list "EMACS_AGENT_SESSION_ID"
                        (format "AGENT_DEFAULT=%s" (rsr/agent-sessions-select-agent)))

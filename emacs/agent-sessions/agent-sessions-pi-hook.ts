@@ -13,7 +13,8 @@
  * Stop / SessionEnd). When emacsclient fails the payload is moved into the
  * spool ($EMACS_AGENT_SPOOL/hooks) for `rsr/agent-sessions-spool-replay'; if
  * that fails too the temp file is cleaned up here. When emacsclient
- * succeeds, the Elisp side deletes the file after reading.
+ * succeeds, the Elisp side deletes the file after reading. $EMACSCLIENT
+ * names the program when set (Emacs sets it in every keel terminal).
  */
 import { spawnSync } from "node:child_process";
 import { mkdtempSync, writeFileSync, rmSync, renameSync, mkdirSync } from "node:fs";
@@ -43,7 +44,7 @@ export default function (pi) {
 			}
 			writeFileSync(payloadFile, JSON.stringify(payload));
 			const result = spawnSync(
-				"emacsclient",
+				process.env.EMACSCLIENT || "emacsclient",
 				[
 					"--no-wait",
 					"-e",

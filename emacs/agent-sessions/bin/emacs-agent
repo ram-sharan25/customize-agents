@@ -24,6 +24,10 @@
 
 set -u
 
+# Which emacsclient: $EMACSCLIENT, PATH, then where macOS installs put it.
+. "$(dirname -- "$0")/../emacsclient.sh"
+find_emacsclient || true
+
 selfdir=$(cd -- "$(dirname -- "$0")" 2>/dev/null && pwd -P) || selfdir=""
 
 usage() {
@@ -35,7 +39,7 @@ die() { echo "emacs-agent: $1" >&2; exit 1; }
 need_session() {
   [ -n "${EMACS_AGENT_SESSION_ID:-}" ] ||
     die "not inside an Emacs agent session terminal (no EMACS_AGENT_SESSION_ID)"
-  command -v emacsclient >/dev/null 2>&1 || die "emacsclient not found"
+  [ -n "$emacsclient" ] || die "$emacsclient_missing"
 }
 
 # Escape a value for interpolation into an elisp string literal.
@@ -50,14 +54,14 @@ unquote() {
 
 spool=${EMACS_AGENT_SPOOL:-$HOME/.emacs.d/agent-sessions-spool}
 
-reachable() { emacsclient -e t >/dev/null 2>&1; }
+reachable() { "$emacsclient" -e t >/dev/null 2>&1; }
 
 # call ELISP -> prints the returned string.  When emacsclient fails it prints
 # emacsclient's own message and returns 3 if Emacs is unreachable, 4 if Emacs
 # answered with an error.  Callers that can wait or queue handle 3; the rest
 # go through `call_or_die'.
 call() {
-  reply=$(emacsclient -e "$1" 2>&1) || {
+  reply=$("$emacsclient" -e "$1" 2>&1) || {
     printf '%s' "$reply"
     if reachable; then return 4; else return 3; fi
   }

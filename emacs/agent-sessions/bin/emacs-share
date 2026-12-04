@@ -16,6 +16,10 @@
 
 set -u
 
+# Which emacsclient: $EMACSCLIENT, PATH, then where macOS installs put it.
+. "$(dirname -- "$0")/../emacsclient.sh"
+find_emacsclient || true
+
 program=$(basename -- "$0")
 
 usage() {
@@ -34,7 +38,7 @@ die() { echo "$program: $1" >&2; exit 1; }
 need_session() {
   [ -n "${EMACS_AGENT_SESSION_ID:-}" ] ||
     die "not inside an Emacs agent session terminal"
-  command -v emacsclient >/dev/null 2>&1 || die "emacsclient not found"
+  [ -n "$emacsclient" ] || die "$emacsclient_missing"
 }
 
 # Codex tool shells carry the durable thread identity even when the shared
@@ -52,7 +56,7 @@ unquote() {
 }
 
 call() {
-  share_reply=$(emacsclient -e "$1" 2>&1) ||
+  share_reply=$("$emacsclient" -e "$1" 2>&1) ||
     die "could not reach Emacs: $share_reply"
   unquote "$share_reply"
 }

@@ -702,10 +702,31 @@ The click action of a `terminal-notifier' notification, run via emacsclient."
         (rsr/agent-sessions--show-terminal buf)
       (message "Session %s is gone." name))))
 
+(defun rsr/agent-sessions--emacsclient ()
+  "The emacsclient program to reach this Emacs with, or nil.
+$EMACSCLIENT when set (the only one tried then), else `emacsclient' on
+`exec-path', else the one installed with this Emacs, else the first in
+/Applications/Emacs.app/Contents/MacOS/bin, /opt/homebrew/bin and
+/usr/local/bin, as emacsclient.sh looks.  An Emacs started from the Dock
+has only the system PATH, and Emacs.app keeps emacsclient inside the app.
+Terminals get the answer as EMACSCLIENT, so their scripts use the same one."
+  (let ((env (getenv "EMACSCLIENT")))
+    (if (and env (not (string-empty-p env)))
+        (if (string-search "/" env)
+            (and (file-executable-p env) env)
+          (executable-find env))
+      (or (executable-find "emacsclient")
+          (seq-find #'file-executable-p
+                    (mapcar (lambda (dir) (expand-file-name "emacsclient" dir))
+                            (list (expand-file-name "bin" invocation-directory)
+                                  invocation-directory
+                                  "/Applications/Emacs.app/Contents/MacOS/bin"
+                                  "/opt/homebrew/bin" "/usr/local/bin")))))))
+
 (defun rsr/agent-session--notify-click-command (buf)
   "Shell command that focuses BUF when its notification is clicked, or nil.
 Needs emacsclient and a running server, which the click talks to."
-  (let ((client (executable-find "emacsclient")))
+  (let ((client (rsr/agent-sessions--emacsclient)))
     (when (and client (buffer-live-p buf)
                (fboundp 'server-running-p) (server-running-p))
       (format "%s -n -e %s"

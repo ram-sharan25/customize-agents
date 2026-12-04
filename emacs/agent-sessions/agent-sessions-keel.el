@@ -512,7 +512,9 @@ the variables every session terminal gets, which win over inherited ones."
                    (when (and (boundp 'server-socket-dir) server-socket-dir
                               (not (bound-and-true-p server-use-tcp)))
                      `(("EMACS_SOCKET_NAME"
-                        . ,(expand-file-name server-name server-socket-dir))))))
+                        . ,(expand-file-name server-name server-socket-dir))))
+                   (when-let* ((client (rsr/agent-sessions--emacsclient)))
+                     `(("EMACSCLIENT" . ,client)))))
       (setq env (cons pair (cl-remove (car pair) env :key #'car :test #'equal))))
     (nreverse env)))
 
