@@ -432,7 +432,7 @@
         ;; "y" ends the program, as tmux's prefix x does, and asks only once.
         (setq asked 0)
         (cl-letf (((symbol-function 'y-or-n-p) (lambda (&rest _) (setq asked (1+ asked)) t))
-                  ((symbol-function 'yes-or-no-p) (lambda (&rest _) (setq asked (1+ asked)) t)))
+                  ((symbol-function 'y-or-n-p) (lambda (&rest _) (setq asked (1+ asked)) t)))
           (with-selected-window (get-buffer-window a)
             (rsr/agent-keel-kill-pane)))
         (should (= 1 asked))
@@ -1145,7 +1145,7 @@ A is the pane \"ta\"; b is made from it by C-b \"."
                                       (list a n1 n2)))))
       (should (equal (rsr/agent-keel-set-of a) (rsr/agent-keel-set-of n2)))
       (cl-letf (((symbol-function 'y-or-n-p) #'always)
-                ((symbol-function 'yes-or-no-p) #'always))
+                ((symbol-function 'y-or-n-p) #'always))
         (with-selected-window (get-buffer-window a)
           (with-current-buffer a (rsr/agent-keel-kill-pane)))
         (let ((kills (rsr/agent-keel-test--kills)))

@@ -481,9 +481,10 @@ ghostel draws it, there is no screen read-back and no liveness polling (the
 owner says when a terminal ends). A pane
 a person is not looking at still exists, hidden, so hooks, mail and
 `emacs-agent` reach it without a window. Killing a pane asks once whether to
-end the terminal too (`rsr/agent-keel--query-kill`, a `yes-or-no-p`): "no"
+end the terminal too (`rsr/agent-keel--query-kill`, a `y-or-n-p`): `n`
 detaches, the terminal keeps running under the owner and gets a new hidden pane
-at once; "yes" ends it.
+at once; `y` ends it. One key, not a typed answer: `k` on the dashboard
+is already a deliberate act.
 The question is on the global query hook because a programmatic kill binds that
 hook to nil, and such a kill must never ask. The detaching answer is the point of
 the backend: closing a window never costs a running agent.

@@ -595,7 +595,7 @@ and a programmatic kill (query functions bound to nil) never ask.  It is on the
 global hook, not a buffer-local one, so that such a binding silences it."
   (unless (or (not (rsr/agent-keel-pane-p (current-buffer)))
               rsr/agent-keel--exit rsr/agent-keel--detach-only
-              (yes-or-no-p
+              (y-or-n-p
                (format "End terminal %s and its program too? (n keeps it running under keel and only detaches this pane) "
                        rsr/agent-keel--id)))
     (setq rsr/agent-keel--detach-only t))
