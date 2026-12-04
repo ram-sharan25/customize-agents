@@ -2761,7 +2761,10 @@ folder is not put back."
         (db (rsr/agent-sessions--db)))
     (with-sqlite-transaction db
       (sqlite-execute db "DELETE FROM session_folders WHERE folder_id = ?" (list id))
-      (sqlite-execute db "DELETE FROM folders WHERE id = ?" (list id)))
+      (sqlite-execute db "DELETE FROM folders WHERE id = ?" (list id))
+      ;; The id can be reused, so a new folder must not inherit these.
+      (sqlite-execute db "DELETE FROM shared_links WHERE owner_kind = 'folder' AND owner_key = ?"
+                      (list (number-to-string id))))
     (let (removed)
       (maphash (lambda (sid folder-id)
                  (when (equal folder-id id) (push sid removed)))
@@ -3486,6 +3489,11 @@ the data is backed by the `shared_links' table.")
         links)
     (dolist (key (rsr/agent-sessions--session-note-keys session))
       (setq links (append links (copy-sequence (gethash key table)))))
+    ;; The jump keeps its own kinds in the same table; the dashboard draws
+    ;; only the kinds it labels.
+    (setq links (seq-filter (lambda (link) (assoc (plist-get link :kind)
+                                                  rsr/agent-sessions--link-kind-labels))
+                            links))
     (rsr/agent-sessions--apply-manual-order
      (rsr/agent-sessions--links-scope session)
      (lambda (link) (plist-get link :url))
