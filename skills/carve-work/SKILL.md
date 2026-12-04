@@ -312,15 +312,16 @@ the text shown.
 
 Area: Impact. Room: work. Kind: decide.
 
-The walk, carved by the user on 2026-11-02:
+This fictional walk starts with an engineer deciding how AtlasForge should let
+people hide labels and borders on a basemap:
 
-- Q1: "a document about how to approach … alternatives along with why and why nots"; pinned by naming the reader: "compile them in a single document and then present it to my seniors".
-- Q2: "the same jumping in as in Flask … I tried to understand how ClearSky is working for this feature"; the started attack, ClearSky, is sitting 1. The user added TileCanvas unprompted: "look for alternatives about how basemaps can be served … taking TileCanvas as an example"; kept as a second context sitting beside the first. The question "Is there another way in?" comes from this.
-- Q3, Q4, in the user's words: ClearSky, "is it requesting different layers or hiding on the client, is it using a different provider, where is the data source"; TileCanvas; "by questioning its approach I can have alternatives … design a system for that"; one per alternative, "why and why not"; "compile them in a single document and present it to my seniors".
-- Q5: four now, plus one per alternative carved after sitting 3; the user does not know how many alternatives there will be. A dependency, not a cap.
-- Q6: "all is deep, design thinking being mine, true."
-- Q7: the needs read back and confirmed.
-- Q8: the per-alternative sittings.
+- Q1: the result is one decision note comparing the alternatives, their reasons for and against, and a recommendation for the review group.
+- Q2: the engineer has begun inspecting ClearSky, a working viewer with the desired behavior. They also want to inspect TileCanvas, the rendering library AtlasForge already uses. Those become two context sittings; the question "Is there another way in?" keeps them separate.
+- Q3, Q4: for ClearSky, determine whether it requests different layers or hides them in the client, which service supplies them, and where the data originates. For TileCanvas, find the available style and runtime-switching mechanisms. Then name the alternatives before evaluating each one.
+- Q5: four sittings now, plus one per alternative carved after sitting 3; the number of alternatives is not yet known. That is a dependency, not a cap.
+- Q6: all are deep because the engineer must do the design thinking.
+- Q7: the needs are read back and confirmed.
+- Q8: each alternative gets its own disposable sitting after the shortlist exists.
 
 Read back, the principle each sitting applied:
 
@@ -338,16 +339,16 @@ The Org text, shown, not written:
 #+ARCHIVE: ::* Archive
 
 * Outcome
-A note for my seniors on how to let the client hide and change labels and
-borders on the AtlasForge basemap, the way ClearSky does: the alternatives,
-each with how it works, what it requires of the map and the data, the why
-and why-not, and something seen running; ending with my recommendation.
+A note for the review group on how AtlasForge can hide and change basemap
+labels and borders, as ClearSky does: the alternatives, how each works, what
+it requires of the map and data, the reasons for and against, and something
+seen running; ending with a recommendation.
 
 The number of alternatives is known only after sitting 3; one sitting per
 alternative is carved then, each marked "may be thrown away".
 
-Carved 2026-11-02 with carve-work; the earlier task of the same name in
-[[file:atlasforge.org][atlasforge.org]] holds the devlog and the clock lines from before the carving.
+Carved with carve-work; an earlier task of the same name in
+[[file:atlasforge.org][atlasforge.org]] holds the devlog and existing clock lines.
 
 * Tasks [0/4]
 :PROPERTIES:
@@ -355,26 +356,26 @@ Carved 2026-11-02 with carve-work; the earlier task of the same name in
 :END:
 ** TODO How ClearSky hides labels and borders :deep:
 :PROPERTIES:
-:OUTCOME: A note on ClearSky's layer structure for labels and borders: whether the hide is a different request or a client-side hide, which provider or server serves those layers, where the data comes from; file and function names from its source or its network requests.
-:NEEDS: The ClearSky repository cloned; the ClearSky link from the devlog; browser dev tools.
+:OUTCOME: A note on ClearSky's layer structure for labels and borders: whether the change uses a different request or a client-side hide, which service supplies those layers, where the data comes from, and the relevant file and function names or network requests.
+:NEEDS: The ClearSky repository; its example link from the devlog; browser developer tools.
 :Effort: 1:30
 :END:
-** TODO What TileCanvas gives for several basemaps and runtime layer switching :deep:
+** TODO What TileCanvas offers for basemaps and runtime layer switching :deep:
 :PROPERTIES:
-:OUTCOME: A note on how TileCanvas GL supports several basemaps and switching style layers at runtime, and how basemaps are served in general; the options named, the cheap ones tried on a scratch page.
-:NEEDS: The TileCanvas GL JS style and layer docs; the current AtlasForge basemap setup; a scratch TileCanvas page.
+:OUTCOME: A note on how TileCanvas supports several basemaps and switches style layers at runtime; the mechanisms named and the inexpensive ones tried on a scratch page.
+:NEEDS: The TileCanvas style and layer documentation; the current AtlasForge basemap setup; a scratch page.
 :Effort: 1:30
 :END:
 ** TODO The alternatives for AtlasForge, sketched, and the next sittings carved :deep:
 :PROPERTIES:
-:OUTCOME: The list of alternatives drawn from both notes, each with a one-paragraph sketch of how it would work in AtlasForge and what it asks of the map and the data; one sitting carved per alternative.
+:OUTCOME: The alternatives drawn from both notes, each with a one-paragraph sketch of how it would work in AtlasForge and what it asks of the map and data; one sitting carved per alternative.
 :NEEDS: The notes from sittings 1 and 2; how AtlasForge loads layers today.
 :Effort: 1:30
 :END:
-** TODO The note for the seniors: alternatives compared, recommendation :deep:
+** TODO The decision note: alternatives compared, recommendation :deep:
 :PROPERTIES:
-:OUTCOME: The project's Outcome note, ready to present and discuss.
-:NEEDS: Every alternative's section; a date with the seniors.
+:OUTCOME: The project's Outcome note, ready for the review group to discuss.
+:NEEDS: Every alternative's section; a review date.
 :Effort: 1:30
 :END:
 
@@ -383,8 +384,7 @@ Carved 2026-11-02 with carve-work; the earlier task of the same name in
 * Notes
 ```
 
-Written to the Brain on the user's word on 2026-11-02; the skill ended with
-the text shown.
+The example ends after showing the text; it does not write the project file.
 
 ## Excuse / Reality
 
