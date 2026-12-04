@@ -118,7 +118,8 @@ The bar: after level 3 the user could reimplement it, or debug it at 3am.
 - **One thing.** If the ask covers several, name the split in one line and
   explain the one they most likely meant; offer the others by name.
 - **Levels replace, they don't stack.** Level 3 is not level 1 plus appendices.
-  Recap in two or three lines and spend the rest on new ground.
+  Recap in two or three lines and spend the rest on new ground. (Code is the
+  exception: `explain-code` keeps its plain start at every level.)
 - **Match their vocabulary.** If they used domain terms, assume they know them.
   If they asked plainly, define as you go. Never explain a term they just used
   correctly themselves.

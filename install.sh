@@ -70,11 +70,14 @@ for a in ${agents[@]+"${agents[@]}"}; do
     claude) instructions+=("$HOME/.claude/CLAUDE.md|$repo/instructions/claude/CLAUDE.md") ;;
     pi) instructions+=("$HOME/.pi/agent/AGENTS.md|$repo/instructions/pi/AGENTS.md"
                        "$HOME/.pi/agent/APPEND_SYSTEM.md|$repo/instructions/shared/core.md") ;;
-    # ~/.agents alone (other tools make it) does not mean Codex is here.
+    # ~/.agents alone (other tools make it) does not mean Codex is here, nor
+    # ~/.gemini alone (the Gemini CLI makes it) that agy is.
     codex) if [[ -d "$HOME/.codex" ]] || command -v codex >/dev/null 2>&1; then
              instructions+=("$HOME/.codex/AGENTS.md|$repo/instructions/shared/core.md")
            fi ;;
-    agy) instructions+=("$HOME/.gemini/GEMINI.md|$repo/instructions/shared/core.md") ;;
+    agy) if [[ -d "$HOME/.gemini/antigravity-cli" ]] || command -v agy >/dev/null 2>&1; then
+           instructions+=("$HOME/.gemini/GEMINI.md|$repo/instructions/shared/core.md")
+         fi ;;
   esac
 done
 

@@ -131,7 +131,7 @@ The first is a link to your checkout; the second (when Claude Code is installed)
 - to register the code folder with the dashboard before changing files;
 - to install tools under =/opt/=, to keep secrets in Bitwarden and never print them, and to answer =:Q:= / =:I:= tags in pasted notes.
 
-Read them before using them.  To link them (Claude's =~/.claude/CLAUDE.md=, Pi's =~/.pi/agent/AGENTS.md= and =~/.pi/agent/APPEND_SYSTEM.md=, Codex's =~/.codex/AGENTS.md=, agy's =~/.gemini/GEMINI.md=, for the agents that are installed):
+Read them before using them.  To link them (Claude's =~/.claude/CLAUDE.md=, Pi's =~/.pi/agent/AGENTS.md= and =~/.pi/agent/APPEND_SYSTEM.md=, Codex's =~/.codex/AGENTS.md=, agy's =~/.gemini/GEMINI.md=, for the agents that are installed; for these two, =~/.agents= or =~/.gemini= alone is not enough: it takes =~/.codex= or the =codex= command, and =~/.gemini/antigravity-cli= or the =agy= command):
 
 #+begin_src sh
 ~/.customize-agents/repo/install.sh --with-instructions

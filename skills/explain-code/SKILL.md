@@ -48,7 +48,8 @@ alone, and may be short.
   ones, so I can point at one.
 
 **Size.** This is what depth 1 looks like for this kind of answer, with no
-marker or with `~~1`: the three labels, and about 300-500 words. The depth
+marker or with `~~1`: up to three labels, and about 300-500 words when all
+three apply. The depth
 ladder's "~150 words, no subheadings" (in the global instructions) is for
 other replies; it has no room for the picture and the story, and is the first
 reply I could not follow. `~~2` and

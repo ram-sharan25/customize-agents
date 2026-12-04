@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# core.md keeps only a pointer to the workflow; its other sections are untouched.
+# core.md keeps only pointers to the workflow and to explain-code; five of its
+# other sections are held word for word.
 source "$(dirname "$0")/lib.sh"
 f="$repo/instructions/shared/core.md"
 
@@ -21,13 +22,6 @@ require_text "$f" "PLANS_DIR"
 require_text "$f" "~/.customize-agents/config"
 require_text "$f" "workflow-conventions.md"
 
-# Answer depth: the dial, its default, and what it does not size.
-require_heading "$f" "## Answer depth"
-for m in '`~~1` or none' '`~~2`' '`~~3`' '`~~a`' '`~~raw`'; do require_text "$f" "$m"; done
-require_regex "$f" "A marker always wins"
-require_regex "$f" "sizes explanation, never the work"
-require_regex "$f" "Never announce the depth"
-
 # Explaining code: only a pointer; the rule and its model reply live in the skill.
 require_heading "$f" "## Explaining code"
 require_text "$f" "skills/explain-code/SKILL.md"
@@ -39,12 +33,16 @@ parts=$(grep -oE '^[0-9]\. \*\*What [a-z ]+\.?\*\*' "$s" | paste -sd, -)
   || fail "$s: parts missing or out of order: $parts"
 require_text "$s" "<example>"
 require_text "$s" "Which part is still unclear"
+require_regex "$s" "^name: explain-code$"
+# The two other places that explain code hand over to the skill.
+require_text "$repo/skills/understand/SKILL.md" "skills/explain-code/SKILL.md"
+require_text "$repo/commands/claude/explain-pr.md" '`explain-code` skill'
 
-# The other sections, word for word as at the baseline.
+# These sections, word for word as at the baseline commit.
 section() { awk -v h="$1" '$0 == h {on=1; print; next} on && /^## / {exit} on {print}'; }
-for h in "## Never commit unless explicitly asked" "## Installation location" \
+for h in "## Never commit unless explicitly asked" "## Answer depth" "## Installation location" \
          "## Question to User" "## Verification"; do
-  before=$(git -C "$repo" show 71ac60c:instructions/shared/core.md | section "$h")
+  before=$(git -C "$repo" show a857e3a:instructions/shared/core.md | section "$h")
   now=$(section "$h" < "$f")
   [[ -n "$before" && "$before" == "$now" ]] || fail "$f: section changed or missing: $h"
 done

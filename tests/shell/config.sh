@@ -105,27 +105,33 @@ check test -f "$home/elsewhere/templates/plan.org"
 
 # ~/.agents alone gets skills but no Codex instruction file.
 mkdir -p "$home/.agents"
-inst --with-instructions > "$tmp/run5a" 2>&1; check test $? -eq 0
+inst --with-instructions > "$tmp/run-agents-only" 2>&1; check test $? -eq 0
 check test -L "$home/.agents/skills/commit"
 check test ! -e "$home/.codex"
 
 # Codex gets core.md as its global AGENTS.md; a real file there is kept.
 mkdir -p "$home/.codex"
-inst --with-instructions > "$tmp/run5" 2>&1; check test $? -eq 0
+inst --with-instructions > "$tmp/run-codex-link" 2>&1; check test $? -eq 0
 check test "$(readlink "$home/.codex/AGENTS.md")" = "$tmp/my checkout/instructions/shared/core.md"
 rm "$home/.codex/AGENTS.md"; echo mine > "$home/.codex/AGENTS.md"
-inst --with-instructions > "$tmp/run6" 2>&1; check test $? -eq 0
+inst --with-instructions > "$tmp/run-codex-kept" 2>&1; check test $? -eq 0
 check test "$(cat "$home/.codex/AGENTS.md")" = mine
-check grep -q '^skipped   .*/.codex/AGENTS.md' "$tmp/run6"
+check grep -q '^skipped   .*/.codex/AGENTS.md' "$tmp/run-codex-kept"
 
-# Run through ~/.customize-agents/repo, the link keeps naming the checkout.
-env -i HOME="$home/" PATH=/usr/bin:/bin bash "$home/.customize-agents/repo/install.sh" > "$tmp/run8" 2>&1; check test $? -eq 0
+# Run through ~/.customize-agents/repo (HOME with a trailing slash too), the
+# link is not pointed at itself: it names the checkout's real path.
+env -i HOME="$home/" PATH=/usr/bin:/bin bash "$home/.customize-agents/repo/install.sh" > "$tmp/run-self-link" 2>&1; check test $? -eq 0
 check test -f "$home/.customize-agents/repo/install.sh"
-check test "$(readlink "$home/.customize-agents/repo")" != "$home/.customize-agents/repo"
+check test "$(readlink "$home/.customize-agents/repo")" = "$(cd "$repo" && pwd -P)"
 
-# agy gets it as its global GEMINI.md.
+# ~/.gemini alone gets skills but no agy instruction file; with agy's own
+# folder there, agy gets core.md as its global GEMINI.md.
 mkdir -p "$home/.gemini"
-inst --with-instructions > "$tmp/run7" 2>&1; check test $? -eq 0
+inst --with-instructions > "$tmp/run-gemini-only" 2>&1; check test $? -eq 0
+check test -L "$home/.gemini/config/skills/commit"
+check test ! -e "$home/.gemini/GEMINI.md"
+mkdir -p "$home/.gemini/antigravity-cli"
+inst --with-instructions > "$tmp/run-agy-link" 2>&1; check test $? -eq 0
 check test "$(readlink "$home/.gemini/GEMINI.md")" = "$tmp/my checkout/instructions/shared/core.md"
 
 # Never through a link out of HOME: a linked ~/.customize-agents, a linked
