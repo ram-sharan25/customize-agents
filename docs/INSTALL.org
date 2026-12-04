@@ -1,6 +1,6 @@
 #+title: Installing customize-agents
 
-From a fresh Mac to a first agent session on the dashboard.  Each step says what to run and how to check it worked.  Your personal paths (where plans and notes go) live in one file, =~/.customize-agents/config=, which step 4 writes with defaults that work as they are; [[file:LIMITATIONS.org][LIMITATIONS.org]] lists what is still the owner's.
+From a fresh Mac to a first agent session on the dashboard.  Each step says what to run and how to check it worked.  Your personal paths (where plans and notes go) live in one file, =~/.customize-agents/config=, which step 4 writes with defaults that work as they are.  Step 4 also makes =~/.customize-agents/repo=, a link to your checkout, and every later command names files through it, so it does not matter where you cloned.  [[file:LIMITATIONS.org][LIMITATIONS.org]] lists what is still the owner's.
 
 * Prerequisites
 
@@ -11,7 +11,7 @@ From a fresh Mac to a first agent session on the dashboard.  Each step says what
 | ghostel (Emacs)       | from MELPA; tested with 20261120.843     | draws every keel terminal.  It needs a native module; =ghostel-module-auto-install= set to ='download= fetches it. |
 | magit (Emacs)         | from MELPA; tested with 20261113.1017    | the dashboard is a =magit-section= buffer; =transient= (which magit brings) draws the workflow menu |
 | keel                  | build from [[https://github.com/ram-sharan25/keel][github.com/ram-sharan25/keel]]  | owns the terminals, so they outlive Emacs.  Needs a Rust toolchain (=cargo=) to build.       |
-| =emacsclient=         | the one from your Emacs                  | hook scripts, =emacs-share= and =emacs-agent= reach Emacs through it.  It must be on the =PATH= Emacs starts terminals with. |
+| =emacsclient=         | the one from your Emacs                  | hook scripts, =emacs-share= and =emacs-agent= reach Emacs through it.  Found on =PATH= or where macOS installs put it; see [[*A graphical Emacs and emacsclient][A graphical Emacs]] |
 | git                   | any                                      | repositories and worktrees                                                                     |
 | An agent CLI          | at least one of =claude=, =pi=, =codex=, =agy= | Claude Code and Pi are checked under keel; Codex and =agy= are not (see LIMITATIONS)         |
 
@@ -21,7 +21,24 @@ Optional, used when present: =nerd-icons= (row icons), =ace-window= (picking a w
 
 ** 1. Build and start keel
 
-Follow keel's own =docs/INSTALL.md= (in the keel repository).  In short: =cargo build --release=, copy =target/release/keel= to =/opt/homebrew/bin/keel=, and load its launchd job so the owner starts at login.
+#+begin_src sh
+git clone https://github.com/ram-sharan25/keel
+cd keel
+cargo build --release
+prefix=$(brew --prefix)    # /opt/homebrew on Apple silicon, /usr/local on an Intel Mac
+cp target/release/keel "$prefix/bin/keel"
+#+end_src
+
+Where the binary goes depends on the machine: Homebrew's =bin= folder is =/opt/homebrew/bin= on Apple silicon and =/usr/local/bin= on Intel (without Homebrew, any folder on your =PATH=).  keel's launchd job (the =.plist= in its =launchd/= folder) names =/opt/homebrew/bin/keel=; fill in your home and, on an Intel Mac, your path as you copy it, then load it so the owner starts at login:
+
+#+begin_src sh
+plist=$(ls launchd/*.plist)
+sed -e "s|HOME|$HOME|" -e "s|/opt/homebrew/bin/keel|$prefix/bin/keel|" "$plist" \
+  > ~/Library/LaunchAgents/"$(basename "$plist")"
+launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/"$(basename "$plist")"
+#+end_src
+
+keel's own =docs/INSTALL.md= explains each of these and how to stop or remove the job.
 
 Check:
 
@@ -44,19 +61,24 @@ Check: =M-x ghostel= opens a working shell.  If ghostel asks to download or buil
 
 ** 3. Clone this repository
 
+Anywhere you like:
+
 #+begin_src sh
-git clone https://github.com/ram-sharan25/customize-agents.git ~/customize-agents
+git clone https://github.com/ram-sharan25/customize-agents.git
+cd customize-agents
 #+end_src
 
-Any place works; the rest of this file says =~/customize-agents=.
+The next step runs from inside the checkout; after it, every command names the checkout as =~/.customize-agents/repo=.
 
 ** 4. Link the skills
 
+From the checkout:
+
 #+begin_src sh
-~/customize-agents/install.sh
+./install.sh
 #+end_src
 
-You should see one =linked= line per skill and folder, =wrote …/config=, and two =copied= lines for the plans directory.  Running it again prints only =kept= lines when everything is already in place.
+The first run prints =linked …= for =~/.customize-agents/repo= and for each skill of each agent it found, =wrote …/config=, and two =copied= lines for the plans directory.  It also prints a =not found <agent>= line for each agent that is not installed, and a =note= that the owner's instruction files were not linked (see [[*Instruction files (optional)][Instruction files]]).  A second run prints only =kept= lines for the config file and the two plans items, and the same =not found= and =note= lines: links that are already right print nothing.
 
 What =install.sh= does (read from the script, and run against a scratch =HOME=):
 
@@ -65,19 +87,19 @@ What =install.sh= does (read from the script, and run against a scratch =HOME=):
 | =~/.customize-agents/repo=              | this checkout: every skill, instruction file and setting names files through it |
 | =~/.customize-agents/config=            | your personal values (below); written only when absent, never overwritten |
 | =<plans>/AGENTS.md=, =<plans>/templates/= | copies of =plans/AGENTS.md= and =plans/templates/=, each only when absent |
-| =~/.claude/skills/<name>=               | =skills/<name>/=, for every skill  |
-| =~/.agents/skills/<name>=               | the same                           |
-| =~/.pi/agent/skills/<name>=             | the same                           |
-| =~/.gemini/config/skills/<name>=        | the same (=agy=)                   |
-| =~/.pi/agent/AGENTS.md=                 | =instructions/pi/AGENTS.md=        |
-| =~/.pi/agent/APPEND_SYSTEM.md=          | =instructions/shared/core.md=      |
+| =~/.claude/skills/<name>=               | =skills/<name>/=, for every skill, when Claude Code is installed |
+| =~/.agents/skills/<name>=               | the same, when Codex is installed  |
+| =~/.pi/agent/skills/<name>=             | the same, when Pi is installed     |
+| =~/.gemini/config/skills/<name>=        | the same, when =agy= is installed  |
 
+- An agent counts as installed when its home folder exists (=~/.claude=; =~/.agents= or =~/.codex=; =~/.pi=; =~/.gemini=) or its command (=claude=, =codex=, =pi=, =agy=) is on your =PATH=.  Install an agent later, then run =install.sh= again.
 - It *never overwrites* a real file or folder.  It prints =skipped <path> (a real file or directory is there)= and goes on; move that thing away and run it again if you want the link.
-- A link that points somewhere else is replaced (=relinked=).
-- It creates the four skill folders and =~/.pi/agent= if they are missing.  That means =~/.claude=, =~/.pi=, =~/.gemini= and =~/.agents= exist afterwards even for agents you never installed, and step 6 then wires them too (a known limitation, see [[file:LIMITATIONS.org][LIMITATIONS.org]]).  Harmless, but those files are then yours to ignore or delete.
+- A skill link that points somewhere else is replaced (=relinked=).
+- It never writes through a link that leads out of your home.  If =~/.customize-agents=, an agent's folder or a skills folder is a link to somewhere outside your home, it says which and stops before changing anything.  A link at =config=, even a broken one, is kept and left alone.  The plans directory is the exception: =PLANS_DIR= may name any place.
+- Each copy is made under a temporary name and renamed into place, so an interrupted run leaves nothing half made; the next run copies it again.
 - Links point at the checkout you ran it from, =~/.customize-agents/repo= included.  Run it from the checkout you mean to keep.
 
-=~/.customize-agents/config= holds =KEY=value= lines (=#= starts a comment, a leading =~/= means your home).  Edit it at any time; nothing rewrites it.
+=~/.customize-agents/config= holds =KEY=value= lines (=#= starts a comment).  Each value is a path that starts with =/= or =~/= (=~/= means your home); any other value is refused by the tools that read it.  Edit it at any time; nothing rewrites it.
 
 | Key                | Default          | Used for                                                                                   |
 |--------------------+------------------+--------------------------------------------------------------------------------------------|
@@ -86,24 +108,42 @@ What =install.sh= does (read from the script, and run against a scratch =HOME=):
 | =KEEL_SRC=         | none             | the keel checkout, for =tests/keel/= only                                                 |
 | =LINEAR_EMACS_DIR= | none             | the =linear-emacs= clone, for =emacs/test-bed/= only                                        |
 
-=~/.customize-agents/repo/scripts/ca-config KEY= prints a value as the tools see it.  The Emacs settings above are =defcustom= variables whose defaults read this file once, at load; a =setq= in your init file still wins.  Change =PLANS_DIR= before running =install.sh= (or run it again after) and the new plans directory gets the templates.
+=~/.customize-agents/repo/scripts/ca-config KEY= prints a value as the tools see it (absolute, no trailing slash).  The Emacs settings above are =defcustom= variables whose defaults read this file once, at load; a =setq= in your init file still wins.  Change =PLANS_DIR= before running =install.sh= (or run it again after) and the new plans directory gets the templates.
 
-What it does *not* do: link Claude's =CLAUDE.md=, =settings.json=, =statusline.sh= or =commands/=, or Pi's =prompts/= and =extensions/=, or copy Pi's =settings.json=.  Those are optional and by hand; see [[*Optional: instructions and settings][below]].
+What it does *not* do: link Claude's =CLAUDE.md= or Pi's =AGENTS.md= and =APPEND_SYSTEM.md= unless you ask (next section), link Claude's =settings.json=, =statusline.sh= or =commands/=, or Pi's =prompts/= and =extensions/=, or copy Pi's =settings.json=.  Those are optional and by hand; see [[*Optional: settings and extensions][below]].
 
 Check:
 
 #+begin_src sh
-ls -l ~/.claude/skills/orca
+ls -l ~/.customize-agents/repo ~/.claude/skills/orca
 #+end_src
 
-It should be a link into =~/customize-agents/skills/orca=.
+The first is a link to your checkout; the second (when Claude Code is installed) a link into its =skills/orca=.
+
+*** Instruction files (optional)
+
+=instructions/= holds the owner's global instructions for their agents: =instructions/shared/core.md= (loaded by every agent), =instructions/claude/CLAUDE.md= (it imports =core.md=) and =instructions/pi/AGENTS.md=.  They are one person's working rules, not settings this repository needs.  =core.md= tells an agent, among other things:
+
+- never to commit, push, reset or rebase unless asked in that very message, and to add no agent name to a commit;
+- to size every answer by a =~~1= / =~~2= / =~~3= marker in your message, and to answer briefly without one;
+- to use the planning workflow only when asked, and where its documents go;
+- to register the code folder with the dashboard before changing files;
+- to install tools under =/opt/=, to keep secrets in Bitwarden and never print them, and to answer =:Q:= / =:I:= tags in pasted notes.
+
+Read them before using them.  To link them (Claude's =~/.claude/CLAUDE.md=, Pi's =~/.pi/agent/AGENTS.md= and =~/.pi/agent/APPEND_SYSTEM.md=, for the agents that are installed):
+
+#+begin_src sh
+~/.customize-agents/repo/install.sh --with-instructions
+#+end_src
+
+A file or link already at any of those paths is kept: =install.sh= never replaces your own instructions.  To use some of the rules, copy them into your own file instead.
 
 ** 5. Configure Emacs
 
-Add this to your init file.  The paths assume the clone from step 3.
+Add this to your init file:
 
 #+begin_src emacs-lisp
-(add-to-list 'load-path (expand-file-name "~/customize-agents/emacs/agent-sessions"))
+(add-to-list 'load-path (expand-file-name "~/.customize-agents/repo/emacs/agent-sessions"))
 (require 'agent-sessions)
 (require 'agent-workflow)
 
@@ -131,7 +171,27 @@ Add this to your init file.  The paths assume the clone from step 3.
 
 =rsr/agent-session-setup= starts the Emacs server if none is running; the hook scripts and the =bin/= commands need it.
 
+Optional settings some keys need:
+
+| Setting                             | Without it                                                                 |
+|-------------------------------------+----------------------------------------------------------------------------|
+| =magit-repository-directories=      | =C-b f= (the sessionizer) lists only repositories that already have a terminal, and Projectile's projects if Projectile is loaded.  Example: =(setq magit-repository-directories '(("~/src" . 2)))= |
+| =rsr/agent-workflow-agents=         | =-a= in the =C-c i w= menu does nothing.  Example: =(setq rsr/agent-workflow-agents '("claude" "pi"))= |
+| =rsr/agent-sessions-linear-org-file= | Linear links open in the Linear app or the browser; see [[file:LIMITATIONS.org][LIMITATIONS]] |
+
 Check: restart Emacs, then =M-x rsr/agent-sessions-list=.  A side window opens on the left titled =*Agent Sessions*= (it reads =No active sessions.= until a terminal exists).  =M-: (server-running-p)= returns =t=.
+
+*** A graphical Emacs and emacsclient
+
+An Emacs started from the Dock, Finder or Spotlight gets only the system =PATH= (=/usr/bin:/bin:/usr/sbin:/sbin=), and Emacs.app keeps =emacsclient= inside the app, so =emacsclient= is often not on that =PATH=.  The scripts look on =PATH=, then in =/Applications/Emacs.app/Contents/MacOS/bin=, =/opt/homebrew/bin= and =/usr/local/bin=, and Emacs hands its own =emacsclient= to every terminal it opens as =EMACSCLIENT=.
+
+Check: =M-: (rsr/agent-sessions--emacsclient)= names a program.  If it says =nil= (Emacs installed somewhere else), add to your init file, with your path:
+
+#+begin_src emacs-lisp
+(setenv "EMACSCLIENT" "/path/to/emacsclient")
+#+end_src
+
+A command that cannot find one says so in one sentence (=emacsclient not found: …; set EMACSCLIENT to its full path=).
 
 ** 6. Wire the hooks
 
@@ -141,7 +201,7 @@ The agents report their status to the dashboard through hook scripts.  Wiring th
 M-x rsr/agent-sessions-install
 #+end_example
 
-It wires each agent whose home folder exists, and says which (after step 4 that is Claude, Pi and =agy= whether or not you installed them), for example =agent-sessions: wired Claude + Pi (server running)=:
+It wires each agent whose home folder exists, and says which, for example =agent-sessions: wired Claude + Pi (server running)=:
 
 | Agent  | Wired when  | File changed                                                           |
 |--------+-------------+------------------------------------------------------------------------|
@@ -152,7 +212,7 @@ It wires each agent whose home folder exists, and says which (after step 4 that 
 
 It only touches its own entries (matched by the forwarder's file name), writes a =.bak= before changing a JSON file, and can be run again at any time, for example after moving the repository.  =C-u M-x rsr/agent-sessions-install= wires all four even where the folder is missing.
 
-Check: the =~/.claude/settings.json= hooks now name =agent-sessions-claude-hook.sh=, as =$HOME/.customize-agents/repo/emacs/agent-sessions/agent-sessions-claude-hook.sh= when that link leads to the loaded package (Claude runs hook commands in a shell, which expands =$HOME=), otherwise by its absolute path.
+Check: the =~/.claude/settings.json= hooks now name =agent-sessions-claude-hook.sh=, as ="$HOME/.customize-agents/repo/emacs/agent-sessions/agent-sessions-claude-hook.sh"= (in JSON, with the quotes escaped) when that link leads to the loaded package.  Claude runs hook commands in a shell, which expands =$HOME=; the quotes keep a home with a space in it one word.  Otherwise the script's own path, shell-quoted.
 
 For Codex's =/orca= command, also run =M-x rsr/agent-orchestration-install-skill= once: it links =skills/orca= into =~/.codex/skills/= and its prompt into =~/.codex/prompts/orca.md=.  =install.sh= does not do this.
 
@@ -163,37 +223,55 @@ For Codex's =/orca= command, also run =M-x rsr/agent-orchestration-install-skill
 
 You should see: a new terminal buffer running Claude Code in that directory, and Emacs asking =Folder for the new agent:=.  Pick =No folder=, or type a name to create a folder in that repository.  On the dashboard a row appears under the repository's heading.  A repository Claude has not run in asks first =Do you trust the contents of this folder?=: answer it in the terminal.  Then type a prompt: the row's glyph turns to running, and when Claude stops it shows that it needs you.
 
-If the row never changes status, the hooks did not reach Emacs: check step 6, and that =emacsclient= is on the =PATH= inside the terminal (=command -v emacsclient=).
+If the row never changes status, the hooks did not reach Emacs: check step 6, and [[*A graphical Emacs and emacsclient][emacsclient]] (inside the terminal, =echo $EMACSCLIENT= should name a program).
 
-* Optional: instructions and settings
+* Optional: settings and extensions
 
-The owner links these by hand, one hop deep (=ln -s=), so that each agent's home points into this repository.  None of them holds a home path; they name files through =~/.customize-agents/repo=.  Read =instructions/shared/core.md= before letting your agents load it: it is the owner's personal rule set.
+The owner links these by hand, one hop deep, so that each agent's home points into this repository.  None of them holds a home path; they name files through =~/.customize-agents/repo=.
 
-| Repository file                     | Linked as                         |
-|-------------------------------------+-----------------------------------|
-| =instructions/claude/CLAUDE.md=     | =~/.claude/CLAUDE.md= (it imports =core.md=) |
-| =settings/claude/statusline.sh=     | =~/.claude/statusline.sh=         |
-| =commands/claude/=                  | =~/.claude/commands=              |
-| =prompts/pi/=                       | =~/.pi/agent/prompts=             |
+#+begin_src sh
+ln -s ~/.customize-agents/repo/settings/claude/statusline.sh ~/.claude/statusline.sh
+ln -s ~/.customize-agents/repo/commands/claude ~/.claude/commands
+ln -s ~/.customize-agents/repo/prompts/pi ~/.pi/agent/prompts
+#+end_src
 
-Pi's settings are copied, not linked: =cp settings/pi/settings.example.json ~/.pi/agent/settings.json= when you have none.  Pi writes into that file itself (a =deviceId=, the changelog versions it has shown), so a link would put Pi's state into this repository; =settings/pi/settings.json= is ignored by git for that reason.
+=commands/claude/profile.md= (Claude's =/profile=) runs a =profile= program that is not in this repository; without it that one command fails, and the others work.
 
-Do not link =settings/claude/settings.json= as is: it is the owner's whole configuration (their model, plugins, a =rex= hook and Orca's hook).  Step 6 writes the hooks you need into your own =~/.claude/settings.json=.  Do not link =extensions/pi/= either: =M-x rsr/agent-sessions-install= copies the Pi hook into =~/.pi/agent/extensions/=, and a link there would make it overwrite this repository's older copy (see LIMITATIONS).
+Pi's settings are copied, not linked:
+
+#+begin_src sh
+[ -e ~/.pi/agent/settings.json ] || cp ~/.customize-agents/repo/settings/pi/settings.example.json ~/.pi/agent/settings.json
+#+end_src
+
+Pi writes into that file itself (a =deviceId=, the changelog versions it has shown), so a link would put Pi's state into this repository; =settings/pi/settings.json= is ignored by git for that reason.  The example lists the npm package =pi-autoname= under =packages=, which Pi fetches; remove that line if you do not want it.
+
+Pi extensions: link the ones you want one file at a time, with =lib/= (the code they share; Pi does not load it as an extension).  For example =explore-session.ts= (Pi's =report_to_parent= tool, used by =explore-session=) and =todos.ts=:
+
+#+begin_src sh
+mkdir -p ~/.pi/agent/extensions
+for f in lib explore-session.ts todos.ts; do
+  ln -s ~/.customize-agents/repo/extensions/pi/"$f" ~/.pi/agent/extensions/"$f"
+done
+#+end_src
+
+Do not link the whole =extensions/pi/= folder as =~/.pi/agent/extensions=: =M-x rsr/agent-sessions-install= copies the Pi hook into that folder, and through such a link it would overwrite this repository's older copy (see LIMITATIONS).
+
+Do not link =settings/claude/settings.json= as is: it is the owner's whole configuration (their model, plugins, a =rex= hook and Orca's hook).  Step 6 writes the hooks you need into your own =~/.claude/settings.json=.
 
 * Checking the whole repository
 
 #+begin_src sh
-~/customize-agents/tests/run.sh
+~/.customize-agents/repo/tests/run.sh
 #+end_src
 
-It runs the skill-text checks, the shell tests and the ERT tests in a batch Emacs, and ends with =SUITE: PASS=.  It expects Emacs at =/Applications/Emacs.app= (=EMACS_BIN= overrides) and packages in =~/.emacs.d/elpa=.
+It runs the skill-text checks, the shell tests and the ERT tests in a batch Emacs, and ends with =SUITE: PASS=.  It uses =EMACS_BIN= if set, else =emacs= on your =PATH=, else =/Applications/Emacs.app=, and the package directory =EMACS_PACKAGE_DIR= if set, else =~/.emacs.d/elpa=, else =~/.config/emacs/elpa=.  When something is missing (no Emacs, an Emacs older than 29, no package directory, magit not installed in it) it says so in one sentence and skips the ERT tests.
 
-The keel acceptance scripts (=bash tests/keel/<name>.sh=) start their own keel owner and Emacs; they read the keel checkout from =$KEEL_SRC=, else =KEEL_SRC= in =~/.customize-agents/config=, and =KEEL_BIN= (default =$KEEL_SRC/target/release/keel=).  See [[file:../tests/keel/acceptance.org][acceptance.org]].
+The keel acceptance scripts (=bash tests/keel/<name>.sh=) start their own keel owner and Emacs; they find Emacs the same way (the graphical pass needs an Emacs.app), read the keel checkout from =$KEEL_SRC=, else =KEEL_SRC= in =~/.customize-agents/config=, and =KEEL_BIN= (default =$KEEL_SRC/target/release/keel=).  See [[file:../tests/keel/acceptance.org][acceptance.org]].
 
 * Updating
 
-1. =git -C ~/customize-agents pull=
-2. =~/customize-agents/install.sh=, to link any new skill.  It leaves your =config= and your plans directory as they are.
+1. =git -C ~/.customize-agents/repo pull=
+2. =~/.customize-agents/repo/install.sh=, to link any new skill.  It leaves your =config= and your plans directory as they are.
 3. Restart Emacs.  Loading new code into a running Emacs can skip one-time database steps; a restart is the supported way.
 4. If the hook scripts or event lists changed: =M-x rsr/agent-sessions-install= again.
 
@@ -203,16 +281,16 @@ Restarting Emacs does not end the terminals: they are picked up again (see [[fil
 
 1. =M-x rsr/agent-sessions-uninstall=: removes the hook entries from Claude, Codex and agy, and deletes the copied Pi extension.  It says what it removed.
 2. Remove the lines from step 5 and restart Emacs.
-3. Remove the skill links (only links that point into this repository):
+3. Remove the links into this checkout (only links that point into it, wherever you cloned it; anything else is left):
    #+begin_src sh
-   repo=$HOME/customize-agents
-   for d in ~/.claude/skills ~/.agents/skills ~/.pi/agent/skills ~/.gemini/config/skills; do
-     for l in "$d"/*; do
-       [ -L "$l" ] && case "$(readlink "$l")" in "$repo"/*) rm "$l";; esac
-     done
-   done
-   for l in ~/.pi/agent/AGENTS.md ~/.pi/agent/APPEND_SYSTEM.md; do
-     [ -L "$l" ] && case "$(readlink "$l")" in "$repo"/*) rm "$l";; esac
+   repo=$(readlink ~/.customize-agents/repo)
+   phys=$(cd "$repo" && pwd -P)
+   for l in ~/.claude/skills/* ~/.agents/skills/* ~/.pi/agent/skills/* ~/.gemini/config/skills/* \
+            ~/.codex/skills/* ~/.codex/prompts/orca.md ~/.pi/agent/extensions/* \
+            ~/.claude/CLAUDE.md ~/.claude/statusline.sh ~/.claude/commands \
+            ~/.pi/agent/AGENTS.md ~/.pi/agent/APPEND_SYSTEM.md ~/.pi/agent/prompts; do
+     [ -L "$l" ] || continue
+     case "$(readlink "$l")" in "$repo"/*|"$phys"/*) rm "$l" && echo "removed $l" ;; esac
    done
    #+end_src
 4. Remove =~/.customize-agents= (the checkout link and your =config=).  Your plans directory is yours; it stays.

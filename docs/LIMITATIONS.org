@@ -5,7 +5,7 @@ What this repository does not do, what has not been checked, and what is tied to
 * Platform
 
 - *macOS only.*  keel runs only on macOS (it uses macOS system calls and launchd), and the dashboard's default keel socket is =~/Library/Application Support/keel/keel.sock= (=rsr/agent-keel-socket=, or =KEEL_SOCKET=).  Linux and Windows are not supported.
-- *keel at login comes from launchd.*  The job in keel's repository expects the binary at =/opt/homebrew/bin/keel= (an Apple silicon Homebrew path); elsewhere, edit the plist.
+- *keel at login comes from launchd.*  The job in keel's repository expects the binary at =/opt/homebrew/bin/keel= (an Apple silicon Homebrew path); on an Intel Mac or elsewhere, your copy of the plist must name your path (INSTALL.org, step 1, does this with =sed=).
 - *Emacs 29 or later.*  The dashboard needs Emacs's built-in SQLite.  Only Emacs 29.4 has been used.
 - *keel is the only backend documented.*  The code still has =vterm=, =eat= and =ghostel= backends (=rsr/agent-sessions-terminal=; =vterm= is its default), but terminals then die with Emacs, and those backends are not covered here.
 
@@ -42,11 +42,10 @@ What this repository does not do, what has not been checked, and what is tied to
 - =rsr/agent-sessions-restore-previous= does nothing under keel but print a message; use =R=.
 - Mail reaches Pi and =agy= only when they sit at their prompt; only Claude and Codex take mail mid-turn (Claude: all of it, when its composer is safe; Codex: questions, answers, blocked and done).
 - Spawning pre-trusts the directory for Claude and Codex only; Pi and =agy= are not pre-trusted.
-- =install.sh= creates =~/.claude=, =~/.pi= and =~/.gemini= (and =~/.agents=) even for agents you do not have, so =M-x rsr/agent-sessions-install= then wires hooks and creates =~/.claude/settings.json=, =~/.pi/agent/extensions/agent-sessions-pi-hook.ts= and =~/.gemini/config/hooks.json= for them.  Harmless; delete what you do not want.  =C-u M-x rsr/agent-sessions-install= forces all four.
+- =install.sh= links skills only for agents it finds (home folder, or command on =PATH=).  An agent installed later gets its skills when you run =install.sh= again; =M-x rsr/agent-sessions-install= likewise wires only agents whose folder exists (=C-u= forces all four).
 - =extensions/pi/agent-sessions-pi-hook.ts= is an older copy of the Pi hook, without the held-events spool.  The current one is =emacs/agent-sessions/agent-sessions-pi-hook.ts=, installed by =M-x rsr/agent-sessions-install=.  Do not link =extensions/pi/= as =~/.pi/agent/extensions=: the installer would write through the link and change this repository's file.
 - Codex's =/orca= command needs =M-x rsr/agent-orchestration-install-skill=; =install.sh= does not do it.
 - Fork detection is a guess and works for Claude only; =B= sets a parent by hand.  =b= (branch) has no command for =agy=.
-- =emacs-agent help= prints its usage and then the first lines of a comment, cut off mid-sentence.
 - The design notes, =emacs/agent-sessions/CLAUDE.md=, are partly out of date: they still mention a dashboard key =f= (not bound), vterm/eat as the terminals, and a wiring file =../agent-session-config.el= that does not exist, and a Claude hook forwarder outside the repository (it is =agent-sessions-claude-hook.sh=, in it).  The code wins where they differ.
 
 * Tied to the owner's setup
@@ -56,14 +55,23 @@ No file here holds the owner's home path, user name or a device id.  Personal pa
 | Where                                                   | What                                                                                   | Change                                                   |
 |---------------------------------------------------------+----------------------------------------------------------------------------------------+----------------------------------------------------------|
 | =~/.customize-agents/= is fixed                         | the link and the config file are always under your home; =$XDG_CONFIG_HOME= is not read, because agents read the path literally from skill text | nothing                                                  |
-| =instructions/shared/core.md=                           | the owner's personal rules (Bitwarden for secrets, installs under =/opt/=, the depth ladder, never committing) | read it before letting your agents load it               |
+| =instructions/=                                         | the owner's personal rules (never committing, the depth ladder, installs under =/opt/=, Bitwarden for secrets, tagged notes); linked only with =install.sh --with-instructions= | read them first (INSTALL.org, "Instruction files")       |
 | =settings/claude/settings.json=                         | the owner's whole Claude setup: model, plugins (=caveman=, =pyright-lsp=, =typescript-lsp=), a =rex= session-start hook and Orca's =~/.orca/agent-hooks/claude-hook.sh= | do not link it as is; run =M-x rsr/agent-sessions-install= instead |
+| =settings/pi/settings.example.json=                     | lists the npm package =pi-autoname=, which Pi fetches                                  | remove it from your copy if unwanted                     |
 | =commands/claude/profile.md=                            | calls a =profile= command that is not in this repository                               | drop it                                                  |
 | The owner's Emacs config, =~/.emacs.d/=                 | *not in this repository.*  It binds the =C-c i= keys, sets keel as the backend, and calls =rsr/agent-session-setup=.  INSTALL.org gives the equivalent lines. | use INSTALL.org's lines |
+| =carve-work=                                            | writes Org files in the owner's notes layout: =NOTES_DIR/Areas/<Area>/=, =Archives/=, =:ID:= and =:CREATED:= properties | set =NOTES_DIR=; the layout itself is fixed              |
+| =rsr/agent-sessions-linear-org-file=                    | =NOTES_DIR/output/linear.org= with =ID-LINEAR= properties, as the owner's =linear-emacs= pull writes it | set it, or Linear links open in the app or browser       |
 | =emacs/test-bed/init.el=                                | the Linear part loads only when =LINEAR_EMACS_DIR= is set, and reads its key as =my/linear-key= from =~/.emacs.d/secrets.el.gpg= | set both, or leave it off                                |
-| =tests/=                                                | Emacs at =/Applications/Emacs.app=, packages in =~/.emacs.d/elpa=; the keel tests need =KEEL_SRC= (environment or config) | set =EMACS_BIN=, =KEEL_SRC= / =KEEL_BIN=                  |
+| =tests/=                                                | Emacs from =EMACS_BIN=, =PATH= or =/Applications/Emacs.app=; packages from =EMACS_PACKAGE_DIR=, =~/.emacs.d/elpa= or =~/.config/emacs/elpa=, installed by =package.el= (straight.el, elpaca and the like are not read); the keel tests need =KEEL_SRC= and, for the graphical pass, an Emacs.app | set =EMACS_BIN=, =EMACS_PACKAGE_DIR=, =KEEL_SRC= / =KEEL_BIN= |
 | Dashboard data                                          | =~/.emacs.d/agent-sessions.db= and =~/.emacs.d/agent-sessions-spool/= (under =user-emacs-directory=) | nothing; they follow your Emacs directory |
-| =rsr/agent-sessions-linear-org-file=                    | =NOTES_DIR/output/linear.org=, the layout the owner's Linear pull writes               | set it, or ignore Linear links                           |
+
+What a new user still sets up by hand (INSTALL.org says how):
+
+- =emacsclient= for an Emacs started from the Dock, when it is not in =/Applications/Emacs.app=, =/opt/homebrew/bin= or =/usr/local/bin=: =(setenv "EMACSCLIENT" …)=.
+- =magit-repository-directories=, for =C-b f= to list repositories without a terminal; =rsr/agent-workflow-agents=, for =-a= in the workflow menu.
+- =<plans>/<repo>/= once per repository, for =explore-session= to file an exploration outside a task without asking.
+- Pi extensions (=explore-session.ts=, =todos.ts=, with =lib/=), Claude's =statusline.sh= and =commands/=, Pi's =prompts/= and =settings.json=: linked or copied by hand.
 
 Pi writes =deviceId= and the changelog versions it has shown into =~/.pi/agent/settings.json=, through a link if there is one, so that file is not tracked: =settings/pi/settings.example.json= is the starting point, and =settings/pi/settings.json= is ignored.  =extensions/pi/requirements-plan/index.ts.disabled= is switched off.
 

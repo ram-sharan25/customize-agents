@@ -15,12 +15,13 @@ Everything that customizes my coding agents (Claude Code, Pi, Codex, Antigravity
 
 You need macOS, Emacs 29 or later, the ghostel and magit packages, keel running, and at least one agent CLI.  [[file:docs/INSTALL.org][INSTALL.org]] has every step and a check for each one.  In short:
 
-1. Install keel and start its owner (keel's =docs/INSTALL.md=).
-2. Clone this repository and link the skills:
+1. Build keel and start its owner ([[file:docs/INSTALL.org::*1. Build and start keel][INSTALL, step 1]]).
+2. Clone this repository anywhere and link the skills:
    #+begin_src sh
-   git clone https://github.com/ram-sharan25/customize-agents.git ~/customize-agents
-   ~/customize-agents/install.sh
+   git clone https://github.com/ram-sharan25/customize-agents.git
+   cd customize-agents && ./install.sh
    #+end_src
+   It links your checkout as =~/.customize-agents/repo=, which everything else names.  My own instruction files (my working rules for agents) are linked only with =--with-instructions=; read [[file:docs/INSTALL.org::*Instruction files (optional)][what they say]] first.
 3. Add the [[file:docs/INSTALL.org::*5. Configure Emacs][Emacs lines]] to your init file and restart Emacs.
 4. =M-x rsr/agent-sessions-install= once, to wire the hooks.
 5. =M-x rsr/agent-sessions-list= opens the dashboard; =M-x rsr/agent-keel-claude= opens Claude Code in a new terminal and adds its row.
@@ -39,7 +40,7 @@ You need macOS, Emacs 29 or later, the ghostel and magit packages, keel running,
 
 | Path                                   | What                                                                                   |
 |----------------------------------------+----------------------------------------------------------------------------------------|
-| =install.sh=                           | Links every skill into each agent's skill folder, and two Pi instruction files; makes =~/.customize-agents/repo= (a link to this checkout) and =~/.customize-agents/config= (personal values), and seeds the plans directory from =plans/=. |
+| =install.sh=                           | Links every skill into each installed agent's skill folder (and, with =--with-instructions=, my instruction files); makes =~/.customize-agents/repo= (a link to this checkout) and =~/.customize-agents/config= (personal values), and seeds the plans directory from =plans/=. |
 | =scripts/ca-config=                    | Prints one value of =~/.customize-agents/config=, with its default.                  |
 | =plans/=                               | The planning workflow's templates and workspace =AGENTS.md=, copied into the plans directory by =install.sh=. |
 | =emacs/agent-sessions/=                | The dashboard (=agent-sessions.el=), the keel backend (=agent-sessions-keel*.el=), held events (=agent-sessions-spool.el=), the workflow keys (=agent-workflow.el=), the hook scripts and their ERT tests. |

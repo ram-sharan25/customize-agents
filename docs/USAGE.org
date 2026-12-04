@@ -205,6 +205,8 @@ It fails loudly (non-zero exit and a message) outside a dashboard terminal or wh
 
 Ask an agent to "open a new session to explore X".  The =explore-session= skill writes a short brief, then opens a child through =agent-launch=: a new terminal nested under the parent's row on the dashboard, with the brief attached.  It needs the parent to run in a dashboard terminal; with no Emacs answering, nothing opens.
 
+Where the child writes: inside a planning task, that task's =artifacts/= folder.  Otherwise the repository's project in the plans directory, =<plans>/<repo>/artifacts/explorations/=, and only if =<plans>/<repo>/= already exists (the repository's name, lower case); without it the agent asks you where to write.  Create the folder once per repository to skip that question: =mkdir -p "$(~/.customize-agents/repo/scripts/ca-config PLANS_DIR)/<repo>"=.
+
 When the child is done ("report back"), its summary appears under the *parent's* row labelled "ready to bring in".  Press =y= on the parent's row to bring it in.  Details: [[file:../skills/explore-session/SKILL.md][skills/explore-session/SKILL.md]].
 
 * The planning workflow
