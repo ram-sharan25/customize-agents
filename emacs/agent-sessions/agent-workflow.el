@@ -410,16 +410,23 @@ splitting it."
   (rsr/agent-workflow--select-main-window)
   (if (equal kind "code") (magit-status dir) (dired dir)))
 
+(declare-function rsr/agent-jump--open-from "agent-jump" (kind &optional all))
+
 (defun rsr/agent-workflow-open-folder (kind)
   "Open the KIND folder of the thing at point: code in magit, plans in dired.
-With several code folders (a task spanning repositories), ask which one; never
-pick for the user.  With none on a session row, offer to assign one and open
-it; with none on a heading, say so and open nothing."
-  (let* ((dirs (rsr/agent-workflow--folders-at-point kind))
+The workspace jump's lookup comes first, as `C-c s c' and `C-c s p' do it
+from the same line; then the folders the sessions here registered.  With
+several, ask which one; never pick for the user.  With none on a session
+row, offer to assign one and open it; with none on a heading, say so and
+open nothing."
+  (require 'agent-jump)
+  (let* ((jumped (rsr/agent-jump--open-from (if (equal kind "plans") "plan" kind)))
+         (dirs (unless jumped (rsr/agent-workflow--folders-at-point kind)))
          (dir (if (cdr dirs)
                   (completing-read (format "Open which %s folder? " kind) dirs nil t)
                 (car dirs))))
     (cond
+     (jumped)
      (dir (rsr/agent-workflow--open-dir kind dir))
      ((rsr/agent-workflow--row-session)
       (when-let* ((dir (rsr/agent-workflow-assign-folder kind)))
@@ -429,15 +436,23 @@ it; with none on a heading, say so and open nothing."
                (if (equal kind "code") "code" "Plans")
                (if (equal kind "code") "C" "P"))))))
 
+(defun rsr/agent-workflow-open-terminal ()
+  "Go to a shell of the thing at point, as `C-c s t' finds one."
+  (require 'agent-jump)
+  (unless (rsr/agent-jump--open-from "terminal")
+    (message "No terminal here; `+' opens one")))
+
 (defun rsr/agent-workflow-open-menu ()
-  "Open the code (`c', in magit) or Plans folder (`p', in dired) at point.
-`C' and `P' assign one to the session at point first, even when it has one."
+  "Open the code (`c', in magit) or Plans folder (`p', in dired) at point,
+or go to its shell (`t').  `C' and `P' assign a folder to the session at
+point first, even when it has one."
   (interactive)
   (pcase (read-char-choice
-          "Open: [c] code in magit  [p] Plans in dired  [C/P] assign then open  "
-          '(?c ?p ?C ?P ?q ?\C-g))
+          "Open: [c] code in magit  [p] Plans in dired  [t] terminal  [C/P] assign then open  "
+          '(?c ?p ?t ?C ?P ?q ?\C-g))
     (?c (rsr/agent-workflow-open-folder "code"))
     (?p (rsr/agent-workflow-open-folder "plans"))
+    (?t (rsr/agent-workflow-open-terminal))
     ((and key (or ?C ?P))
      (let ((kind (if (eq key ?C) "code" "plans")))
        (when-let* ((dir (rsr/agent-workflow-assign-folder kind)))

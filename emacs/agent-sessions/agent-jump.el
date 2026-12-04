@@ -190,7 +190,7 @@ the session keys, folder ids and main checkouts of the place's three levels,
 
 ;;;; Links and kinds
 
-(defconst rsr/agent-jump-kinds '("plan" "code" "agent" "agenda" "note" "other")
+(defconst rsr/agent-jump-kinds '("plan" "code" "agent" "terminal" "agenda" "note" "other")
   "The kinds a jump lists, in the order the keys name them.")
 
 (defun rsr/agent-jump--dashboard-kinds ()
@@ -360,12 +360,13 @@ From a directory PLACE, only the code folders in one of its workspaces."
         (t "not running")))
 
 (defun rsr/agent-jump--entry-candidate (entry)
-  "The live ENTRY as an agent candidate, timed by when it was last viewed."
+  "The live ENTRY as a candidate, timed by when it was last viewed.
+An agent has a session id; a terminal without one is a shell, of kind terminal."
   (let* ((session (plist-get entry :session))
          (buf (plist-get session :buffer))
          (sid (plist-get session :agent-session-id))
          (viewed (buffer-local-value 'rsr/agent-session--viewed-at buf)))
-    (list :kind "agent" :buffer buf
+    (list :kind (if sid "agent" "terminal") :buffer buf
           :label (or (plist-get entry :title) (buffer-name buf))
           :link (and sid (format "agent-session:%s::%s::%s"
                                  (plist-get session :agent-type) sid
@@ -373,7 +374,7 @@ From a directory PLACE, only the code folders in one of its workspaces."
                                   (or (plist-get session :worktree-path)
                                       (buffer-local-value 'default-directory buf)))))
           :source 'live
-          :status (rsr/agent-jump--status-word (plist-get session :status))
+          :status (and sid (rsr/agent-jump--status-word (plist-get session :status)))
           :time (and viewed (float-time viewed)))))
 
 (defun rsr/agent-jump--folder-sessions (id)
@@ -608,24 +609,31 @@ An attachment's visit is stamped after it opens: a failed open stamps none."
 
 ;;;; The jump
 
-(defun rsr/agent-jump (kind &optional all)
+(defun rsr/agent-jump--open-from (kind &optional all)
   "Open a thing of KIND from the nearest level that has one, or from every
-level with ALL.  One thing opens at once; several are listed to choose from."
+level with ALL; nil when there is none, else non-nil.  One thing opens at
+once; several are listed to choose from."
   (let* ((rsr/agent-jump--registered (rsr/agent-jump--read-registrations))
          (rsr/agent-jump--entries (rsr/agent-jump--live-entries))
          (groups (rsr/agent-jump--levels (rsr/agent-jump--place) kind all)))
-    (cond
-     ((null groups) (message "Nothing attached here"))
-     ((and (null (cdr groups)) (null (cddr (car groups))))
-      (rsr/agent-jump--open (cadr (car groups))))
-     (t (rsr/agent-jump--open
+    (when groups
+      (rsr/agent-jump--open
+       (if (and (null (cdr groups)) (null (cddr (car groups))))
+           (cadr (car groups))
          (rsr/agent-jump--read
           "Open: "
           (mapcar (lambda (group)
                     (cons (car group)
                           (mapcar (lambda (c) (cons (rsr/agent-jump--line c) c)) (cdr group))))
                   groups)
-          #'rsr/agent-jump--annotation))))))
+          #'rsr/agent-jump--annotation)))
+      t)))
+
+(defun rsr/agent-jump (kind &optional all)
+  "Open a thing of KIND from the nearest level that has one, or from every
+level with ALL.  One thing opens at once; several are listed to choose from."
+  (unless (rsr/agent-jump--open-from kind all)
+    (message "Nothing attached here")))
 
 ;;;; Attaching and editing
 
@@ -746,8 +754,8 @@ agent, ask for the workspace, folder or session to attach it to."
 ;;; Keys -------------------------------------------------------------------
 
 (defconst rsr/agent-jump--letters
-  '(("p" "plan") ("c" "code") ("a" "agent") ("g" "agenda") ("n" "note") ("o" "other")
-    ("s" nil))
+  '(("p" "plan") ("c" "code") ("a" "agent") ("t" "terminal") ("g" "agenda") ("n" "note")
+    ("o" "other") ("s" nil))
   "Key and kind of each jump command; the nil kind is everything.")
 
 (defvar-keymap rsr/agent-jump-map

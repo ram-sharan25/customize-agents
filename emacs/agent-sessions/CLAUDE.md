@@ -1076,6 +1076,18 @@ ends the review.
 other thing that belongs to where the cursor is. Like `agent-workflow.el` it only uses
 the dashboard, and it draws nothing on it.
 
+**`t` is a shell, `a` an agent: the session id tells them apart.** A live
+terminal with no agent session id is kind `terminal`, so `C-c s t` goes to an
+existing shell and `C-c s a` lists only agents. An agent before its first
+hook has no id yet and briefly counts as a terminal.
+
+**`O c`, `O p` and `O t` use the jump's lookup.** From a dashboard line they
+call `rsr/agent-jump--open-from`, so `O` and `C-c s` find the same things from
+the same line. `O c`/`O p` fall back to their own lookup (the registered
+folders below, and a heading's own repository) when the jump finds nothing,
+then to assigning on a session row. `agent-workflow.el` requires
+`agent-jump` at call time, since `agent-jump` already requires it.
+
 **A workspace is the git main checkout of the cursor's directory.** It is
 read from `.git` with `rsr/agent-sessions--checkout`, never by running git. A
 session in no checkout (a workflow stage in its Plans folder, a shell in

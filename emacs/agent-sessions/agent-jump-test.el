@@ -584,6 +584,25 @@ Afterwards the database must hold the same tables, schema version 3 and the
                                          "agent-session:claude::sid2::/elsewhere/")
             (should (= 1 (length (with-sid "sid2" (agents at-s1)))))))))))
 
+;; A shell is a live terminal with no session id: `t' lists it and `a' does not.
+(ert-deftest rsr/agent-jump-terminals-are-not-agents ()
+  (rsr/agent-jump-test--with-db
+    (rsr/agent-jump-test--with-dirs (w)
+      (let* ((w (rsr/agent-jump-test--checkout w))
+             (f (plist-get (rsr/agent-sessions--folder-create "F" w) :id))
+             (at-f (list :folders (list f))))
+        (rsr/agent-jump-test--with-live w '(("t1" "sid1" running) ("t2" nil idle))
+          (dolist (entry entries)
+            (rsr/agent-sessions--folder-set (plist-get entry :session) f))
+          (cl-flet ((bufs (kind) (mapcar (lambda (c) (plist-get c :buffer))
+                                         (rsr/agent-jump-test--candidates at-f kind)))
+                    (buf (n) (plist-get (plist-get (nth n entries) :session) :buffer)))
+            (should (equal (list (buf 0)) (bufs "agent")))
+            (should (equal (list (buf 1)) (bufs "terminal")))
+            (should-not (plist-get (car (rsr/agent-jump-test--candidates at-f "terminal"))
+                                   :status))
+            (should (= 2 (length (bufs nil))))))))))
+
 (ert-deftest rsr/agent-jump-code-lists-the-main-checkout-last ()
   (rsr/agent-jump-test--with-db
     (rsr/agent-jump-test--with-dirs (w r c)
@@ -1067,7 +1086,8 @@ Afterwards the database must hold the same tables, schema version 3 and the
   (should (eq 'rsr/agent-jump-edit (keymap-lookup rsr/agent-jump-map "e")))
   (should-not (keymap-lookup rsr/agent-jump-all-map "l"))
   (should-not (keymap-lookup rsr/agent-jump-all-map "e"))
-  (pcase-dolist (`(,key ,name) '(("p" "plan") ("c" "code") ("a" "agent") ("g" "agenda")
+  (pcase-dolist (`(,key ,name) '(("p" "plan") ("c" "code") ("a" "agent") ("t" "terminal")
+                                 ("g" "agenda")
                                  ("n" "note") ("o" "other") ("s" "everything")))
     (should (eq (intern (concat "rsr/agent-jump-" name)) (keymap-lookup rsr/agent-jump-map key)))
     (should (eq (intern (concat "rsr/agent-jump-all-" name))
