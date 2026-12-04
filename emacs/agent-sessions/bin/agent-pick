@@ -1,0 +1,285 @@
+#!/usr/bin/env python3
+"""Pick the agent, model and effort for one piece of work, from what each
+family's plan has left.
+
+  agent-pick --strength N [--trait T]... [--avoid FAMILIES] [--only FAMILIES]
+             [--agent NAME] [--catalog FILE] [--explain]
+
+  --strength  how capable the model must be, 1 to 5 (the caller judges it):
+              1 reading or bulk edits, 3 ordinary coding, 5 hard design or a
+              careful review
+  --trait     a quality the model must have: coding, reasoning,
+              low-hallucination, long-context (repeatable)
+  --avoid     families not to use, e.g. the one that wrote the work under
+              review; comma-separated agent (claude, pi, agy) or family
+              (anthropic, openai, google) names
+  --only      use only these families, same names
+  --agent     the caller named this agent: pick its model and effort, and
+              refuse when --avoid or --only rule it out
+  --explain   also print every option and why it was or was not chosen
+
+On a pick it prints agent-launch's flags on stdout, e.g.
+  --agent pi --model openai-codex/gpt-6.2-astra --effort high
+and the reason on stderr.  It never falls back silently:
+
+  exit 3  nothing fits; the reasons are on stderr, the user decides
+  exit 5  no fresh quota reading for a family that could be picked
+          (CodexBar not running, its snapshot old, or a window missing)
+  exit 2  bad arguments or catalog
+
+The choice is the cheapest option (price x effort_cost) that is strong
+enough, has every trait, is allowed by --avoid/--only/--agent, and whose
+quota provider has at least min_left_percent of its session and week left.
+Ties go to the stronger option, then to catalog order, so the same inputs
+give the same answer.
+
+Quota is read from the CodexBar app's widget snapshot, which the app
+refreshes on its own; nothing here calls a provider.  Only the providers of
+options that could win are read, so a family that is filtered out or too
+weak never blocks a pick.  The catalog is --catalog, or $AGENT_MODELS, or
+~/.customize-agents/agent-models.json (install.sh copies the example); only
+when that file is absent altogether is the repository's example used.
+"""
+
+import argparse
+import datetime as dt
+import json
+import os
+import sys
+
+TRAITS = ("coding", "reasoning", "low-hallucination", "long-context")
+SNAPSHOT = os.path.expanduser(
+    "~/Library/Group Containers/Y5PE65HELJ.com.steipete.codexbar/widget-snapshot.json")
+HERE = os.path.dirname(os.path.realpath(__file__))
+EXAMPLE = os.path.join(os.path.dirname(HERE), "agent-models.example.json")
+# A reading dated a little ahead is clock skew; more than this is a clock
+# that was wrong when CodexBar wrote it, and its age cannot be trusted.
+FUTURE_SKEW_MINUTES = 5
+NO_READING = 5
+
+
+def die(msg, code=2):
+    print(f"agent-pick: {msg}", file=sys.stderr)
+    sys.exit(code)
+
+
+def names(flag, value):
+    """None when the flag was not given; a given flag must name something."""
+    if value is None:
+        return None
+    out = {n.strip() for n in value.split(",") if n.strip()}
+    if not out:
+        die(f"{flag} names no family")
+    return out
+
+
+def catalog_path(arg):
+    if arg:
+        return arg
+    if os.environ.get("AGENT_MODELS"):
+        return os.environ["AGENT_MODELS"]
+    personal = os.path.expanduser("~/.customize-agents/agent-models.json")
+    # lexists: a link whose target is gone is a configured catalog that
+    # cannot be read, not an absent one, and must not fall back.
+    return personal if os.path.lexists(personal) else EXAMPLE
+
+
+def load_catalog(path):
+    try:
+        with open(path) as f:
+            cat = json.load(f)
+    except (OSError, ValueError) as e:
+        die(f"cannot read catalog {path}: {e}")
+
+    def bad(why):
+        die(f"catalog {path}: {why}")
+
+    if not isinstance(cat, dict) or not isinstance(cat.get("models"), list):
+        bad("needs a models list")
+    effort_cost = cat.get("effort_cost")
+    if not isinstance(effort_cost, dict):
+        bad("needs an effort_cost object")
+    for i, m in enumerate(cat["models"]):
+        where = f"model {i + 1}"
+        if not isinstance(m, dict):
+            bad(f"{where} is not an object")
+        for key in ("agent", "family", "quota", "model"):
+            v = m.get(key)
+            if not isinstance(v, str) or not v or any(c.isspace() for c in v):
+                bad(f"{where}: {key} must be a non-empty string without spaces")
+        if not isinstance(m.get("price"), (int, float)):
+            bad(f"{where} ({m['model']}): price must be a number")
+        efforts = m.get("efforts")
+        if not isinstance(efforts, dict) or not efforts:
+            bad(f"{where} ({m['model']}): efforts must name at least one level")
+        for eff, strength in efforts.items():
+            if any(c.isspace() for c in eff) or not eff:
+                bad(f"{where} ({m['model']}): bad effort name {eff!r}")
+            if not isinstance(strength, int) or not 1 <= strength <= 5:
+                bad(f"{where} ({m['model']}): strength for {eff} must be 1 to 5")
+            if eff not in effort_cost:
+                bad(f"{where} ({m['model']}): effort {eff} has no effort_cost")
+        if not isinstance(m.get("traits", []), list):
+            bad(f"{where} ({m['model']}): traits must be a list")
+    return cat
+
+
+def week_used(entry):
+    """CodexBar puts the weekly window in `secondary', except for providers
+    (antigravity) that only list it among `usageRows'."""
+    sec = entry.get("secondary")
+    if isinstance(sec, dict) and isinstance(sec.get("usedPercent"), (int, float)):
+        return sec["usedPercent"]
+    for row in entry.get("usageRows") or []:
+        if (isinstance(row, dict) and "weekly" in str(row.get("id", ""))
+                and isinstance(row.get("percentLeft"), (int, float))):
+            return 100 - row["percentLeft"]
+    return None
+
+
+def reading(entry, max_age, now):
+    """(session_left, week_left), or a string saying why it is unusable."""
+    try:
+        updated = dt.datetime.fromisoformat(str(entry["updatedAt"]).replace("Z", "+00:00"))
+    except (KeyError, ValueError):
+        return "no usable update time"
+    if updated.tzinfo is None:
+        return "update time has no time zone"
+    age = (now - updated).total_seconds() / 60
+    if age > max_age:
+        return f"reading is {age:.0f} min old (limit {max_age})"
+    if age < -FUTURE_SKEW_MINUTES:
+        return f"reading is dated {-age:.0f} min in the future"
+    primary = entry.get("primary")
+    session = primary.get("usedPercent") if isinstance(primary, dict) else None
+    if not isinstance(session, (int, float)):
+        return "reading has no session window"
+    week = week_used(entry)
+    if week is None:
+        return "reading has no week window"
+    return (100 - session, 100 - week)
+
+
+def readings(snapshot, wanted, max_age, now):
+    """provider -> reading for each wanted provider; malformed entries for
+    other providers are never looked at."""
+    entries = snapshot.get("entries") if isinstance(snapshot, dict) else None
+    out = {}
+    for e in entries if isinstance(entries, list) else []:
+        if isinstance(e, dict) and e.get("provider") in wanted:
+            out[e["provider"]] = reading(e, max_age, now)
+    return out
+
+
+def main():
+    p = argparse.ArgumentParser(add_help=False)
+    p.add_argument("--strength")
+    p.add_argument("--trait", action="append", default=[])
+    p.add_argument("--avoid")
+    p.add_argument("--only")
+    p.add_argument("--agent")
+    p.add_argument("--catalog")
+    p.add_argument("--explain", action="store_true")
+    p.add_argument("-h", "--help", action="store_true")
+    a, rest = p.parse_known_args()
+    if a.help:
+        print(__doc__.strip())
+        return 0
+    if rest:
+        die(f"unknown arguments: {' '.join(rest)}")
+    if a.strength not in {"1", "2", "3", "4", "5"}:
+        die("--strength 1 to 5 is required")
+    need = int(a.strength)
+    for t in a.trait:
+        if t not in TRAITS:
+            die(f"unknown trait {t!r} (known: {', '.join(TRAITS)})")
+
+    path = catalog_path(a.catalog)
+    cat = load_catalog(path)
+    max_age = cat.get("max_age_minutes", 15)
+    floor = cat.get("min_left_percent", {})
+    floor_session, floor_week = floor.get("session", 10), floor.get("week", 10)
+    effort_cost = cat["effort_cost"]
+    options = [(m, eff, s) for m in cat["models"] for eff, s in m["efforts"].items()]
+
+    known = {m["agent"] for m in cat["models"]} | {m["family"] for m in cat["models"]}
+    avoid, only = names("--avoid", a.avoid), names("--only", a.only)
+    agents = {m["agent"] for m in cat["models"]}
+    if a.agent is not None and a.agent not in agents:
+        die(f"no model for agent {a.agent!r} in the catalog (agents: {', '.join(sorted(agents))})")
+    for n in (avoid or set()) | (only or set()):
+        if n not in known:
+            die(f"unknown family {n!r} (known: {', '.join(sorted(known))})")
+
+    def ruled_out(m, eff, strength):
+        fam = {m["agent"], m["family"]}
+        if avoid and fam & avoid:
+            return "avoided"
+        if only and not fam & only:
+            return "not in --only"
+        if a.agent and m["agent"] != a.agent:
+            return f"not {a.agent}"
+        if strength < need:
+            return f"strength {strength} < {need}"
+        missing = [t for t in a.trait if t not in m.get("traits", [])]
+        if missing:
+            return f"lacks {', '.join(missing)}"
+        return None
+
+    verdicts = [(m, eff, s, m["price"] * effort_cost[eff], ruled_out(m, eff, s))
+                for m, eff, s in options]
+
+    # Quota matters only for options that could win on everything else.
+    wanted = {m["quota"] for m, _, _, _, why in verdicts if not why}
+    quota = {}
+    if wanted:
+        try:
+            with open(os.environ.get("CODEXBAR_SNAPSHOT", SNAPSHOT)) as f:
+                snapshot = json.load(f)
+        except FileNotFoundError:
+            die("no CodexBar snapshot; is the CodexBar app installed and running?", NO_READING)
+        except (OSError, ValueError) as e:
+            die(f"cannot read the CodexBar snapshot: {e}", NO_READING)
+        quota = readings(snapshot, wanted, max_age, dt.datetime.now(dt.timezone.utc))
+        unusable = {q: quota.get(q, "no reading for this provider")
+                    for q in sorted(wanted) if not isinstance(quota.get(q), tuple)}
+        if unusable:
+            for q, why in unusable.items():
+                print(f"agent-pick: {q}: {why}", file=sys.stderr)
+            die("quota unknown for a family that could be picked; is CodexBar running?",
+                NO_READING)
+
+    fits = []
+    for i, (m, eff, strength, cost, why) in enumerate(verdicts):
+        if not why:
+            s_left, w_left = quota[m["quota"]]
+            if s_left < floor_session:
+                why = f"{m['quota']} session {s_left:.0f}% left (min {floor_session})"
+            elif w_left < floor_week:
+                why = f"{m['quota']} week {w_left:.0f}% left (min {floor_week})"
+            verdicts[i] = (m, eff, strength, cost, why)
+        if not why:
+            fits.append((cost, -strength, i, m, eff, strength))
+
+    if a.explain:
+        for m, eff, strength, cost, why in verdicts:
+            print(f"  {m['agent']:6} {m['model']:30} {eff:6} strength {strength} "
+                  f"cost {cost:6.2f}  {why or 'fits'}", file=sys.stderr)
+
+    if not fits:
+        print("agent-pick: nothing fits; the user decides.", file=sys.stderr)
+        for why in sorted({why for *_, why in verdicts}):
+            print(f"  - {why}", file=sys.stderr)
+        return 3
+
+    cost, _, _, m, eff, strength = min(fits)
+    s_left, w_left = quota[m["quota"]]
+    print(f"agent-pick: {m['agent']} {m['model']} {eff}: strength {strength} "
+          f"(needed {need}), cost {cost:.2f}, {m['quota']} {s_left:.0f}% session "
+          f"/ {w_left:.0f}% week left", file=sys.stderr)
+    print(f"--agent {m['agent']} --model {m['model']} --effort {eff}")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

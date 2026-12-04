@@ -140,7 +140,9 @@ repo: ~/dev/sample-service/
 
 ```bash
 emacs-agent spawn --type claude|codex|pi|agy --worktree DIR --task TEXT \
-  [--title SHORT] [--model NAME]
+  [--title SHORT] [--model NAME] [--effort LEVEL]
+emacs-agent spawn --strength 1-5 [--avoid FAMILIES] [--only FAMILIES] \
+  --worktree DIR --task TEXT [--title SHORT]
 # --task-file FILE reads the brief from a file, which is easier for long ones
 ```
 
@@ -168,6 +170,17 @@ and to stop when it is finished. You do not need to repeat that.
 adding one is a one-line defcustom edit the human can make).
 
 ## 3. Choose the model, when the task has an opinion about it
+
+When the human named no agent, pass `--strength` instead of `--type` and
+`--model`: `agent-pick` then chooses the agent, model and effort from the
+catalog and the quota each family has left (1 reading, 3 ordinary coding,
+5 hard design or a careful review). Add `--avoid <your family>` when the
+worker reviews your work, and `--only` when the human limited the families;
+a `--type` given with it stays the agent (the pick gives its model and
+effort, and refuses when `--avoid` or `--only` rule it out). When it refuses
+(exit 3, nothing fits; exit 5, no fresh quota reading), nothing is spawned:
+relay its message to the human. The rest of this section is for when you name the
+model yourself.
 
 `--model NAME` launches that worker on a specific model instead of the human's
 default. `NAME` is whatever the agent's own CLI accepts — for `claude`, an alias

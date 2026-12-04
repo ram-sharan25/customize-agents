@@ -166,6 +166,18 @@ CONF
   echo "wrote     $conf_dir/config"
 fi
 
+# agent-pick's model catalog: personal (it lists your plans' models), so a
+# copy to edit, written once like config.
+if [[ -e "$conf_dir/agent-models.json" || -L "$conf_dir/agent-models.json" ]]; then
+  echo "kept      $conf_dir/agent-models.json"
+else
+  tmp=$(mktemp "$conf_dir/.agent-models.XXXXXX")
+  cp "$repo/emacs/agent-sessions/agent-models.example.json" "$tmp"
+  chmod 644 "$tmp"
+  mv "$tmp" "$conf_dir/agent-models.json"; tmp=""
+  echo "copied    $conf_dir/agent-models.json"
+fi
+
 # Seed the plans directory; never replace what is there.
 plans="$("$repo/scripts/ca-config" PLANS_DIR)"
 mkdir -p "$plans"

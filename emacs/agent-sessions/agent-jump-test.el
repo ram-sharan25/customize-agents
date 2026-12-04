@@ -584,6 +584,25 @@ Afterwards the database must hold the same tables, schema version 3 and the
                                          "agent-session:claude::sid2::/elsewhere/")
             (should (= 1 (length (with-sid "sid2" (agents at-s1)))))))))))
 
+;; A shell is a live terminal with no session id: `t' lists it and `a' does not.
+(ert-deftest rsr/agent-jump-terminals-are-not-agents ()
+  (rsr/agent-jump-test--with-db
+    (rsr/agent-jump-test--with-dirs (w)
+      (let* ((w (rsr/agent-jump-test--checkout w))
+             (f (plist-get (rsr/agent-sessions--folder-create "F" w) :id))
+             (at-f (list :folders (list f))))
+        (rsr/agent-jump-test--with-live w '(("t1" "sid1" running) ("t2" nil idle))
+          (dolist (entry entries)
+            (rsr/agent-sessions--folder-set (plist-get entry :session) f))
+          (cl-flet ((bufs (kind) (mapcar (lambda (c) (plist-get c :buffer))
+                                         (rsr/agent-jump-test--candidates at-f kind)))
+                    (buf (n) (plist-get (plist-get (nth n entries) :session) :buffer)))
+            (should (equal (list (buf 0)) (bufs "agent")))
+            (should (equal (list (buf 1)) (bufs "terminal")))
+            (should-not (plist-get (car (rsr/agent-jump-test--candidates at-f "terminal"))
+                                   :status))
+            (should (= 2 (length (bufs nil))))))))))
+
 (ert-deftest rsr/agent-jump-code-lists-the-main-checkout-last ()
   (rsr/agent-jump-test--with-db
     (rsr/agent-jump-test--with-dirs (w r c)
@@ -830,6 +849,79 @@ Afterwards the database must hold the same tables, schema version 3 and the
                 (rsr/agent-jump "plan")
                 (should (equal (list (list "plans" p)) calls))))
           (delete-file (substring link 5)))))))
+
+;;;; A new terminal
+
+(defmacro rsr/agent-jump-test--new-terminal (dir &rest body)
+  "Run `rsr/agent-jump-new-terminal' from DIR, then BODY.
+`created' is the directory the terminal opened in and `shown' how it was
+shown; `filed' is (REPO-ROOT FOLDER-ID) when it joined a folder."
+  (declare (indent 1) (debug t))
+  `(let ((term (generate-new-buffer " *jump-new*")) created shown filed silent)
+     (unwind-protect
+         (cl-letf (((symbol-function 'rsr/agent-sessions--create-terminal)
+                    (lambda (d &rest _)
+                      (setq created d
+                            silent (plist-get rsr/agent-sessions--open-options :silent))
+                      term))
+                   ((symbol-function 'rsr/agent-sessions--show-terminal)
+                    (lambda (buf &rest _)
+                      (setq shown (list buf (car display-buffer-overriding-action)))))
+                   ((symbol-function 'rsr/agent-sessions--folder-set)
+                    (lambda (session id) (setq filed (list (plist-get session :repo-root) id))))
+                   ((symbol-function 'rsr/agent-sessions--refresh-if-visible) #'ignore))
+           (with-temp-buffer
+             (setq default-directory ,dir)
+             (rsr/agent-jump-new-terminal))
+           ,@body)
+       (kill-buffer term))))
+
+(ert-deftest rsr/agent-jump-new-terminal-at-the-root-beside-in-the-folder ()
+  (rsr/agent-jump-test--with-db
+    (rsr/agent-jump-test--with-dirs (w)
+      (let* ((w (rsr/agent-jump-test--checkout w))
+             (f (plist-get (rsr/agent-sessions--folder-create "F" w) :id)))
+        (make-directory (expand-file-name "sub" w))
+        (rsr/agent-jump-test--closed "s1" w f)
+        (rsr/agent-jump-test--register "s1" "code" w)
+        (cl-letf (((symbol-function 'completing-read) (lambda (&rest _) (ert-fail "asked"))))
+          (rsr/agent-jump-test--new-terminal (expand-file-name "sub/" w)
+            (should (equal w created))
+            (should silent)
+            (should (equal (list term '(display-buffer-in-direction)) shown))
+            (should (equal (list w f) filed))))))))
+
+(ert-deftest rsr/agent-jump-new-terminal-asks-between-folders ()
+  (rsr/agent-jump-test--with-db
+    (rsr/agent-jump-test--with-dirs (w)
+      (let* ((w (rsr/agent-jump-test--checkout w))
+             (f (plist-get (rsr/agent-sessions--folder-create "F" w) :id))
+             (g (plist-get (rsr/agent-sessions--folder-create "G" w) :id))
+             offered)
+        (rsr/agent-jump-test--closed "s1" w f)
+        (rsr/agent-jump-test--closed "s2" w g)
+        (rsr/agent-jump-test--register "s1" "code" w)
+        (rsr/agent-jump-test--register "s2" "code" w)
+        (cl-letf (((symbol-function 'completing-read)
+                   (lambda (_prompt names &rest _)
+                     (setq offered (sort (mapcar #'car names) #'string<))
+                     "G")))
+          (rsr/agent-jump-test--new-terminal w
+            (should (equal '("F" "G") offered))
+            (should (equal (list w g) filed))))))))
+
+(ert-deftest rsr/agent-jump-new-terminal-with-no-folder ()
+  "A checkout no session registered, and a directory outside git: no folder."
+  (rsr/agent-jump-test--with-db
+    (rsr/agent-jump-test--with-dirs (w plain)
+      (let ((w (rsr/agent-jump-test--checkout w)))
+        (rsr/agent-sessions--folder-create "F" w)
+        (rsr/agent-jump-test--new-terminal w
+          (should (equal w created))
+          (should-not filed))
+        (rsr/agent-jump-test--new-terminal plain
+          (should (equal plain created))
+          (should-not filed))))))
 
 ;;;; Attaching and editing
 
@@ -1134,7 +1226,9 @@ one is the one a vertical UI preselects."
   (should (eq 'rsr/agent-jump-edit (keymap-lookup rsr/agent-jump-map "e")))
   (should-not (keymap-lookup rsr/agent-jump-all-map "l"))
   (should-not (keymap-lookup rsr/agent-jump-all-map "e"))
-  (pcase-dolist (`(,key ,name) '(("p" "plan") ("c" "code") ("a" "agent") ("g" "agenda")
+  (should (eq 'rsr/agent-jump-new-terminal (keymap-lookup rsr/agent-jump-map "T")))
+  (pcase-dolist (`(,key ,name) '(("p" "plan") ("c" "code") ("a" "agent") ("t" "terminal")
+                                 ("g" "agenda")
                                  ("n" "note") ("o" "other") ("s" "everything")))
     (should (eq (intern (concat "rsr/agent-jump-" name)) (keymap-lookup rsr/agent-jump-map key)))
     (should (eq (intern (concat "rsr/agent-jump-all-" name))

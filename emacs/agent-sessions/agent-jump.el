@@ -190,7 +190,7 @@ the session keys, folder ids and main checkouts of the place's three levels,
 
 ;;;; Links and kinds
 
-(defconst rsr/agent-jump-kinds '("plan" "code" "agent" "agenda" "note" "other")
+(defconst rsr/agent-jump-kinds '("plan" "code" "agent" "terminal" "agenda" "note" "other")
   "The kinds a jump lists, in the order the keys name them.")
 
 (defun rsr/agent-jump--dashboard-kinds ()
@@ -364,12 +364,13 @@ From a directory PLACE, only the code folders in one of its workspaces."
         (t "not running")))
 
 (defun rsr/agent-jump--entry-candidate (entry)
-  "The live ENTRY as an agent candidate, timed by when it was last viewed."
+  "The live ENTRY as a candidate, timed by when it was last viewed.
+An agent has a session id; a terminal without one is a shell, of kind terminal."
   (let* ((session (plist-get entry :session))
          (buf (plist-get session :buffer))
          (sid (plist-get session :agent-session-id))
          (viewed (buffer-local-value 'rsr/agent-session--viewed-at buf)))
-    (list :kind "agent" :buffer buf
+    (list :kind (if sid "agent" "terminal") :buffer buf
           :label (or (plist-get entry :title) (buffer-name buf))
           :link (and sid (format "agent-session:%s::%s::%s"
                                  (plist-get session :agent-type) sid
@@ -377,7 +378,7 @@ From a directory PLACE, only the code folders in one of its workspaces."
                                   (or (plist-get session :worktree-path)
                                       (buffer-local-value 'default-directory buf)))))
           :source 'live
-          :status (rsr/agent-jump--status-word (plist-get session :status))
+          :status (and sid (rsr/agent-jump--status-word (plist-get session :status)))
           :time (and viewed (float-time viewed)))))
 
 (defun rsr/agent-jump--folder-sessions (id)
@@ -615,24 +616,71 @@ An attachment's visit is stamped after it opens: a failed open stamps none."
 
 ;;;; The jump
 
-(defun rsr/agent-jump (kind &optional all)
+(defun rsr/agent-jump--open-from (kind &optional all)
   "Open a thing of KIND from the nearest level that has one, or from every
-level with ALL.  One thing opens at once; several are listed to choose from."
+level with ALL; nil when there is none, else non-nil.  One thing opens at
+once; several are listed to choose from."
   (let* ((rsr/agent-jump--registered (rsr/agent-jump--read-registrations))
          (rsr/agent-jump--entries (rsr/agent-jump--live-entries))
          (groups (rsr/agent-jump--levels (rsr/agent-jump--place) kind all)))
-    (cond
-     ((null groups) (message "Nothing attached here"))
-     ((and (null (cdr groups)) (null (cddr (car groups))))
-      (rsr/agent-jump--open (cadr (car groups))))
-     (t (rsr/agent-jump--open
+    (when groups
+      (rsr/agent-jump--open
+       (if (and (null (cdr groups)) (null (cddr (car groups))))
+           (cadr (car groups))
          (rsr/agent-jump--read
           "Open: "
           (mapcar (lambda (group)
                     (cons (car group)
                           (mapcar (lambda (c) (cons (rsr/agent-jump--line c) c)) (cdr group))))
                   groups)
-          #'rsr/agent-jump--annotation))))))
+          #'rsr/agent-jump--annotation)))
+      t)))
+
+(defun rsr/agent-jump (kind &optional all)
+  "Open a thing of KIND from the nearest level that has one, or from every
+level with ALL.  One thing opens at once; several are listed to choose from."
+  (unless (rsr/agent-jump--open-from kind all)
+    (message "Nothing attached here")))
+
+;;;; A new terminal
+
+(defun rsr/agent-jump--new-terminal-folder (place repos)
+  "The id of the folder of PLACE a new terminal joins, or nil when none.
+Only folders of REPOS count, since a terminal can join only a folder of its
+own repository.  Several are asked between."
+  (let* ((folders (seq-filter (lambda (f) (member (plist-get f :repo) repos))
+                              (delq nil (mapcar #'rsr/agent-sessions--folder
+                                                (plist-get place :folders)))))
+         (names (mapcar (lambda (f) (cons (plist-get f :name) f)) folders)))
+    (plist-get (if (cdr folders)
+                   (cdr (assoc (completing-read "Folder for the new terminal: " names nil t)
+                               names))
+                 (car folders))
+               :id)))
+
+(defun rsr/agent-jump-new-terminal ()
+  "Open a new shell at the root of this checkout, in a window beside this one.
+It joins the dashboard folder of the place, asked for when there are
+several; outside a checkout it opens in this directory, in no folder."
+  (interactive)
+  (let* ((checkout (rsr/agent-jump--checkout default-directory))
+         (dir (or (car checkout) default-directory))
+         (folder (let ((rsr/agent-jump--registered (rsr/agent-jump--read-registrations)))
+                   (and checkout
+                        (rsr/agent-jump--new-terminal-folder
+                         (rsr/agent-jump--place)
+                         (delete-dups (list (cdr checkout) (car checkout)))))))
+         (buf (let ((rsr/agent-sessions--open-options '(:silent t)))
+                (rsr/agent-sessions--create-terminal dir))))
+    (when folder
+      (rsr/agent-sessions--folder-set
+       (list :buffer buf :repo-root (plist-get (rsr/agent-sessions--folder folder) :repo))
+       folder)
+      (rsr/agent-sessions--refresh-if-visible))
+    (let ((display-buffer-overriding-action
+           '((display-buffer-in-direction) (direction . right))))
+      (rsr/agent-sessions--show-terminal buf))
+    buf))
 
 ;;;; Attaching and editing
 
@@ -766,8 +814,8 @@ thing is in, else the place's one workspace."
 ;;; Keys -------------------------------------------------------------------
 
 (defconst rsr/agent-jump--letters
-  '(("p" "plan") ("c" "code") ("a" "agent") ("g" "agenda") ("n" "note") ("o" "other")
-    ("s" nil))
+  '(("p" "plan") ("c" "code") ("a" "agent") ("t" "terminal") ("g" "agenda") ("n" "note")
+    ("o" "other") ("s" nil))
   "Key and kind of each jump command; the nil kind is everything.")
 
 (defvar-keymap rsr/agent-jump-map
@@ -791,6 +839,7 @@ thing is in, else the place's one workspace."
 
 (keymap-set rsr/agent-jump-map "l" #'rsr/agent-jump-attach)
 (keymap-set rsr/agent-jump-map "e" #'rsr/agent-jump-edit)
+(keymap-set rsr/agent-jump-map "T" #'rsr/agent-jump-new-terminal)
 
 (provide 'agent-jump)
 ;;; agent-jump.el ends here

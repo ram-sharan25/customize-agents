@@ -7,7 +7,8 @@
 #                [--agent claude|pi|agy] [--top | --child] [--parent TERMINAL-ID]
 #                [--slug SLUG --dir OUTDIR] [--cwd DIR] [--name WINDOW]
 #                [--title TITLE] [--attach FILE] [--attach-label LABEL]
-#                [--fork] [--session-file FILE] [--model MODEL]
+#                [--fork] [--session-file FILE] [--model MODEL] [--effort LEVEL]
+#                [--strength N [--avoid FAMILIES] [--only FAMILIES]]
 #                [--no-focus] [--env KEY=VALUE]... [--dry-run]
 #
 #   --skill        first prompt is the skill's command with the task folder:
@@ -23,6 +24,11 @@
 #                  there); required with --child
 #   --title        the dashboard row's title; --attach a file to show under it
 #   --model        run the agent on MODEL (its own --model flag)
+#   --effort       run it at effort LEVEL (claude, agy: --effort; pi: --thinking)
+#   --strength     let agent-pick choose agent, model and effort for work
+#                  needing strength N (1-5), with its --avoid and --only; a
+#                  named --model skips it, a named --agent limits it to that
+#                  agent; when it refuses, nothing opens (its exit code)
 #   --no-focus     accepted for old callers; Emacs never shows the new session
 #   --dry-run      print what would be run and open nothing
 #
@@ -37,7 +43,7 @@
 set -eu
 
 die() { printf 'agent-launch: %s\n' "$1" >&2; exit "${2:-1}"; }
-usage() { sed -n '6,28p' "$0" | sed -e 's/^# \{0,1\}//' >&2; }
+usage() { sed -n '6,33p' "$0" | sed -e 's/^# \{0,1\}//' >&2; }
 # Single-quote STRING for a POSIX shell.
 shq() { printf "'%s'" "$(printf '%s' "$1" | sed "s/'/'\\\\''/g")"; }
 
@@ -46,16 +52,20 @@ shq() { printf "'%s'" "$(printf '%s' "$1" | sed "s/'/'\\\\''/g")"; }
 skill=""; prompt_file=""; task=""; brief=""; agent=${AGENT_DEFAULT:-claude}; mode=top
 parent_id=${EMACS_AGENT_SESSION_ID:-}; slug=""; dir=""; cwd=""; name=""
 title=""; attach=""; attach_label=""; fork=""; session_file=""; focus=1; dry_run=""
-model=""
+model=""; effort=""; strength=""; avoid=""; only=""; agent_named=""; strength_given=""
 envs=""   # newline-separated KEY=VALUE
 
 while [ $# -gt 0 ]; do
+  case "$1" in
+    --top|--child|--fork|--no-focus|--focus|--dry-run|-h|--help) ;;
+    -*) [ $# -ge 2 ] || die "$1 needs a value" 2 ;;
+  esac
   case "$1" in
     --skill) skill=${2:-}; shift 2 ;;
     --prompt-file) prompt_file=${2:-}; shift 2 ;;
     --task) task=${2:-}; shift 2 ;;
     --brief) brief=${2:-}; shift 2 ;;
-    --agent) agent=${2:-}; shift 2 ;;
+    --agent) agent=${2:-}; agent_named=1; shift 2 ;;
     --top) mode=top; shift ;;
     --child) mode=child; shift ;;
     --parent) parent_id=${2:-}; shift 2 ;;
@@ -69,6 +79,10 @@ while [ $# -gt 0 ]; do
     --fork) fork=1; shift ;;
     --session-file) session_file=${2:-}; shift 2 ;;
     --model) model=${2:-}; shift 2 ;;
+    --effort) effort=${2:-}; shift 2 ;;
+    --strength) strength=${2:-}; strength_given=1; shift 2 ;;
+    --avoid) avoid=${2:-}; shift 2 ;;
+    --only) only=${2:-}; shift 2 ;;
     --no-focus) focus=""; shift ;;
     --focus) focus=1; shift ;;
     --env) envs="$envs
@@ -80,6 +94,23 @@ ${2:-}"; shift 2 ;;
 done
 
 # --- Arguments ---------------------------------------------------------------
+if [ -z "$strength_given" ] && { [ -n "$avoid" ] || [ -n "$only" ]; }; then
+  die "--avoid and --only need --strength" 2
+fi
+if [ -n "$strength_given" ] && [ -z "$model" ]; then
+  # A named --agent stays the agent: the pick gives its model and effort,
+  # and refuses when --avoid or --only rule that agent out.
+  picked=$("$(dirname -- "$0")/agent-pick" --strength "$strength" \
+             ${avoid:+--avoid "$avoid"} ${only:+--only "$only"} \
+             ${agent_named:+--agent "$agent"}) || exit $?
+  set -f; set -- $picked; set +f
+  while [ $# -gt 1 ]; do
+    case "$1" in
+      --agent) agent=$2 ;; --model) model=$2 ;; --effort) effort=$2 ;;
+    esac
+    shift 2
+  done
+fi
 [ -n "$skill" ] || [ -n "$prompt_file" ] || { usage; die "--skill or --prompt-file is required" 2; }
 [ -z "$skill" ] || [ -z "$prompt_file" ] || die "--skill and --prompt-file are exclusive" 2
 [ -z "$skill" ] || printf '%s' "$skill" | grep -Eq '^[a-z0-9][a-z0-9-]*$' || die "bad skill name: $skill" 2
@@ -139,6 +170,12 @@ agent_command() {
   # Every agent spells it the same; it goes before the first prompt.
   m=""
   [ -z "$model" ] || m="--model $(shq "$model") "
+  if [ -n "$effort" ]; then
+    case "$agent" in
+      pi) m="$m--thinking $(shq "$effort") " ;;
+      *) m="$m--effort $(shq "$effort") " ;;
+    esac
+  fi
   case "$agent" in
     claude)
       if [ -n "$fork" ]; then

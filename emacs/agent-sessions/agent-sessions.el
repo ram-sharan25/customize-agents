@@ -323,16 +323,16 @@ not on every hook event, so a session that stays waiting is announced once."
   "When non-nil, sort repos and sessions by most recent activity.
 Off by default because `:updated-at' changes on every hook event, so two
 sessions running at once continually swap places in the dashboard.  The
-default is a stable alphabetical repo order with attention sorted sessions.
+default is a stable alphabetical repo order with sessions in creation order.
 Toggle with `s' \(`rsr/agent-sessions-toggle-sort').")
 
-(defcustom rsr/agent-sessions-sort-by-attention t
+(defcustom rsr/agent-sessions-sort-by-attention nil
   "When non-nil, the stable order lifts rows that need you to the top.
 Within a worktree or folder, rows then sort error, needs-attention, running,
 rest, and only then by age, so a row moves when its status changes.  When nil,
-rows keep their creation order and never move on their own.  Toggle with `S'
-\(`rsr/agent-sessions-toggle-attention-sort').  Has no effect while `s'
-\(activity order) is on."
+the default, rows keep their creation order and never move on their own.
+Toggle with `S' \(`rsr/agent-sessions-toggle-attention-sort').  Has no effect
+while `s' \(activity order) is on."
   :type 'boolean)
 
 (defcustom rsr/agent-sessions-icons t
@@ -6525,6 +6525,17 @@ Model *names* are passed through unchecked — they are the agent CLI\='s
 vocabulary, not ours, and a list here would be wrong within a release."
   :type '(alist :key-type symbol :value-type string))
 
+(defcustom rsr/agent-orchestration-effort-flags
+  '((claude . "--effort %s")
+    (codex  . "-c model_reasoning_effort=%s")
+    (pi     . "--thinking %s")
+    (agy    . "--effort %s"))
+  "How each agent type spells \"run at this effort\", with %s for the level.
+It goes into `%m' after the model flag.  As with
+`rsr/agent-orchestration-model-flags', a type with no entry takes no effort and
+a spawn naming one for it is refused."
+  :type '(alist :key-type symbol :value-type string))
+
 (defcustom rsr/agent-orchestration-push-when-idle t
   "When non-nil, automatically hand queued mail to a recipient agent.
 Codex mail uses its native session queue, whether the conversation is running
@@ -7452,6 +7463,18 @@ on a model nobody chose."
               (shell-quote-argument model)))
      (t 'unsupported))))
 
+(defun rsr/agent-orchestration--effort-flag (agent effort)
+  "Render EFFORT as AGENT's effort flag, nil when EFFORT is empty.
+Returns `unsupported' when AGENT has no spelling for one, as
+`rsr/agent-orchestration--model-flag' does."
+  (let ((effort (string-trim (or effort ""))))
+    (cond
+     ((string-empty-p effort) nil)
+     ((alist-get agent rsr/agent-orchestration-effort-flags)
+      (format (alist-get agent rsr/agent-orchestration-effort-flags)
+              (shell-quote-argument effort)))
+     (t 'unsupported))))
+
 (defun rsr/agent-orchestration--launch-command (template brief model-flag)
   "Render TEMPLATE into the shell line that launches a worker on BRIEF.
 MODEL-FLAG is the already-spelled flag or nil.  A template carrying neither
@@ -7475,10 +7498,11 @@ old customisation keeps working."
         (setq-local rsr/agent-session-title-override title)))))
 
 (defun rsr/agent-orchestration-spawn (coordinator-id type worktree task
-                                                    &optional title model)
+                                                    &optional title model effort)
   "Start a TYPE agent in WORKTREE on TASK, dispatched by COORDINATOR-ID.
 MODEL, when given, is the model name to launch that agent on, spelled into its
-command line by `rsr/agent-orchestration-model-flags'.
+command line by `rsr/agent-orchestration-model-flags'; EFFORT likewise by
+`rsr/agent-orchestration-effort-flags'.
 Returns a string to print.  WORKTREE must already exist: allocating checkouts
 is the orchestrator's job, not this package's, so that nothing here can leave a
 stray worktree or branch behind."
@@ -7487,6 +7511,12 @@ stray worktree or branch behind."
          (template (and agent (alist-get agent rsr/agent-orchestration-launch-commands)))
          (model (string-trim (or model "")))
          (model-flag (and agent (rsr/agent-orchestration--model-flag agent model)))
+         (effort (string-trim (or effort "")))
+         (effort-flag (and agent (rsr/agent-orchestration--effort-flag agent effort)))
+         (flags (and (not (eq model-flag 'unsupported))
+                     (not (eq effort-flag 'unsupported))
+                     (let ((both (delq nil (list model-flag effort-flag))))
+                       (and both (string-join both " ")))))
          (dir (and worktree (not (string-empty-p worktree))
                    (file-name-as-directory (expand-file-name worktree)))))
     (cond
@@ -7503,7 +7533,14 @@ stray worktree or branch behind."
                   (mapconcat (lambda (cell) (symbol-name (car cell)))
                              rsr/agent-orchestration-model-flags ", ")
                 "none")))
-     ((and model-flag (not (string-match-p "%m" template)))
+     ((eq effort-flag 'unsupported)
+      (format "Agent type `%s' has no effort flag configured; types that take one: %s"
+              type
+              (if rsr/agent-orchestration-effort-flags
+                  (mapconcat (lambda (cell) (symbol-name (car cell)))
+                             rsr/agent-orchestration-effort-flags ", ")
+                "none")))
+     ((and flags (not (string-match-p "%m" template)))
       (format "The launch command for `%s' has no `%%m' for a model flag: %s"
               type template))
      ((or (null dir) (not (file-directory-p dir)))
@@ -7535,11 +7572,12 @@ stray worktree or branch behind."
             (rsr/agent-orchestration--mark-worker
              buf coordinator-id coordinator label)
             (rsr/agent-sessions--terminal-send
-             buf (rsr/agent-orchestration--launch-command template brief model-flag))
+             buf (rsr/agent-orchestration--launch-command template brief flags))
             (rsr/agent-sessions--refresh-if-visible)
             (format "Spawned %s (%s) in %s\nTask: %s\nBrief: %s%s"
                     worker-id
-                    (if (string-empty-p model) type (format "%s, %s" type model))
+                    (string-join (seq-remove #'string-empty-p (list type model effort))
+                                 ", ")
                     (abbreviate-file-name dir) label brief
                     (if trust-note (concat "\nNote: " trust-note) "")))))))))
 

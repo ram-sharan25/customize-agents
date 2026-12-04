@@ -3,6 +3,7 @@
 (require 'ert)
 (require 'agent-sessions)
 (require 'agent-workflow)
+(require 'agent-jump)
 
 (defvar projectile-known-projects)
 (defvar magit-repository-directories)
@@ -97,10 +98,13 @@
        ,@body)))
 
 (defmacro rsr/agent-workflow-test--recording-openers (&rest body)
-  "Run BODY with `magit-status', `dired' and `message' recorded in `opened'."
+  "Run BODY with `magit-status', `dired' and `message' recorded in `opened'.
+The jump finds nothing, so `O' falls back to its own lookup, which these
+tests are about; the jump's lookup is agent-jump-test.el's."
   (declare (indent 0) (debug t))
   `(let (opened)
-     (cl-letf (((symbol-function 'magit-status)
+     (cl-letf (((symbol-function 'rsr/agent-jump--open-from) #'ignore)
+               ((symbol-function 'magit-status)
                 (lambda (dir &rest _) (push (list 'magit dir) opened)))
                ((symbol-function 'dired)
                 (lambda (dir &rest _) (push (list 'dired dir) opened)))
@@ -140,6 +144,7 @@
         (rsr/agent-sessions--register-folder session "code" code)
         (cl-letf (((symbol-function 'rsr/agent-sessions--session-for-id)
                    (lambda (_) session))
+                  ((symbol-function 'rsr/agent-jump--open-from) #'ignore)
                   ((symbol-function 'magit-status)
                    (lambda (&rest _) (setq opened-in (selected-window)))))
           (rsr/agent-workflow-test--at-section 'rsr/agent-session-row "t-o2"
@@ -155,6 +160,36 @@
                (lambda (kind) (setq asked kind))))
       (rsr/agent-workflow-open-menu)
       (should (equal asked "code")))))
+
+(ert-deftest rsr/agent-workflow-open-menu-t-goes-to-a-terminal ()
+  (let (asked)
+    (cl-letf (((symbol-function 'read-char-choice)
+               (lambda (_prompt chars) (should (memq ?t chars)) ?t))
+              ((symbol-function 'rsr/agent-jump--open-from)
+               (lambda (kind &rest _) (setq asked kind) t)))
+      (rsr/agent-workflow-open-menu)
+      (should (equal asked "terminal")))))
+
+(ert-deftest rsr/agent-workflow-open-terminal-says-when-there-is-none ()
+  (let (said)
+    (cl-letf (((symbol-function 'rsr/agent-jump--open-from) #'ignore)
+              ((symbol-function 'message)
+               (lambda (fmt &rest args) (setq said (apply #'format fmt args)))))
+      (rsr/agent-workflow-open-terminal)
+      (should (string-prefix-p "No terminal here" said)))))
+
+(ert-deftest rsr/agent-workflow-open-folder-takes-the-jump-first ()
+  "What the jump opens is all `O c' and `O p' do: no lookup, no assigning."
+  (let (asked)
+    (cl-letf (((symbol-function 'rsr/agent-jump--open-from)
+               (lambda (kind &rest _) (push kind asked) t))
+              ((symbol-function 'rsr/agent-workflow--folders-at-point)
+               (lambda (&rest _) (ert-fail "looked up")))
+              ((symbol-function 'rsr/agent-workflow-assign-folder)
+               (lambda (&rest _) (ert-fail "assigned"))))
+      (rsr/agent-workflow-open-folder "code")
+      (rsr/agent-workflow-open-folder "plans")
+      (should (equal '("code" "plan") (reverse asked))))))
 
 (ert-deftest rsr/agent-workflow-open-menu-on-headings-uses-their-directory ()
   (let ((dir (file-name-as-directory (make-temp-file "worktree-" t))))

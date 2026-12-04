@@ -303,13 +303,13 @@ belongs on that list, not on a second lookup.
 The dashboard re-renders on *every* hook event, so ordering by `:updated-at`
 made two concurrently busy sessions swap places several times a second — the
 row you were aiming at moved out from under point. The default order therefore
-uses only keys that are stable under activity: a coarse attention bucket
-(error → needs-attention → running → rest), then buffer creation time, then
-buffer name as a deterministic final tie-break (hash iteration order must never
-leak into the layout). A row *does* move when its status changes — that's a
-rare, meaningful event, unlike a tool call. `S`
-(`rsr/agent-sessions-sort-by-attention`) drops the attention bucket for anyone
-who would rather rows never move at all; then only creation order remains.
+uses only keys that never change: buffer creation time, then buffer name as a
+deterministic final tie-break (hash iteration order must never leak into the
+layout), so a row never moves on its own. `S`
+(`rsr/agent-sessions-sort-by-attention`) puts a coarse attention bucket
+(error → needs-attention → running → rest) in front of those for anyone who
+wants waiting rows lifted to the top; a row then moves when its status
+changes. That was the default until the user asked for rows that stay put.
 Repos and worktrees are alphabetical.
 A row reads status glyph, title, agent (`claude`, `pi`), then the workflow
 state last, so it reads "claude is planning" and a row with no state spends no
@@ -1075,6 +1075,26 @@ ends the review.
 (every level): one letter opens the plan, code, agent, agenda entry, note or
 other thing that belongs to where the cursor is. Like `agent-workflow.el` it only uses
 the dashboard, and it draws nothing on it.
+
+**`t` is a shell, `a` an agent: the session id tells them apart.** A live
+terminal with no agent session id is kind `terminal`, so `C-c s t` goes to an
+existing shell and `C-c s a` lists only agents. An agent before its first
+hook has no id yet and briefly counts as a terminal.
+
+**`C-c s T` opens a new shell; `t` never does.** It starts at the root of the
+cursor's checkout (as `+` starts at a worktree's), shows beside the selected
+window so the code stays in view, and joins the place's dashboard folder,
+asking when there are several. Only folders of the checkout's own repository
+count, since `--folder-set` refuses any other. The folder is asked before the
+terminal opens, so `C-g` leaves nothing behind. Lowercase stays a jump;
+`C-u` could not mean "new" because on every jump key it means every level.
+
+**`O c`, `O p` and `O t` use the jump's lookup.** From a dashboard line they
+call `rsr/agent-jump--open-from`, so `O` and `C-c s` find the same things from
+the same line. `O c`/`O p` fall back to their own lookup (the registered
+folders below, and a heading's own repository) when the jump finds nothing,
+then to assigning on a session row. `agent-workflow.el` requires
+`agent-jump` at call time, since `agent-jump` already requires it.
 
 **A workspace is the git main checkout of the cursor's directory.** It is
 read from `.git` with `rsr/agent-sessions--checkout`, never by running git. A
