@@ -1068,6 +1068,64 @@ turn before the user meant to. A dismissal or failure removes the folder. The
 process is asynchronous and left queryable on exit, since quitting Emacs
 ends the review.
 
+## The workspace jump — a layer beside the workflow keys
+
+`agent-jump.el` holds the maps for `C-c s` (the nearest level) and `C-c S`
+(every level): one letter opens the plan, code, agent, agenda entry, note or
+other thing that belongs to where the cursor is. Like `agent-workflow.el` it only uses
+the dashboard, and it draws nothing on it.
+
+**A workspace is the git main checkout of the cursor's directory.** It is
+read from `.git` with `rsr/agent-sessions--checkout`, never by running git. A
+session in no checkout (a workflow stage in its Plans folder, a shell in
+`~`) has no workspace of its own; it reaches one through the sessions that
+registered its folder in `registered_folders`.
+
+**Attachments are `shared_links` rows, not a new table.** The owner is a
+workspace (key: the main checkout's path), a folder (key: the folder id) or
+a session, the same as for the dashboard's own rows; the kind is in `link_kind`, the bare link in `url`.
+A table of its own would have been one more concept next to a table that
+already holds a thing, an owner, a kind and a time, and a column would have
+needed a real migration (see "Editing"). The kinds are open names: the
+dashboard labels `linear` and `pr`, the jump adds `plan`, `code`, `agent`,
+`agenda`, `note` and `other`, and a row of any other name just shows up in
+the jump.
+
+**`visited_at` means two things.** For a dashboard row it is the read
+marker; for a jump row it is the last visit, which orders the lists. So the
+jump stamps with its own `UPDATE` and never calls `--set-link-visited`,
+which would also change the dashboard's unread state. And
+`--session-links` draws only the kinds it labels (R11.5): without that, the
+old code would draw a session's jump row as an unread link whose `RET` opens
+the browser on a non-URL. The dashboard's own link helpers match by URL over
+the whole table, so a URL attached as a jump row and also shared as a `pr`
+row share one read marker.
+
+**Two changes in `agent-sessions.el`, no more:** that row filter, and the
+folder-delete statement, which now removes a deleted folder's attachments
+because folder ids are reused. After each write the jump clears
+`rsr/agent-sessions--shared-links`, so `--links-collapse` still moves rows
+when an agent gets its id.
+
+**Opening is following the link.** `org-link-frame-setup`'s `file` entry is
+bound to `find-file` for the open, so the file lands in the selected window
+and `C-x 4 4` / `C-x 5 5` mean something. A directory goes through
+`rsr/agent-workflow--open-dir`, as `O` does (a code folder to Magit, a plan
+folder to Dired), and an agent opens the way the dashboard opens it. A file
+Org has no mode for opens through the user's `org-file-apps`.
+
+**The keys live in the user's `keymaps.el`.** The package defines
+`rsr/agent-jump-map` and `rsr/agent-jump-all-map` and binds nothing
+globally: `C-c` + letter is the user's, one letter per area, and the user
+chooses it. They add `(keymap-global-set "C-c s" 'rsr/agent-jump-map)` and
+the same for `C-c S`.
+
+**Listing runs no process; attaching runs whatever `C-c l` would.** Live
+sessions come from `rsr/agent-sessions--live-entries`, whose per-terminal
+repository cache is the one place a listing may run git, for a terminal the
+dashboard never drew. `C-c s l` calls `org-store-link`, whose `agent-session:`
+and `orgit` handlers may run git, exactly as `C-c l` does.
+
 ## Editing
 
 **A schema addition needs the load-time re-migration to be reachable.**
