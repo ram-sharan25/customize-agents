@@ -45,6 +45,49 @@ run "$launch" --dry-run --top --agent claude --skill review-plan --task "$task" 
   || fail "no model: exit $?"
 lacks "--model" "no model"
 
+# --effort is --thinking for pi and --effort for claude and agy.
+run "$launch" --dry-run --top --agent pi --model m --effort high --skill review-plan --task "$task" --cwd "$tmp" \
+  || fail "pi effort: exit $?"
+has "command: pi -n 'review-plan' --model 'm' --thinking 'high' '/skill:review-plan $task/'" "pi effort"
+run "$launch" --dry-run --top --agent claude --effort xhigh --skill review-plan --task "$task" --cwd "$tmp" \
+  || fail "claude effort: exit $?"
+has "command: claude -n 'review-plan' --effort 'xhigh' '/review-plan $task/'" "claude effort"
+run "$launch" --dry-run --top --agent agy --model g --effort low --skill review-plan --task "$task" --cwd "$tmp" \
+  || fail "agy effort: exit $?"
+has "command: agy --model 'g' --effort 'low' -i '/review-plan $task/'" "agy effort"
+
+# --strength asks agent-pick; a named --agent limits the pick, a named --model
+# skips it, and a refusal opens nothing.
+fresh=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+cat > "$tmp/snap.json" <<JSON
+{"entries": [
+ {"provider": "claude", "updatedAt": "$fresh", "primary": {"usedPercent": 10}, "secondary": {"usedPercent": 10}},
+ {"provider": "codex", "updatedAt": "$fresh", "primary": {"usedPercent": 10}, "secondary": {"usedPercent": 10}},
+ {"provider": "antigravity", "updatedAt": "$fresh", "primary": {"usedPercent": 10}, "secondary": {"usedPercent": 10}}]}
+JSON
+cat > "$tmp/models.json" <<'JSON'
+{"effort_cost": {"high": 1},
+ "models": [
+  {"agent": "claude", "family": "anthropic", "quota": "claude", "model": "c5", "price": 9, "efforts": {"high": 5}},
+  {"agent": "pi", "family": "openai", "quota": "codex", "model": "p5", "price": 8, "efforts": {"high": 5}}]}
+JSON
+picker() { run env CODEXBAR_SNAPSHOT="$tmp/snap.json" AGENT_MODELS="$tmp/models.json" "$@"; }
+picker "$launch" --dry-run --top --strength 5 --skill review-plan --task "$task" --cwd "$tmp" \
+  || fail "strength: exit $?: $(cat "$out")"
+has "command: pi -n 'review-plan' --model 'p5' --thinking 'high' '/skill:review-plan $task/'" "strength"
+picker "$launch" --dry-run --top --strength 5 --agent claude --skill review-plan --task "$task" --cwd "$tmp" \
+  || fail "strength agent: exit $?: $(cat "$out")"
+has "command: claude -n 'review-plan' --model 'c5' --effort 'high' '/review-plan $task/'" "strength agent"
+picker "$launch" --dry-run --top --strength 5 --avoid openai --skill review-plan --task "$task" --cwd "$tmp" \
+  || fail "strength avoid: exit $?: $(cat "$out")"
+has "--model 'c5'" "strength avoid"
+picker "$launch" --dry-run --top --strength 5 --agent pi --model mine --skill review-plan --task "$task" --cwd "$tmp" \
+  || fail "strength model: exit $?: $(cat "$out")"
+has "--model 'mine'" "strength model"
+picker "$launch" --dry-run --top --strength 5 --avoid openai,anthropic --skill review-plan --task "$task" --cwd "$tmp" \
+  && fail "strength refusal: expected a failure"
+lacks "command:" "strength refusal"
+
 # Machine preference applies only when --agent is omitted, and reaches children.
 run env AGENT_DEFAULT=pi "$launch" --dry-run --top --skill review-plan --task "$task" --cwd "$tmp" \
   || fail "configured Pi: exit $?"

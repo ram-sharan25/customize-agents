@@ -105,8 +105,8 @@ agent-launch --child --skill <skill> --task <task folder> \
 2. `agent-launch` refuses (exit 2) when no Emacs answers, or a child is asked
    for outside a dashboard terminal; tell the user and do nothing else.
 3. When the user names an agent or a model for the child, add `--agent
-   claude|pi|agy` and `--model <name>` as given. Otherwise leave both off: the
-   machine's default agent runs on its own default model.
+   claude|pi|agy` and `--model <name>` as given. Otherwise pass
+   `--strength`, as the core rules' "Picking the agent" says.
 4. Tell the user in two lines what opened and where its findings will land.
    Then stop watching it.
 

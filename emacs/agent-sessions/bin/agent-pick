@@ -1,0 +1,221 @@
+#!/usr/bin/env python3
+"""Pick the agent, model and effort for one piece of work, from what each
+family's plan has left.
+
+  agent-pick --strength N [--trait T]... [--avoid FAMILIES] [--only FAMILIES]
+             [--catalog FILE] [--explain]
+
+  --strength  how capable the model must be, 1 to 5 (the caller judges it):
+              1 reading or bulk edits, 3 ordinary coding, 5 hard design or a
+              careful review
+  --trait     a quality the model must have: coding, reasoning,
+              low-hallucination, long-context (repeatable)
+  --avoid     families not to use, e.g. the one that wrote the work under
+              review; comma-separated agent (claude, pi, agy) or family
+              (anthropic, openai, google) names
+  --only      use only these families, same names
+  --explain   also print every option and why it was or was not chosen
+
+On a pick it prints agent-launch's flags on stdout, e.g.
+  --agent pi --model openai-codex/gpt-6.2-astra --effort high
+and the reason on stderr.  It never falls back silently:
+
+  exit 3  nothing fits; the reasons are on stderr, the user decides
+  exit 4  no fresh quota reading (CodexBar not running, or its snapshot old)
+  exit 2  bad arguments or catalog
+
+The choice is the cheapest option (price x effort_cost) that is strong
+enough, has every trait, is allowed by --avoid/--only, and whose quota
+provider has at least min_left_percent of its session and week left.  Ties
+go to the stronger option, then to catalog order, so the same inputs give
+the same answer.
+
+Quota is read from the CodexBar app's widget snapshot, which the app
+refreshes on its own; nothing here calls a provider.  The catalog is
+~/.customize-agents/agent-models.json (install.sh copies the example), or
+$AGENT_MODELS, or --catalog; without one, the repository's example is used.
+"""
+
+import argparse
+import datetime as dt
+import json
+import os
+import sys
+
+TRAITS = ("coding", "reasoning", "low-hallucination", "long-context")
+SNAPSHOT = os.path.expanduser(
+    "~/Library/Group Containers/Y5PE65HELJ.com.steipete.codexbar/widget-snapshot.json")
+HERE = os.path.dirname(os.path.realpath(__file__))
+EXAMPLE = os.path.join(os.path.dirname(HERE), "agent-models.example.json")
+
+
+def die(msg, code=2):
+    print(f"agent-pick: {msg}", file=sys.stderr)
+    sys.exit(code)
+
+
+def names(value):
+    return {n.strip() for n in (value or "").split(",") if n.strip()}
+
+
+def catalog_path(arg):
+    if arg:
+        return arg
+    if os.environ.get("AGENT_MODELS"):
+        return os.environ["AGENT_MODELS"]
+    personal = os.path.expanduser("~/.customize-agents/agent-models.json")
+    return personal if os.path.exists(personal) else EXAMPLE
+
+
+def load_json(path, what):
+    try:
+        with open(path) as f:
+            return json.load(f)
+    except FileNotFoundError:
+        return None
+    except (OSError, ValueError) as e:
+        die(f"cannot read {what} {path}: {e}", 2 if what == "catalog" else 4)
+
+
+def week_used(entry):
+    """CodexBar puts the weekly window in `secondary', except for providers
+    (antigravity) that only list it among `usageRows'."""
+    sec = entry.get("secondary") or {}
+    if "usedPercent" in sec:
+        return sec["usedPercent"]
+    for row in entry.get("usageRows") or []:
+        if "weekly" in row.get("id", "") and "percentLeft" in row:
+            return 100 - row["percentLeft"]
+    return None
+
+
+def readings(snapshot, max_age, now):
+    """provider -> (session_left, week_left) or a string saying why not."""
+    out = {}
+    for e in (snapshot or {}).get("entries", []):
+        prov = e.get("provider")
+        try:
+            updated = dt.datetime.fromisoformat(e["updatedAt"].replace("Z", "+00:00"))
+        except (KeyError, ValueError):
+            out[prov] = "no update time in the reading"
+            continue
+        age = (now - updated).total_seconds() / 60
+        if age > max_age:
+            out[prov] = f"reading is {age:.0f} min old (limit {max_age})"
+            continue
+        session = (e.get("primary") or {}).get("usedPercent")
+        week = week_used(e)
+        if session is None:
+            out[prov] = "reading has no session window"
+            continue
+        out[prov] = (100 - session, None if week is None else 100 - week)
+    return out
+
+
+def main():
+    p = argparse.ArgumentParser(add_help=False)
+    p.add_argument("--strength", type=int)
+    p.add_argument("--trait", action="append", default=[])
+    p.add_argument("--avoid")
+    p.add_argument("--only")
+    p.add_argument("--catalog")
+    p.add_argument("--explain", action="store_true")
+    p.add_argument("-h", "--help", action="store_true")
+    a, rest = p.parse_known_args()
+    if a.help:
+        print(__doc__.strip())
+        return 0
+    if rest:
+        die(f"unknown arguments: {' '.join(rest)}")
+    if a.strength is None or not 1 <= a.strength <= 5:
+        die("--strength 1 to 5 is required")
+    for t in a.trait:
+        if t not in TRAITS:
+            die(f"unknown trait {t!r} (known: {', '.join(TRAITS)})")
+
+    path = catalog_path(a.catalog)
+    cat = load_json(path, "catalog")
+    if cat is None:
+        die(f"no catalog at {path}")
+    try:
+        max_age = cat.get("max_age_minutes", 15)
+        floor = cat.get("min_left_percent", {})
+        floor_session, floor_week = floor.get("session", 10), floor.get("week", 10)
+        effort_cost = cat["effort_cost"]
+        options = [(m, eff, s) for m in cat["models"] for eff, s in m["efforts"].items()]
+    except (KeyError, AttributeError, TypeError) as e:
+        die(f"catalog {path} is malformed: {e}")
+
+    known = {m["agent"] for m in cat["models"]} | {m["family"] for m in cat["models"]}
+    avoid, only = names(a.avoid), names(a.only)
+    for n in (avoid | only) - known:
+        die(f"unknown family {n!r} (known: {', '.join(sorted(known))})")
+
+    def allowed(m):
+        fam = {m["agent"], m["family"]}
+        if fam & avoid:
+            return "avoided"
+        if only and not fam & only:
+            return "not in --only"
+        return None
+
+    # Only the providers that could be picked need a fresh reading.
+    wanted = {m["quota"] for m, _, _ in options if not allowed(m)}
+    if not wanted:
+        die("--avoid and --only leave no family", 3)
+    snapshot = load_json(os.environ.get("CODEXBAR_SNAPSHOT", SNAPSHOT), "snapshot")
+    if snapshot is None:
+        die("no CodexBar snapshot; is the CodexBar app installed and running?", 4)
+    now = dt.datetime.now(dt.timezone.utc)
+    quota = readings(snapshot, max_age, now)
+    stale = {q: quota.get(q, "no reading for this provider") for q in sorted(wanted)
+             if not isinstance(quota.get(q), tuple)}
+    if stale:
+        for q, why in stale.items():
+            print(f"agent-pick: {q}: {why}", file=sys.stderr)
+        die("quota unknown for a family that could be picked; is CodexBar running?", 4)
+
+    verdicts, fits = [], []
+    for i, (m, eff, strength) in enumerate(options):
+        cost = m["price"] * effort_cost.get(eff, 1)
+        why = allowed(m)
+        if not why and strength < a.strength:
+            why = f"strength {strength} < {a.strength}"
+        if not why:
+            missing = [t for t in a.trait if t not in m.get("traits", [])]
+            if missing:
+                why = f"lacks {', '.join(missing)}"
+        if not why:
+            s_left, w_left = quota[m["quota"]]
+            if s_left < floor_session:
+                why = f"{m['quota']} session {s_left:.0f}% left (min {floor_session})"
+            elif w_left is not None and w_left < floor_week:
+                why = f"{m['quota']} week {w_left:.0f}% left (min {floor_week})"
+        verdicts.append((m, eff, strength, cost, why))
+        if not why:
+            fits.append((cost, -strength, i, m, eff, strength))
+
+    if a.explain:
+        for m, eff, strength, cost, why in verdicts:
+            print(f"  {m['agent']:6} {m['model']:30} {eff:6} strength {strength} "
+                  f"cost {cost:6.2f}  {why or 'fits'}", file=sys.stderr)
+
+    if not fits:
+        print("agent-pick: nothing fits; the user decides.", file=sys.stderr)
+        reasons = sorted({why for *_, why in verdicts})
+        for why in reasons:
+            print(f"  - {why}", file=sys.stderr)
+        return 3
+
+    cost, _, _, m, eff, strength = min(fits)
+    s_left, w_left = quota[m["quota"]]
+    week = "" if w_left is None else f" / {w_left:.0f}% week"
+    print(f"agent-pick: {m['agent']} {m['model']} {eff}: strength {strength} "
+          f"(needed {a.strength}), cost {cost:.2f}, {m['quota']} {s_left:.0f}% session{week} left",
+          file=sys.stderr)
+    print(f"--agent {m['agent']} --model {m['model']} --effort {eff}")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

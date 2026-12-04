@@ -2483,6 +2483,14 @@ Each payload is camelCase with no event name, as agy sends it."
                   (rsr/agent-orchestration--model-flag 'agy "gemini-x"))
                  "agy --model gemini-x -i \"$(cat /b/brief.md)\"")))
 
+(ert-deftest rsr/agent-orchestration-effort-flag ()
+  "Each agent spells effort its own way; a type with no spelling refuses."
+  (should (equal (rsr/agent-orchestration--effort-flag 'pi "high") "--thinking high"))
+  (should (equal (rsr/agent-orchestration--effort-flag 'claude "xhigh") "--effort xhigh"))
+  (should-not (rsr/agent-orchestration--effort-flag 'claude " "))
+  (let ((rsr/agent-orchestration-effort-flags nil))
+    (should (eq (rsr/agent-orchestration--effort-flag 'pi "high") 'unsupported))))
+
 (ert-deftest rsr/agent-sessions-org-store-link-from-a-terminal ()
   "A terminal buffer stores the live session it runs."
   (let* ((terminal (generate-new-buffer " *agent-terminal*"))
