@@ -64,6 +64,12 @@ exactly where to look or who to ask.
 
 ## 3. Rules
 
+- For a whole PR, keep the six parts above; borrow only the writing style of
+  the `explain-code` skill: what the code is for in plain words first, a small
+  picture of the data in place of pasted source, a change described as
+  numbered steps in words. When the question is about one review comment on
+  the PR, not the whole PR, drop the six parts and answer in that skill's
+  three.
 - Cite `file_path:line` so claims are clickable.
 - Distinguish what the diff *shows* from what you *infer*. Mark inference.
 - If the PR is trivial, say so in two sentences and stop. Do not pad the

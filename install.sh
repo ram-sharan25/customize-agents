@@ -12,7 +12,7 @@
 # the plans directory with the workflow templates where they are missing.
 #
 # --with-instructions also links the owner's instruction files (their
-# personal working rules, instructions/) into Claude and Pi.  Without it they
+# personal working rules, instructions/) into Claude, Pi, Codex and agy.  Without it they
 # are left alone: an existing file or link there is always kept.
 #
 # It never writes through a link that leads out of $HOME: a link anywhere on
@@ -36,6 +36,9 @@ repo="$(cd "$(dirname "$0")" && pwd)"
 [[ -d "$HOME" ]] || die "HOME is not a directory: $HOME"
 home_phys="$(cd "$HOME" && pwd -P)"
 conf_dir="$HOME/.customize-agents"
+# Run through its own link (~/.customize-agents/repo/install.sh), the link
+# must not be pointed at itself: name the checkout it leads to.
+if [[ "$repo" == "${HOME%/}/.customize-agents/repo" ]]; then repo="$(cd "$repo" && pwd -P)"; fi
 
 # installed AGENT: the agent's home folder exists or its command is on PATH.
 # Each gets its skill folder (and its instruction files, when asked).
@@ -67,6 +70,11 @@ for a in ${agents[@]+"${agents[@]}"}; do
     claude) instructions+=("$HOME/.claude/CLAUDE.md|$repo/instructions/claude/CLAUDE.md") ;;
     pi) instructions+=("$HOME/.pi/agent/AGENTS.md|$repo/instructions/pi/AGENTS.md"
                        "$HOME/.pi/agent/APPEND_SYSTEM.md|$repo/instructions/shared/core.md") ;;
+    # ~/.agents alone (other tools make it) does not mean Codex is here.
+    codex) if [[ -d "$HOME/.codex" ]] || command -v codex >/dev/null 2>&1; then
+             instructions+=("$HOME/.codex/AGENTS.md|$repo/instructions/shared/core.md")
+           fi ;;
+    agy) instructions+=("$HOME/.gemini/GEMINI.md|$repo/instructions/shared/core.md") ;;
   esac
 done
 

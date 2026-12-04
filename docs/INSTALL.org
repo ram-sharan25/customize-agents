@@ -110,7 +110,7 @@ What =install.sh= does (read from the script, and run against a scratch =HOME=):
 
 =~/.customize-agents/repo/scripts/ca-config KEY= prints a value as the tools see it (absolute, no trailing slash).  The Emacs settings above are =defcustom= variables whose defaults read this file once, at load; a =setq= in your init file still wins.  Change =PLANS_DIR= before running =install.sh= (or run it again after) and the new plans directory gets the templates.
 
-What it does *not* do: link Claude's =CLAUDE.md= or Pi's =AGENTS.md= and =APPEND_SYSTEM.md= unless you ask (next section), link Claude's =settings.json=, =statusline.sh= or =commands/=, or Pi's =prompts/= and =extensions/=, or copy Pi's =settings.json=.  Those are optional and by hand; see [[*Optional: settings and extensions][below]].
+What it does *not* do: link Claude's =CLAUDE.md=, Pi's =AGENTS.md= and =APPEND_SYSTEM.md=, Codex's =AGENTS.md= or agy's =GEMINI.md= unless you ask (next section), link Claude's =settings.json=, =statusline.sh= or =commands/=, or Pi's =prompts/= and =extensions/=, or copy Pi's =settings.json=.  Those are optional and by hand; see [[*Optional: settings and extensions][below]].
 
 Check:
 
@@ -122,15 +122,16 @@ The first is a link to your checkout; the second (when Claude Code is installed)
 
 *** Instruction files (optional)
 
-=instructions/= holds the owner's global instructions for their agents: =instructions/shared/core.md= (loaded by every agent), =instructions/claude/CLAUDE.md= (it imports =core.md=) and =instructions/pi/AGENTS.md=.  They are one person's working rules, not settings this repository needs.  =core.md= tells an agent, among other things:
+=instructions/= holds the owner's global instructions for their agents: =instructions/shared/core.md= (loaded by every agent), =instructions/claude/CLAUDE.md= (it imports =core.md=) and =instructions/pi/AGENTS.md=; Codex gets =core.md= itself as its global =AGENTS.md=, and agy as its global =GEMINI.md=.  They are one person's working rules, not settings this repository needs.  =core.md= tells an agent, among other things:
 
 - never to commit, push, reset or rebase unless asked in that very message, and to add no agent name to a commit;
 - to size every answer by a =~~1= / =~~2= / =~~3= marker in your message, and to answer briefly without one;
+- to load the =explain-code= skill whenever you ask for code to be explained;
 - to use the planning workflow only when asked, and where its documents go;
 - to register the code folder with the dashboard before changing files;
 - to install tools under =/opt/=, to keep secrets in Bitwarden and never print them, and to answer =:Q:= / =:I:= tags in pasted notes.
 
-Read them before using them.  To link them (Claude's =~/.claude/CLAUDE.md=, Pi's =~/.pi/agent/AGENTS.md= and =~/.pi/agent/APPEND_SYSTEM.md=, for the agents that are installed):
+Read them before using them.  To link them (Claude's =~/.claude/CLAUDE.md=, Pi's =~/.pi/agent/AGENTS.md= and =~/.pi/agent/APPEND_SYSTEM.md=, Codex's =~/.codex/AGENTS.md=, agy's =~/.gemini/GEMINI.md=, for the agents that are installed):
 
 #+begin_src sh
 ~/.customize-agents/repo/install.sh --with-instructions
@@ -288,7 +289,7 @@ Restarting Emacs does not end the terminals: they are picked up again (see [[fil
    for l in ~/.claude/skills/* ~/.agents/skills/* ~/.pi/agent/skills/* ~/.gemini/config/skills/* \
             ~/.codex/skills/* ~/.codex/prompts/orca.md ~/.pi/agent/extensions/* \
             ~/.claude/CLAUDE.md ~/.claude/statusline.sh ~/.claude/commands \
-            ~/.pi/agent/AGENTS.md ~/.pi/agent/APPEND_SYSTEM.md ~/.pi/agent/prompts; do
+            ~/.pi/agent/AGENTS.md ~/.pi/agent/APPEND_SYSTEM.md ~/.pi/agent/prompts ~/.codex/AGENTS.md ~/.gemini/GEMINI.md; do
      [ -L "$l" ] || continue
      case "$(readlink "$l")" in "$repo"/*|"$phys"/*) rm "$l" && echo "removed $l" ;; esac
    done

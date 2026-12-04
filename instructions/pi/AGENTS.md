@@ -1,6 +1,6 @@
 # Pi instructions
 
-Shared rules for every agent (git, answer depth, planning lifecycle, install location, questions, verification) load from `~/.pi/agent/APPEND_SYSTEM.md`, which links to `instructions/shared/core.md` in customize-agents.
+Shared rules for every agent (git, answer depth, explaining code, planning lifecycle, install location, questions, verification) load from `~/.pi/agent/APPEND_SYSTEM.md`, which links to `instructions/shared/core.md` in customize-agents.
 
 ## Pi configuration
 

@@ -50,7 +50,7 @@ You need macOS, Emacs 29 or later, the ghostel and magit packages, keel running,
 | =skills/=                              | Agent skills, one folder each.  The workflow stages are =clarify-requirements=, =review-requirements=, =plan-implementation=, =review-plan=, =implement-plan=, =review-implementation=; =fix-bug= and =explore-session= open child sessions; =issue-workflow= runs the stages in one session; =orca= teaches an agent =emacs-agent=. |
 | =skills/carve-work/=                   | Breaks one piece of work into 90-minute sittings before any Org task exists, the user answering first; writes to your notes (=NOTES_DIR=) only on the user's word. |
 | =instructions/shared/=                 | =core.md= (rules every agent loads) and =workflow-conventions.md= (rules the workflow stages share). |
-| =instructions/<agent>/=                | Global instructions per agent: Claude =CLAUDE.md=, Pi =AGENTS.md=.                    |
+| =instructions/<agent>/=                | Global instructions per agent: Claude =CLAUDE.md=, Pi =AGENTS.md=.  Codex and =agy= get =core.md= itself. |
 | =settings/<agent>/=                    | Agent settings (Claude's =settings.json= and =statusline.sh=; Pi's =settings.example.json=). |
 | =commands/claude/=                     | Claude slash commands.                                                                 |
 | =prompts/pi/=                          | Pi prompt templates.                                                                   |

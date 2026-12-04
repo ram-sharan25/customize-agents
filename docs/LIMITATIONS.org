@@ -17,6 +17,8 @@ What this repository does not do, what has not been checked, and what is tied to
 | Pi under keel                             | Checked: hooks, status, detach and adopt (AC25).                                          |
 | Codex under keel                          | *Never checked* (not installed on the test machine).                                      |
 | =agy= under keel                          | *Not checked.*  It asks once to trust a folder; that has not been gone through.           |
+| Instructions and skills in =agy=          | Checked 2026-12-04: =core.md= loads once through =~/.gemini/GEMINI.md=.  =agy= does not list the workflow stage skills to its model (they set =disable-model-invocation=); typing the command (=/review-plan=) still loads one.  It also reads =~/.agents/skills=. |
+| Instructions in Codex                     | *Never checked*: =~/.codex/AGENTS.md= is linked, but Codex is not installed on the test machine. |
 | A real laptop reboot                      | *Not tried.*  The harness stops the keel owner and starts it empty instead (AC20 passes). |
 | The graphical look                        | *Not checked*: fonts, selecting text with the mouse inside a pane, images (Kitty graphics) in a pane, the dashboard beside panes.  The tests run Emacs in a terminal. |
 | Resizing in a graphical Emacs             | *Failed* (AC3, graphical pass): after a frame resize the pane kept an older size; the stale size is in ghostel.  The graphical pass stopped there, so AC15, AC22 and AC23 were not run graphically. |

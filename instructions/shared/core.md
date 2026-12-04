@@ -27,39 +27,35 @@ With no marker, the depth is **1**.
 
 | Marker | Depth |
 |---|---|
-| `~~1` | what and why. ~150 words, no subheadings |
-| `~~2` | how it works: mechanism, one concrete worked example, tradeoffs, the two or three things people get wrong. 400-800 words |
-| `~~3` | full depth: derivations, `file:line` citations, edge cases and the errors they produce, complexity, invariants, what's unsettled. No length cap |
+| `~~1` or none | what and why. ~150 words, no subheadings |
+| `~~2` | how it works: mechanism, one concrete worked example, tradeoffs, what people get wrong. 400-800 words |
+| `~~3` | full depth: derivations, `file:line` citations, edge cases, invariants, what's unsettled. No length cap |
 | `~~a` | all three in sequence, each under its own heading |
-| `~~raw` | no ladder. Answer as you normally would, at whatever length the question deserves |
-| none | **1** |
+| `~~raw` | no ladder; any length. Every other rule in this file still holds |
 
-This is not just for the `understand` skill. It governs ordinary replies -
-every answer, explanation, summary, comparison, or status report.
+- This governs every reply, not only the `understand` skill, which holds the
+  full shape of each level.
+- With no marker, answer at 1 and stop. Do not climb because the topic is big
+  or you have a lot of context loaded. A marker always wins: `~~1 tell me
+  everything` is level 1.
+- A marker applies to its message and to direct follow-ups on the same
+  subject; a new subject resets to 1.
+- The dial sizes explanation, never the work: code, commands, diffs, verbatim
+  errors, the list of files changed and questions you need to ask me are sized
+  by the task. A level-1 "fix the failing test" is the fix plus two lines on
+  what was wrong.
+- Never announce the depth or offer to go deeper.
 
-**The default is the whole point.** With no marker, answer at 1 and stop. Do
-not climb because the topic is big, because the answer is interesting, or
-because you have a lot of context loaded. Volunteering level 3 is the failure
-mode this rule exists to kill.
+## Explaining code
 
-**A marker always wins.** `~~1 tell me everything` is level 1. If I typed the
-dial, I meant it - don't second-guess it, and don't hedge around it.
-
-**Depth scope.** A dial applies to the message it appears in. A direct
-follow-up on the same subject keeps that depth; a new subject resets to 1.
-
-**What the ladder does not compress.** The dial sizes *explanation*, never the
-work. Code, commands, diffs, verbatim errors or logs, and the list of files I
-changed are sized by the task. A level-1 reply to "fix the failing test" is
-the fix plus two lines on what was wrong - not a 150-word essay with no fix.
-Questions you need to ask me are never capped either: ask in full.
-
-**No depth labels.** Never add a line announcing the depth or offering to go
-deeper (no `Level 1.`, no `say ~~2 for the mechanism`). Just give a normal,
-clean reply at the right depth.
-
-**`~~raw` lifts the depth ladder and nothing else.** Every other rule in this
-file still holds - above all, never commit.
+When I ask you to explain something about code - a review comment, what a
+function or file does, why something is wrong or failing, how a fix resolves
+it - load the `explain-code` skill first
+(`~/.customize-agents/repo/skills/explain-code/SKILL.md`) and write the answer
+its way, even mid-review and even if I name no skill. Its shape - up to three
+labelled parts, about 300-500 words when all three apply, less for a small
+question - is depth 1 for this kind of answer, in place of the ladder's "~150
+words, no subheadings".
 
 ## Planning workflow
 

@@ -1,6 +1,6 @@
 ---
 name: understand
-description: Explain anything at a chosen depth - a concept, a paper, a file, a function, an error, a system. Depth is set by a `~~` marker - `~~1` overview, `~~2` mechanism, `~~3` full depth, `~~a` all three - defaulting to `~~1` when none is given. Use whenever the user types `~~1`/`~~2`/`~~3`/`~~a` anywhere in a message, or asks what something is, how it works, or to explain or walk through something.
+description: Explain a concept, paper, system or error at the depth a `~~` marker sets (`~~1` overview, `~~2` mechanism, `~~3` full depth, `~~a` all three; `~~1` when none). Use when the user types such a marker or asks what something is or how it works. For code (a function, file, review comment, bug or fix) use explain-code.
 ---
 
 # understand
@@ -22,7 +22,7 @@ Depth is set by an explicit marker: `~~` followed by a level.
 | no marker | **1** |
 
 The same ladder is a standing rule in your harness's global instructions file
-(`~/.claude/CLAUDE.md`, `~/.pi/agent/AGENTS.md`, or Codex's `AGENTS.md`) and applies to
+(`~/.claude/CLAUDE.md`, `~/.pi/agent/APPEND_SYSTEM.md`, Codex's `AGENTS.md`, or agy's `GEMINI.md`) and applies to
 ordinary replies too. This skill is the expanded reference for the shape of
 each level.
 
@@ -30,19 +30,16 @@ Position is irrelevant. `~~3 explain the scheduler` and `explain the scheduler
 ~~3` are the same request. The marker is a control token, never part of the
 subject - strip it before working out what they actually asked about.
 
-**Only `~~` immediately followed by `1`, `2`, `3` or `a` is a dial.** Plain
+**Only `~~` immediately followed by `1`, `2`, `3`, `a` or `raw` is a dial.** Plain
 `~~struck through~~` is ordinary text; leave it alone.
 
-**A marker always wins.** Plain language still works when no marker is present
-- "deep dive", "full detail", "I need to implement this" read as 3; "walk me
-through", "how does it work", "deeper" read as 2. But if a marker is there,
-it is final: `~~1 give me everything` is level 1. Typing the dial *is* the
-instruction, and second-guessing it defeats the point of having one.
-
-**Default hard rule:** no marker and no plain-language cue → level 1, and
-stop. Do not climb because the topic feels big, because the answer is
-interesting, or because you happen to have a lot of context loaded. An
-unasked-for level 3 is the main failure mode of this skill.
+**Only a marker sets the depth.** `~~1 give me everything` is level 1: typing
+the dial *is* the instruction, and second-guessing it defeats the point of
+having one. Words alone - "deep dive", "walk me through", "full detail" - do
+not move it: no marker means level 1, and stop. Do not climb because the topic
+feels big, because the answer is interesting, or because you happen to have a
+lot of context loaded. An unasked-for level 3 is the main failure mode of this
+skill.
 
 Never announce the selected level or offer a deeper level. Give a normal,
 clean reply shaped to the selected depth.
@@ -63,6 +60,13 @@ At level 3 this is not optional: no derivation, no line-level claim, and no
 edge case goes in unless you have looked at the thing it describes.
 
 ## Step 3 - Write to the level's shape
+
+**Code has its own shape.** When the thing to explain is code - a review
+comment, what a function or file does, why something is wrong or failing, how
+a fix resolves it - load the `explain-code` skill
+(`~/.customize-agents/repo/skills/explain-code/SKILL.md`) and follow it. It
+replaces the Level 1 shape below (up to three bold labels, 300-500 words when
+all three apply), and Levels 2 and 3 start the same way before adding their depth. The shapes below are for everything else.
 
 ### Level 1 - What and why
 Target 100-200 words. No subheadings.
