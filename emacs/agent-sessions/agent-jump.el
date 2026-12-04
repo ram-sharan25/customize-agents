@@ -239,15 +239,19 @@ A remote file is its path as written, read over no network; an agent its sid."
   (or (string-prefix-p "id:" link)
       (string-match-p "\\`[*#]" (or (cdr (rsr/agent-jump--file-link link)) ""))))
 
+(defun rsr/agent-jump--path-of (link buffer)
+  "The file LINK names; for an `id:' link, the file of BUFFER."
+  (if (equal (car (split-string link ":")) "id")
+      (buffer-file-name buffer)
+    (car (rsr/agent-jump--file-link link))))
+
 (defun rsr/agent-jump--kind-of (link &optional buffer)
   "The kind of LINK, by the seven rules in order.
 BUFFER, the current buffer by default, holds the heading an `id:' or heading
 link names, at point: its file and its TODO keyword are read there."
   (let* ((buffer (or buffer (current-buffer)))
          (type (car (split-string link ":")))
-         (path (if (equal type "id")
-                   (buffer-file-name buffer)
-                 (car (rsr/agent-jump--file-link link))))
+         (path (rsr/agent-jump--path-of link buffer))
          (areas (expand-file-name "Areas/" rsr/agent-jump-brain-directory))
          (area-file (and path (string-prefix-p areas path)
                          (substring path (length areas)))))
@@ -555,10 +559,11 @@ groups of the nearest level that has any."
         ((plist-get candidate :status) (concat "  " (plist-get candidate :status)))
         (t "")))
 
-(defun rsr/agent-jump--read (prompt groups &optional annotate)
+(defun rsr/agent-jump--read (prompt groups &optional annotate default)
   "The VALUE chosen among GROUPS, each (NAME . ((LINE . VALUE) ...)).
 A line repeated in a later group gets \" (N)\"; ANNOTATE maps a VALUE to its
-annotation."
+annotation.  The line of DEFAULT, a VALUE, is listed first and is what RET
+on empty input takes."
   (let ((count (make-hash-table :test #'equal))
         lines)
     (pcase-dolist (`(,name . ,alist) groups)
@@ -566,22 +571,24 @@ annotation."
         (let ((n (puthash line (1+ (gethash line count 0)) count)))
           (push (list (if (= n 1) line (format "%s (%d)" line n)) name value) lines))))
     (setq lines (nreverse lines))
-    (let ((metadata
-           `(metadata (category . agent-jump)
-                      (group-function
-                       . ,(lambda (line transform)
-                            (if transform line (nth 1 (assoc line lines)))))
-                      (annotation-function
-                       . ,(lambda (line)
-                            (if annotate (funcall annotate (nth 2 (assoc line lines))) "")))
-                      (display-sort-function . identity)
-                      (cycle-sort-function . identity))))
+    (let* ((first (and default (seq-find (lambda (l) (equal (nth 2 l) default)) lines)))
+           (lines (if first (cons first (remq first lines)) lines))
+           (metadata
+             `(metadata (category . agent-jump)
+                        (group-function
+                         . ,(lambda (line transform)
+                              (if transform line (nth 1 (assoc line lines)))))
+                        (annotation-function
+                         . ,(lambda (line)
+                              (if annotate (funcall annotate (nth 2 (assoc line lines))) "")))
+                        (display-sort-function . identity)
+                        (cycle-sort-function . identity))))
       (nth 2 (assoc (completing-read
                      prompt
                      (lambda (string pred action)
                        (if (eq action 'metadata) metadata
                          (complete-with-action action lines string pred)))
-                     nil t)
+                     nil t nil nil (car first))
                     lines)))))
 
 (defun rsr/agent-jump--open (candidate)
@@ -680,19 +687,32 @@ has not exactly one workspace."
          (= 1 (length workspaces))
          (cons "workspace" (car workspaces)))))
 
-(defun rsr/agent-jump-attach (&optional ask)
-  "Attach what the cursor is on to the workspace here.
-With ASK, or when the place has no single workspace or the thing is an
-agent, ask for the workspace, folder or session to attach it to."
-  (interactive "P")
+(defun rsr/agent-jump--guess-owner (place link groups)
+  "The owner to preselect for LINK among GROUPS, or nil.
+A file under the Brain directory goes to the workspace named like it, as
+`disasters-portal.org' to `disasters-portal'; otherwise PLACE's default."
+  (let* ((path (rsr/agent-jump--path-of link (current-buffer)))
+         (brain (rsr/agent-jump--dir rsr/agent-jump-brain-directory))
+         (name (and path (string-prefix-p brain (file-truename path)) (file-name-base path))))
+    (or (and name
+             (cdr (seq-find (lambda (entry) (equal (car entry) name))
+                            (cdr (assoc "workspace" groups)))))
+        (rsr/agent-jump--default-owner place link))))
+
+(defun rsr/agent-jump-attach ()
+  "Attach what the cursor is on to a workspace, folder or session you pick.
+The best guess is preselected: the workspace named like the Brain file the
+thing is in, else the place's one workspace."
+  (interactive)
   (let* ((rsr/agent-jump--registered (rsr/agent-jump--read-registrations))
          (rsr/agent-jump--entries (rsr/agent-jump--live-entries))
          (place (rsr/agent-jump--place))
          (stored (rsr/agent-jump--stored-link))
          (owner (and stored
-                     (or (and (not ask) (rsr/agent-jump--default-owner place (car stored)))
-                         (when-let ((groups (rsr/agent-jump--owner-groups place)))
-                           (rsr/agent-jump--read "Attach to: " groups))))))
+                     (when-let ((groups (rsr/agent-jump--owner-groups place)))
+                       (rsr/agent-jump--read "Attach to: " groups nil
+                                             (rsr/agent-jump--guess-owner
+                                              place (car stored) groups))))))
     (cond
      ((null stored) (message "Nothing to attach here"))
      ((null owner) (message "Nothing to attach to"))

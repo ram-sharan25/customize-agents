@@ -855,6 +855,19 @@ Afterwards the database must hold the same tables, schema version 3 and the
                 (lambda (&rest _) (cl-incf asked) ,answer)))
        ,@body)))
 
+(defmacro rsr/agent-jump-test--accepting (&rest body)
+  "Run BODY with `completing-read' taking its default, as RET would.
+`asked' counts the calls and `candidates' is the last list offered; the first
+one is the one a vertical UI preselects."
+  (declare (indent 0) (debug t))
+  `(let ((asked 0) candidates)
+     (cl-letf (((symbol-function 'completing-read)
+                (lambda (_prompt collection _pred _req _init _hist def)
+                  (cl-incf asked)
+                  (setq candidates (all-completions "" collection))
+                  (or def (car candidates)))))
+       ,@body)))
+
 (ert-deftest rsr/agent-jump-attach-from-a-code-file ()
   (rsr/agent-jump-test--with-db
     (rsr/agent-jump-test--with-dirs (w)
@@ -866,13 +879,15 @@ Afterwards the database must hold the same tables, schema version 3 and the
           (with-current-buffer (find-file-noselect file)
             (should (equal (format "Attached code \"x.el\" to workspace %s"
                                    (rsr/agent-sessions--repo-name w))
-                           (rsr/agent-jump-test--said #'rsr/agent-jump-attach)))
+                           (rsr/agent-jump-test--accepting
+                             (rsr/agent-jump-test--said #'rsr/agent-jump-attach))))
             (should (equal `(("workspace" ,w "code" ,(concat "file:" file) nil))
                            (rsr/agent-jump-test--shared)))
             (should-not org-stored-links)
             (forward-line 1)
             (should (string-prefix-p "Already attached"
-                                     (rsr/agent-jump-test--said #'rsr/agent-jump-attach)))
+                                     (rsr/agent-jump-test--accepting
+                                       (rsr/agent-jump-test--said #'rsr/agent-jump-attach))))
             (should (= 1 (length (rsr/agent-jump-test--shared))))))))))
 
 (ert-deftest rsr/agent-jump-attach-keeps-an-org-heading ()
@@ -883,13 +898,13 @@ Afterwards the database must hold the same tables, schema version 3 and the
         (write-region "* TODO One\n" nil file)
         (rsr/agent-jump-test--in w
           (with-current-buffer (find-file-noselect file)
-            (rsr/agent-jump-attach)
+            (rsr/agent-jump-test--accepting (rsr/agent-jump-attach))
             (pcase-let ((`(,_ ,_ ,kind ,url ,label) (car (rsr/agent-jump-test--shared))))
               (should (string-suffix-p "::*One" url))
               (should (equal "agenda" kind))
               (should (equal "One" label)))
             (let ((org-id-link-to-org-use-id t))
-              (rsr/agent-jump-attach))
+              (rsr/agent-jump-test--accepting (rsr/agent-jump-attach)))
             (should (string-prefix-p "id:" (nth 3 (cadr (rsr/agent-jump-test--shared)))))
             (should (org-entry-get nil "ID"))
             (set-buffer-modified-p nil)))))))
@@ -950,7 +965,7 @@ Afterwards the database must hold the same tables, schema version 3 and the
                            (rsr/agent-jump-test--said #'rsr/agent-jump-attach)))))
         (should-not (rsr/agent-jump-test--shared))))))
 
-(ert-deftest rsr/agent-jump-attach-with-c-u-asks ()
+(ert-deftest rsr/agent-jump-attach-asks-even-with-one-workspace ()
   (rsr/agent-jump-test--with-db
     (rsr/agent-jump-test--with-dirs (w)
       (let* ((w (rsr/agent-jump-test--checkout w))
@@ -960,10 +975,62 @@ Afterwards the database must hold the same tables, schema version 3 and the
         (rsr/agent-jump-test--answering (format "%s / Task" (rsr/agent-sessions--repo-name w))
           (rsr/agent-jump-test--in w
             (with-current-buffer (find-file-noselect file)
-              (rsr/agent-jump-attach '(4))))
+              (rsr/agent-jump-attach)))
           (should (= 1 asked)))
         (should (equal (list "folder" (number-to-string (plist-get folder :id)))
                        (seq-take (car (rsr/agent-jump-test--shared)) 2)))))))
+
+(ert-deftest rsr/agent-jump-attach-preselects-the-places-one-workspace ()
+  (rsr/agent-jump-test--with-db
+    (rsr/agent-jump-test--with-dirs (w)
+      (let* ((w (rsr/agent-jump-test--checkout w))
+             (file (expand-file-name "x.el" w)))
+        (write-region "(foo)\n" nil file)
+        (rsr/agent-sessions--folder-create "Task" w)
+        (rsr/agent-jump-test--accepting
+          (rsr/agent-jump-test--in w
+            (with-current-buffer (find-file-noselect file)
+              (rsr/agent-jump-attach)))
+          (should (= 1 asked))
+          (should (equal (rsr/agent-sessions--repo-name w) (car candidates))))
+        (should (equal (list "workspace" w) (seq-take (car (rsr/agent-jump-test--shared)) 2)))))))
+
+(ert-deftest rsr/agent-jump-attach-preselects-the-workspace-named-like-a-brain-file ()
+  (rsr/agent-jump-test--with-db
+    (rsr/agent-jump-test--with-dirs (brain w1 w2)
+      (let* ((rsr/agent-jump-brain-directory (rsr/agent-jump--dir brain))
+             (w1 (rsr/agent-jump-test--checkout w1))
+             (w2 (rsr/agent-jump-test--checkout w2))
+             (file (expand-file-name (format "Areas/Impact/%s.org"
+                                             (rsr/agent-sessions--repo-name w2))
+                                     brain)))
+        (make-directory (file-name-directory file) t)
+        (write-region "* TODO One\n" nil file)
+        ;; Both workspaces are offered and the place has no single one, so only the file
+        ;; name picks w2.
+        (rsr/agent-jump-test--register "s1" "code" w1)
+        (rsr/agent-jump-test--register "s1" "plans" (rsr/agent-jump--dir brain))
+        (rsr/agent-jump-test--register "s2" "code" w2)
+        (rsr/agent-jump-test--register "s2" "plans" (rsr/agent-jump--dir brain))
+        (rsr/agent-jump-test--accepting
+          (with-current-buffer (find-file-noselect file)
+            (rsr/agent-jump-attach)
+            (set-buffer-modified-p nil))
+          (should (= 1 asked))
+          (should (equal (rsr/agent-sessions--repo-name w2) (car candidates))))
+        (should (equal (list "workspace" w2) (seq-take (car (rsr/agent-jump-test--shared)) 2)))))))
+
+(ert-deftest rsr/agent-jump-attach-guesses-nothing-for-an-agent-session ()
+  (rsr/agent-jump-test--with-db
+    (rsr/agent-jump-test--with-dirs (w)
+      (let ((w (rsr/agent-jump-test--checkout w)))
+        (should-not (rsr/agent-jump--default-owner
+                     (list :workspaces (list w)) "agent-session:claude::sid1::/x"))
+        (should-not (rsr/agent-jump--guess-owner
+                     (list :workspaces (list w)) "agent-session:claude::sid1::/x"
+                     (list (cons "workspace"
+                                 (list (cons (rsr/agent-sessions--repo-name w)
+                                             (cons "workspace" w)))))))))))
 
 (ert-deftest rsr/agent-jump-attach-follows-the-agents-id ()
   (rsr/agent-jump-test--with-db

@@ -1132,6 +1132,17 @@ globally: `C-c` + letter is the user's, one letter per area, and the user
 chooses it. They add `(keymap-global-set "C-c s" 'rsr/agent-jump-map)` and
 the same for `C-c S`.
 
+**Attaching always asks, with a guess preselected.** `C-c s l` used to attach
+silently to the place's one workspace, and a TODO in the Brain repository
+landed on workspace Brain, almost never the one wanted. Now it always shows
+"Attach to: " and RET takes the guess: the workspace named like the Brain file
+the thing is in (`disasters-portal.org` to `disasters-portal`), else the
+place's one workspace, else nothing (an agent session, or a place with no
+single workspace). The guess is both the `completing-read` default and the
+first candidate, since the list is not re-sorted and a vertical UI shows only
+the first. `--read` takes it as an optional argument so the jump and edit
+commands are unchanged.
+
 **Listing runs no process; attaching runs whatever `C-c l` would.** Live
 sessions come from `rsr/agent-sessions--live-entries`, whose per-terminal
 repository cache is the one place a listing may run git, for a terminal the
