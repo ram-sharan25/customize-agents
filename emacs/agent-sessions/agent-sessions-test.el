@@ -2388,10 +2388,18 @@ Each payload is camelCase with no event name, as agy sends it."
             (insert "# PLANS_DIR=~/no\nPLANS_DIR=~/a\n PLANS_DIR = ~/b/Plans/  \n"
                     "NOTES_DIR=\nKEEL_SRC=/src/keel\n"))
           (should (equal (rsr/agent-sessions-config "PLANS_DIR")
-                         (expand-file-name "b/Plans/" home)))
+                         (expand-file-name "b/Plans" home)))
           (should (equal (rsr/agent-sessions-config "NOTES_DIR")
                          (expand-file-name "notes" home)))
-          (should (equal (rsr/agent-sessions-config "KEEL_SRC") "/src/keel")))
+          (should (equal (rsr/agent-sessions-config "KEEL_SRC") "/src/keel"))
+          ;; Repeated and trailing slashes go, as in scripts/ca-config.
+          (with-temp-file file (insert "PLANS_DIR=~/a b///\nNOTES_DIR=//n//o/\n"))
+          (should (equal (rsr/agent-sessions-config "PLANS_DIR")
+                         (expand-file-name "a b" home)))
+          (should (equal (rsr/agent-sessions-config "NOTES_DIR") "/n/o"))
+          ;; A relative value is refused, not read against some directory.
+          (with-temp-file file (insert "PLANS_DIR=rel/x\n"))
+          (should-error (rsr/agent-sessions-config "PLANS_DIR")))
       (delete-directory home t))))
 
 (ert-deftest rsr/agent-sessions-claude-hook-command-goes-through-the-link ()

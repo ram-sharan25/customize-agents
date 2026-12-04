@@ -16,13 +16,18 @@ const DEFAULTS: Record<string, string> = {
 
 export const CONFIG_FILE = path.join(os.homedir(), ".customize-agents", "config");
 
-function expandHome(value: string): string {
+/** VALUE (starting with / or ~/) as an absolute path, as scripts/ca-config prints it. */
+function expandHome(key: string, value: string): string {
 	if (value === "~") return os.homedir();
-	if (value.startsWith("~/")) return path.join(os.homedir(), value.slice(2));
-	return value;
+	if (value.startsWith("~/")) return path.resolve(os.homedir(), value.slice(2));
+	if (value.startsWith("/")) return path.resolve(value);
+	throw new Error(`${key} in ${CONFIG_FILE} must start with / or ~/: ${value}`);
 }
 
-/** KEY's value, or its default, as an absolute path; undefined for neither. */
+/**
+ * KEY's value, or its default, as an absolute path without a trailing slash;
+ * undefined for neither.  Any other value than / or ~/… throws.
+ */
 export function configValue(key: string): string | undefined {
 	let value = DEFAULTS[key];
 	try {
@@ -33,7 +38,7 @@ export function configValue(key: string): string | undefined {
 	} catch {
 		// No file: the default stands.
 	}
-	return value === undefined ? undefined : path.resolve(expandHome(value));
+	return value === undefined ? undefined : expandHome(key, value);
 }
 
 /** The planning workflow's workspace (PLANS_DIR). */

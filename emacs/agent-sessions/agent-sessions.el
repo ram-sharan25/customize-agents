@@ -41,8 +41,10 @@ The same table as scripts/ca-config and extensions/pi/lib/config.ts.")
 
 (defun rsr/agent-sessions-config (key)
   "KEY's value in `rsr/agent-sessions-config-file', expanded, or its default.
-Nil for a key that is neither set nor defaulted.  Read on each call: it
-only feeds `defcustom' defaults, which are computed once."
+Nil for a key that is neither set nor defaulted.  A value must start with
+/ or ~/; it comes back absolute, without a trailing slash, as
+scripts/ca-config prints it, and any other value is an error.  Read on each
+call: it only feeds `defcustom' defaults, which are computed once."
   (let ((value (cdr (assoc key rsr/agent-sessions--config-defaults)))
         (file (expand-file-name rsr/agent-sessions-config-file)))
     (when (file-readable-p file)
@@ -54,7 +56,27 @@ only feeds `defcustom' defaults, which are computed once."
                 nil t)
           (unless (string-empty-p (match-string 1))
             (setq value (match-string 1))))))
-    (and value (expand-file-name value))))
+    (when value
+      (unless (or (equal value "~") (string-prefix-p "~/" value)
+                  (string-prefix-p "/" value))
+        (error "%s in %s must start with / or ~/: %s" key file value))
+      ;; `expand-file-name' keeps a leading // (POSIX leaves its meaning open).
+      (replace-regexp-in-string "\\`//+" "/"
+                                (directory-file-name (expand-file-name value))))))
+
+(defun rsr/agent-sessions--config-default (key)
+  "KEY's value for a `defcustom' default: as `rsr/agent-sessions-config'.
+A value that function refuses is reported as a warning, and the built-in
+default is used instead, so a mistake in the file does not stop the
+package from loading."
+  (condition-case err
+      (rsr/agent-sessions-config key)
+    (error
+     (display-warning 'agent-sessions
+                      (format "%s; using %s" (error-message-string err)
+                              (cdr (assoc key rsr/agent-sessions--config-defaults))))
+     (directory-file-name
+      (expand-file-name (cdr (assoc key rsr/agent-sessions--config-defaults)))))))
 
 ;;; Repository and window helpers
 
@@ -3728,7 +3750,7 @@ Point may be on the link row or inside its note."
                           (rsr/agent-sessions--session-links session))))))))
 
 (defcustom rsr/agent-sessions-linear-org-file
-  (expand-file-name "output/linear.org" (rsr/agent-sessions-config "NOTES_DIR"))
+  (expand-file-name "output/linear.org" (rsr/agent-sessions--config-default "NOTES_DIR"))
   "Org file of pulled Linear issues, one heading per issue with ID-LINEAR.
 RET on a Linear link row jumps to the issue's heading here.  nil, or a
 missing file, sends every Linear link to `rsr/agent-sessions-linear-app'."

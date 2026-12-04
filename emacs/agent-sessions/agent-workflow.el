@@ -17,7 +17,7 @@
 ;;;; Launching sessions with a skill (`C-c i w', dashboard `c')
 
 (defcustom rsr/agent-workflow-plans-directory
-  (file-name-as-directory (rsr/agent-sessions-config "PLANS_DIR"))
+  (file-name-as-directory (rsr/agent-sessions--config-default "PLANS_DIR"))
   "The Plans workspace: every task folder lives under it.
 Defaults to PLANS_DIR in `rsr/agent-sessions-config-file'."
   :type 'directory

@@ -1,9 +1,11 @@
 #!/bin/sh
 # Print one personal value from ~/.customize-agents/config.
 #   ca-config KEY
-# The file holds KEY=value lines (# starts a comment; a leading ~/ means
-# $HOME).  A key the file does not set prints its default below, and a key
-# with no default prints nothing and exits 1.  install.sh writes the file
+# The file holds KEY=value lines (# starts a comment).  Every value is a
+# path that starts with / or ~/ (~/ means $HOME); it prints with repeated
+# slashes made one and no trailing slash, as Emacs and Pi read it too.  A
+# key the file does not set prints its default below, a key with no default
+# prints nothing and exits 1, and any other value is refused (exit 3).  install.sh writes the file
 # with these defaults; agent-sessions.el and extensions/pi/lib/config.ts
 # keep the same table (tests/shell/config.sh checks they agree).
 
@@ -21,11 +23,16 @@ default() {
 key=$1
 value=
 if [ -r "$file" ]; then
-  value=$(sed -n "s/^[[:space:]]*$key[[:space:]]*=[[:space:]]*//p" "$file" | tail -n 1 | sed 's/[[:space:]]*$//')
+  # The last line that sets KEY to something wins.
+  value=$(sed -n "s/^[[:space:]]*$key[[:space:]]*=[[:space:]]*//p" "$file" \
+            | sed 's/[[:space:]]*$//' | grep . | tail -n 1)
 fi
 [ -n "$value" ] || value=$(default "$key") || exit 1
 case "$value" in
   "~") value=$HOME ;;
   "~/"*) value="$HOME/${value#\~/}" ;;
+  /*) ;;
+  *) echo "ca-config: $key in $file must start with / or ~/: $value" >&2; exit 3 ;;
 esac
+value=$(printf '%s\n' "$value" | sed -e 's://*:/:g' -e 's:\(.\)/$:\1:')
 printf '%s\n' "$value"
