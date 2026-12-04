@@ -4,7 +4,7 @@ Everything that customizes my coding agents (Claude Code, Pi, Codex, Antigravity
 
 * What you get
 
-- *An Emacs dashboard for agent sessions.*  Every agent and shell runs in a terminal owned by [[https://github.com/ram-sharan25/keel][keel]], a separate program, and is shown in an Emacs buffer (a ghostel pane).  Quitting Emacs does not end the terminals; the next Emacs picks them up.  The dashboard lists them by repository, folder and worktree, with their status (running, needs you, error), notes, files the agents hand you, and mail.
+- *An Emacs dashboard for agent sessions.*  Every agent and shell runs in a terminal owned by [[https://github.com/ram-sharan25/keel][keel]], a separate program, and is shown in an Emacs buffer (a ghostel pane).  Quitting Emacs does not end the terminals; the next Emacs picks them up.  The dashboard lists them by repository and folder (a worktree shows as a label on the row), with their status (running, needs you, error), notes, files the agents hand you, and mail.
 - *Shared skills* (=skills/=), linked into every agent by =install.sh=.
 - *A planning workflow*: six skills, one per stage, from requirements to a reviewed implementation, with Emacs keys to open each stage.
 - *Agent mail and spawning*: =emacs-agent= lets an agent start another agent and exchange messages with it; =emacs-share= lets an agent hand you a file, a link or a status.

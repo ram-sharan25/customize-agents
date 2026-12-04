@@ -6,7 +6,7 @@ Task by task: the key or command, and what you should see.  Keys under =C-c i= a
 
 =C-c i d= (=M-x rsr/agent-sessions-list=).
 
-A side window opens on the left, 45 columns wide, titled =*Agent Sessions*=.  It lists every terminal Emacs knows, as a tree: repository → folder or worktree → session row → the files and links attached to that session.  =q= closes the window; the terminals keep running.  Change the side with =rsr/agent-sessions-display-side= (=nil= opens an ordinary window) and the width with =rsr/agent-sessions-window-width=.
+A side window opens on the left, 45 columns wide, titled =*Agent Sessions*=.  It lists every terminal Emacs knows, as a tree: repository → folder (rows in no folder sit directly under the repository) → session row → the files and links attached to that session.  A worktree is not a heading; it shows as an =@branch= label.  =q= closes the window; the terminals keep running.  Change the side with =rsr/agent-sessions-display-side= (=nil= opens an ordinary window) and the width with =rsr/agent-sessions-window-width=.
 
 A session row reads: status glyph, title, agent (=claude=, =pi=, …), then the workflow state if it has one.  =✉3= means three unread mails.
 
@@ -14,9 +14,11 @@ A session row reads: status glyph, title, agent (=claude=, =pi=, …), then the 
 |-------+--------------------------------------------------------------------|
 | =●=   | running (mid-turn); on a highlighted row, it needs you             |
 | =○=   | stopped at its prompt                                              |
-| =◐=   | idle: a terminal no hook has reported for yet                      |
+| =◐=   | unreported: a terminal no hook has reported for yet (a plain shell, or an agent before its first event) |
 | =✖=   | the agent reported an error                                        |
 | =◌=   | not running: its terminal ended with keel (after a reboot); =R= restarts it |
+
+The row whose terminal is on screen carries a =▸= marker.  An error (=✖=) row is also highlighted and sorted above those needing you; looking at it does not clear it.  Unread attachments carry a leading =●=.
 
 A row needing you is highlighted and, by default, sorted to the top of its group; a desktop notification fires once when it starts needing you (=rsr/agent-session-notify-on-attention=).  Looking at the terminal clears it.
 
@@ -26,24 +28,24 @@ A row needing you is highlighted and, by default, sorted to the top of its group
 |---------------------------------+--------------------------------------------------------+----------------------------------------------------|
 | The default agent               | =C-c i i= (=rsr/agent-keel-default=); =C-u C-c i i= opens the other of Claude and Pi | a new terminal running it; from outside the dashboard, a =Folder for the new agent:= prompt |
 | Claude, Pi or =agy= by name     | =M-x rsr/agent-keel-claude=, =rsr/agent-keel-pi=, =rsr/agent-keel-antigravity= | the same                                  |
-| A shell from the dashboard      | =+= on a row, a folder heading or a repository heading  | a shell in that row's worktree and folder; on a repository heading you pick a worktree.  =C-u += always asks. |
+| A shell from the dashboard      | =+= on a row, a folder heading or a repository heading  | a shell in that row's worktree and folder.  On a repository heading it asks for a folder, and for a worktree if the repository has several. |
 | A shell in this checkout        | =M-x rsr/agent-keel-terminal=                          | the checkout's terminal you used last, or a new shell |
 | A worktree with an agent in it  | =Z= on a repository's heading or row                                | a worktree for a branch at =REPO/<branch>/=, a folder of that name, and the default agent running there |
 | A session of this project       | =C-x p a= (=rsr/agent-session-switch-or-new=)          | a list of the project's sessions; empty input opens a new shell |
 
-From the dashboard, =C-c i i= places the agent from point the same way =+= does.  Any =claude= you type into one of these shells is tracked too: the row follows whatever runs in the terminal.
+From the dashboard, =C-c i i= places the agent from point the same way =+= does (outside it, the agent opens in the current directory and then asks for a folder).  Any =claude= you type into one of these shells is tracked too: the row follows whatever runs in the terminal.
 
 =Z= on a repository not laid out as =REPO/<branch>/= offers to move the checkout there first.  That move stops and reopens every terminal of the repository; read the prompts.
 
 * Dashboard keys
 
-From =rsr/agent-sessions-mode-map= (=agent-sessions.el=) and the four keys =agent-workflow.el= adds.  "Row" is a session row; "heading" a repository, worktree or folder heading.
+From =rsr/agent-sessions-mode-map= (=agent-sessions.el=) and the four keys =agent-workflow.el= adds.  "Row" is a session row; "heading" a repository or folder heading.
 
 | Key           | Does                                                                                         |
 |---------------+----------------------------------------------------------------------------------------------|
-| =RET=         | Row: show its terminal beside the dashboard.  Attachment: open it and mark it read.  Heading: project.el's switch menu in that directory (a stray key closes it). |
-| =o=           | Like =RET=, but pick a window with ace-window and split it, so two things sit side by side.  A split set comes with its member. |
-| =v=           | Show the attachment at point without selecting it.                                          |
+| =RET=         | Row: show its terminal beside the dashboard.  Attachment: open it and mark it read.  Repository heading: project.el's switch menu in that directory (a stray key closes it).  Folder heading: nothing. |
+| =o=           | Like =RET=, but always pick a window with ace-window (a single window beside the dashboard is split for you; with several, ace-window's =b= or =v= splits the one you pick).  A split set comes with its member. |
+| =v=           | Show the row's terminal or the attachment at point in another window, without selecting it. |
 | =V=           | Show it, or open a link or a shared HTML file in the browser (a Linear link in the Linear app). |
 | =d=           | On a shared file: the last commit that touched it, in Magit; marks it read.                 |
 | =D=           | On a shared file: diff its submitted versions.  On a row: forget its fork parent.            |
@@ -54,18 +56,18 @@ From =rsr/agent-sessions-mode-map= (=agent-sessions.el=) and the four keys =agen
 | =t=           | Cycle the workflow state: TODO, PLANNING, PLAN-REVIEW, IMPLEMENTING, IMPL-REVIEW, PR-OPEN, AUTOFIX, REVIEW, DONE, BLOCKED, LEARN, none. |
 | =SPC=         | Edit the row's title.                                                                         |
 | =u=, =m=      | Row: mark it as needing you.  Attachment: toggle read.                                       |
-| =e=           | Edit the note on the repository, worktree or session at point.                              |
+| =e=           | Edit the note on the repository heading, session row, file or link at point (not on a folder heading).  =C-j= adds a line. |
 | =F=           | Row: move it to a folder (a new name creates one).  Folder heading: rename or delete it.  Repository heading: list its folders (=C-k= deletes one). |
 | =+=           | New shell placed from point (see above).                                                     |
 | =Z=           | New worktree with the default agent in it.                                                   |
 | =R=           | Not-running row: restart it.  Repository or folder heading: restart every not-running row under it, 2 s apart.  Elsewhere: pick an ended session to resume (=C-c C-r= in the list narrows to one repository). |
-| =n=, =p=      | Next, previous session row.                                                                  |
+| =n=, =p=      | Next, previous row or attachment.                                                            |
 | =N=, =P=      | Next, previous row or attachment that needs you.                                             |
 | =M-n=, =M-p=  | Move the item at point down or up within its group; the order is saved.  Off while =s= is on. |
 | =C-c C-o=     | Forget the manual order of this group (=C-u=: of every group).                               |
 | =s=           | Toggle sorting by recent activity (rows then move as agents work).                           |
 | =S=           | Toggle lifting rows that need you to the top of their group.                                |
-| =S-TAB=       | Show one more level: repositories, folders or worktrees, sessions, attachments, then back.   |
+| =S-TAB=       | Show one more level: repositories, folders, sessions, attachments, then back.   |
 | =g=           | Refresh, re-reading git worktrees and branches from disk.                                    |
 | =c=           | The workflow menu with "as child" on: open a stage as a child of the row's session.          |
 | =y=           | Bring in a finished child's findings: pick one; the request is typed into the session.       |
@@ -75,7 +77,7 @@ From =rsr/agent-sessions-mode-map= (=agent-sessions.el=) and the four keys =agen
 
 Inherited from =magit-section-mode=: =TAB= folds the section at point, =C-TAB= / =M-TAB= cycle, =1= to =4= show that many levels, =^= goes to the parent section, =<= and =>= to the top and bottom, =DEL= scrolls back, =q= closes the window.
 
-Outside the dashboard: =C-c i l= shows the agent you viewed before this one (again to go back); =C-c i r= sends the selected region, with a remark you type, to an agent; =C-c C-l= in a terminal inserts an Org link (composed by Org, pasted without Enter).
+Outside the dashboard: =C-c i l= shows the agent you viewed before this one (again to go back); =C-c i r= sends the selected region, with a remark you type, to an agent; =C-c C-l= in a terminal inserts an Org link (composed by Org, pasted without Enter); first store one with =M-x org-store-link= (=C-c l=) on a dashboard row or in a terminal buffer.
 
 * Panes and the =C-b= keys
 
@@ -90,7 +92,7 @@ Every keel terminal is shown in a buffer called a pane.  A pane is a real termin
 | =C-b p=   | Previous terminal of this repository                                            |
 | =C-b s=   | Chooser: pick a repository (its terminal used last) or a terminal              |
 | =C-b f=   | Sessionizer: pick a repository or a project checkout (see below)               |
-| =C-b x=   | End this terminal and its program (asks once), and close the window            |
+| =C-b x=   | End this terminal and its program (asks once; =n= cancels).  The window closes only if another pane is on screen. |
 | =C-b C-b= | Send a literal =C-b= to the program                                             |
 
 Add your own with =(define-key rsr/agent-keel-prefix-map (kbd "...") #'command)=.
@@ -99,7 +101,7 @@ Closing things:
 
 - =C-x 0= closes the window only.  The terminal keeps running; its row stays.
 - =C-x k= (or =k= on its row) asks =End terminal <id> and its program too?= =no= only detaches: the program keeps running under keel and a new hidden pane takes its place at once.  =yes= ends it.
-- =C-b x= always ends it.
+- =C-b x= ends it after one question (=y=); a pane alone in the frame keeps its window.
 
 * Split sets
 
@@ -115,7 +117,7 @@ The arrangement is saved whenever every member is on screen, and survives an Ema
 
 - =C-b n= / =C-b p= stay inside the current repository.
 - =C-b s= lists repositories that have a pane and every pane; a repository shows its terminal used last.
-- =C-b f=, the sessionizer, lists repositories with a pane, then Magit's repositories (=magit-repository-directories=) and Projectile's known projects; it never searches the disk.  A project with no terminal gets a new shell there.
+- =C-b f=, the sessionizer, lists repositories with a pane, then Magit's repositories (=magit-repository-directories=, scanned to their configured depth) and Projectile's known projects (only if Projectile is already loaded); it does not search the whole disk.  A project with no terminal gets a new shell there.
 - On the dashboard, =RET= on any row jumps there.
 
 * Emacs restart, reboot, and =R=
@@ -143,7 +145,7 @@ emacs-agent worktrees            # every worktree of this repo, and how many age
 emacs-agent spawn --type claude --worktree ~/src/myrepo --task-file brief.md --title "Fix the parser"
 #+end_src
 
-You should see a new terminal (not shown on screen) with a row nested under yours; the worker starts with the brief as its first prompt.  =--type= is =claude=, =codex=, =pi= or =agy=; =--model M= picks a model.  Spawning registers the directory as trusted with the agent first (=rsr/agent-orchestration-trust-new-worktrees=), and prints that it did.
+You should see a new terminal (not shown on screen) with a row nested under yours when it is in the same repository and folder (elsewhere it appears under its own repository); the worker starts with the brief as its first prompt.  =--type= is =claude=, =codex=, =pi= or =agy=; =--model M= picks a model.  For =claude= and =codex=, spawning first registers the directory as trusted (=rsr/agent-orchestration-trust-new-worktrees=) and prints that it did, unless it was already trusted.  =pi= and =agy= are not pre-trusted; =agy= may stop at a trust prompt.
 
 Talk to it:
 
@@ -159,7 +161,7 @@ Talk to it:
 
 An address is a terminal id, an agent session id, or an =agent-session:= link.  Mail to an agent whose terminal has ended resumes that conversation with the mail as its first prompt.
 
-Mail reaches a Claude or Codex agent even mid-turn for =question=, =answer=, =blocked= and =done=; a Claude composer holding your own unsent text is never touched (the mail waits until you send yours).  Other agents get mail when they are idle.  Without Emacs, =spawn= fails with =Emacs is not running; cannot spawn a worker=.
+Mail reaches a Codex agent even mid-turn for =question=, =answer=, =blocked= and =done=.  A Claude agent gets all pending mail mid-turn whenever its composer is safe; a composer holding your own unsent text is never touched (the mail waits until you send yours).  Pi and =agy= get mail when they are sitting at their prompt (=○=).  Without Emacs, =spawn= fails with =emacs-agent: Emacs is not running; cannot spawn a worker (start Emacs, then retry)=.
 
 * Handing things to you: =emacs-share=
 
