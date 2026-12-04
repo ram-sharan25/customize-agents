@@ -21,7 +21,7 @@ sock=$(ev '(expand-file-name server-name server-socket-dir)' | tr -d '"')
 
 # A clean quit while it runs.
 emacs_stop
-! scrub "$EMACS_APP/bin/emacsclient" -s "$KEEL_EMACS_SERVER" -e t >/dev/null 2>&1 || fail AC18 "Emacs is still answering"
+! scrub "$EMACSCLIENT_BIN" -s "$KEEL_EMACS_SERVER" -e t >/dev/null 2>&1 || fail AC18 "Emacs is still answering"
 wait_for "grep -l '\"Stop\"' $keel_dir/spool/hooks/$a_sid.claude.* " 240 || { ls "$keel_dir/spool" >&2; fail AC18 "no Stop in the spool"; }
 echo "AC18: spooled while down: $(ls "$keel_dir/spool/hooks" | wc -l | tr -d ' ') events, a Stop among them"
 
@@ -39,7 +39,7 @@ t2=\$(t)
 echo \$((t1 - t0)) \$((t2 - t1)) > $d/times
 DOWN
 keel start --id down1 --cwd "$proj" -- env EMACS_AGENT_SESSION_ID="$b_sid" EMACS_AGENT_SPOOL="$d/spool" \
-  EMACS_SOCKET_NAME="$sock" PATH="$KEEL_WORKTREE/emacs/agent-sessions/bin:$EMACS_APP/bin:$PATH" \
+  EMACS_SOCKET_NAME="$sock" PATH="$KEEL_WORKTREE/emacs/agent-sessions/bin:$EMACSCLIENT_DIR:$PATH" \
   /bin/sh "$d/down.sh" >/dev/null || fail AC18 "keel start failed"
 wait_for "[ -f $d/times ]" 60 || fail AC18 "the down script did not finish"
 [ "$(cat $d/send.rc)" = 0 ] && grep -q '^Queued' $d/send.out || fail AC18 "send: rc $(cat $d/send.rc): $(cat $d/send.out)"

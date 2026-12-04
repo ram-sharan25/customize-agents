@@ -3,6 +3,7 @@
 # sources and Cargo.lock (read-only; no cargo is run there) and the adapter's
 # four files.  Starts no process.
 . "$(dirname "$0")/lib.sh"
+keel_need_src
 name=AC14
 bad() { echo "$name: FAIL $1"; exit 1; }
 

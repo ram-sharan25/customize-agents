@@ -12,7 +12,7 @@ emacs_stop
 
 db=$keel_dir/agent-sessions.db
 # One window-state-get of a lone window, as Emacs prints it; the buffer name is a placeholder.
-state=$(scrub "$EMACS_APP/Emacs" -Q --batch --eval '(let ((print-length nil) (print-level nil))
+state=$(scrub "$EMACS_BIN" -Q --batch --eval '(let ((print-length nil) (print-level nil))
   (switch-to-buffer (get-buffer-create "KEELBUF"))
   (princ (prin1-to-string (window-state-get (selected-window) t))))' 2>/dev/null)
 case "$state" in *'"KEELBUF"'*) ;; *) fail AC32 "no window state to copy: $state" ;; esac

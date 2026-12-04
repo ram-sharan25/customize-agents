@@ -5,6 +5,7 @@
 # it; it is back within seconds with a new instance id and the test Emacs's sync
 # marks its old terminals gone, with no error in *Messages*.
 . "$(dirname "$0")/lib.sh"
+keel_need_src
 keel_dir >/dev/null
 echo "AC10: dir $keel_dir"
 ac10_cleanup() {

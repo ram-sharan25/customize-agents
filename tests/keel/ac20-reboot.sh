@@ -10,6 +10,7 @@
 # (no account, nothing of ~/.claude touched).  Terminal B is given its agent
 # identity by the hook script's entry point, as AC19 does.
 . "$(dirname "$0")/lib.sh"
+keel_need_src
 keel_begin AC20
 make_repo "$keel_dir/alpha"; make_repo "$keel_dir/beta"; make_repo "$keel_dir/gamma"
 mkdir -p "$keel_dir/scratch"

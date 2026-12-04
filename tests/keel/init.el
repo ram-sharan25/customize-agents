@@ -4,7 +4,9 @@
 (setq projectile-known-projects-file
       (expand-file-name "projectile-bookmarks.eld" (getenv "KEEL_TEST_DIR"))
       magit-repository-directories nil)
-(setq package-user-dir (expand-file-name "~/.emacs.d/elpa"))
+;; The user's package directory, as tests/emacs.sh found it.
+(setq package-user-dir (or (getenv "EMACS_PACKAGE_DIR")
+                           (expand-file-name "~/.emacs.d/elpa")))
 (package-initialize)
 (add-to-list 'load-path
              (expand-file-name "emacs/agent-sessions" (getenv "AGENT_SESSIONS_WORKTREE")))

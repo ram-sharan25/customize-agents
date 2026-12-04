@@ -8,8 +8,22 @@ KEEL_TESTS=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 KEEL_WORKTREE=$(cd "$KEEL_TESTS/../.." && pwd)
 # The keel checkout: $KEEL_SRC, else KEEL_SRC in ~/.customize-agents/config.
 KEEL_SRC=${KEEL_SRC:-$("$KEEL_WORKTREE/scripts/ca-config" KEEL_SRC || true)}
+# keel_need_src: stop with one sentence when there is no keel checkout.
+keel_need_src() {
+  [ -n "$KEEL_SRC" ] && [ -d "$KEEL_SRC" ] && return 0
+  echo "keel tests: no keel checkout${KEEL_SRC:+ at $KEEL_SRC}; set KEEL_SRC (or KEEL_SRC in ~/.customize-agents/config) to your clone of github.com/ram-sharan25/keel" >&2
+  exit 2
+}
 KEEL_BIN=${KEEL_BIN:-$KEEL_SRC/target/release/keel}
-EMACS_APP=/Applications/Emacs.app/Contents/MacOS
+# The test Emacs, its packages and its emacsclient (tests/emacs.sh: EMACS_BIN,
+# EMACS_PACKAGE_DIR and EMACSCLIENT override).  The graphical pass opens the
+# app EMACS_BIN is in, so it needs an Emacs.app.
+. "$KEEL_TESTS/../emacs.sh"
+EMACSCLIENT_DIR=$(dirname "${EMACSCLIENT_BIN:-/nonexistent/emacsclient}")
+case "$EMACS_BIN" in
+  */Contents/MacOS/*) EMACS_APP_BUNDLE=${EMACS_BIN%/Contents/MacOS/*} ;;
+  *) EMACS_APP_BUNDLE= ;;
+esac
 # The one project directory every real agent of every run starts in.  Claude
 # records each directory it runs in as a project in ~/.claude.json, so a fresh
 # directory per run grew the user's configuration by an entry each time;
@@ -65,6 +79,7 @@ keel_cols()  { keel list | awk -v id="$1" 'NR>1 && $1==id{for(i=2;i<=NF;i++) if(
 keel_rows()  { keel list | awk -v id="$1" 'NR>1 && $1==id{for(i=2;i<=NF;i++) if($i ~ /^[0-9]+x[0-9]+$/){split($i,a,"x"); print a[2]; exit}}'; }
 
 owner_start() {
+  keel_need_src
   # The owner runs from KEEL_BIN, as the CLI does, and this harness never
   # builds: test-owner.sh would run `cargo build --release` in the keel
   # repository when its sources are newer than the binary, and that binary is
@@ -105,7 +120,7 @@ emacs_stop()  { bash "$KEEL_TESTS/test-emacs.sh" stop "$keel_dir"; }
 emacs_crash() { bash "$KEEL_TESTS/test-emacs.sh" crash "$keel_dir"; }
 
 # ev EXPR: evaluate in the test Emacs only.
-ev() { scrub "$EMACS_APP/bin/emacsclient" -s "$KEEL_EMACS_SERVER" -e "$1"; }
+ev() { scrub "$EMACSCLIENT_BIN" -s "$KEEL_EMACS_SERVER" -e "$1"; }
 
 # pane_text ID: the last 20 lines of the pane on the owner's terminal ID (or of
 # the buffer named ID), after drawing its screen.  Trailing blanks are cut and
@@ -212,14 +227,14 @@ test_project() {
   local tmp; tmp=$(mktemp "$1/.claude/settings.json.XXXXXX")
   cp "$KEEL_TESTS/project-settings.json" "$tmp"
   mv -f "$tmp" "$1/.claude/settings.json"
-  ev "(rsr/agent-sessions--wire \"$1/.claude/settings.json\" rsr/agent-sessions-claude-hook-events \"$KEEL_WORKTREE/emacs/agent-sessions/agent-sessions-claude-hook.sh\")" >/dev/null
+  ev "(rsr/agent-sessions--wire \"$1/.claude/settings.json\" rsr/agent-sessions-claude-hook-events (shell-quote-argument \"$KEEL_WORKTREE/emacs/agent-sessions/agent-sessions-claude-hook.sh\"))" >/dev/null
 }
 
 # emacs_env: the test Emacs's terminals get this worktree's bin on PATH (so
 # emacs-agent and agent-launch are this worktree's) and spawn leaves the
 # user's ~/.claude.json alone (a worker's trust prompt is answered by hand).
 emacs_env() {
-  ev "(progn (setenv \"PATH\" (concat \"$KEEL_WORKTREE/emacs/agent-sessions/bin:$EMACS_APP/bin:\" (getenv \"PATH\")))
+  ev "(progn (setenv \"PATH\" (concat \"$KEEL_WORKTREE/emacs/agent-sessions/bin:$EMACSCLIENT_DIR:\" (getenv \"PATH\")))
              (setq rsr/agent-orchestration-trust-new-worktrees nil) t)" >/dev/null
 }
 

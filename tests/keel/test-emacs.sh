@@ -22,10 +22,16 @@ T=(tmux -L "$KEEL_TMUX_SOCKET" -f /dev/null)
 
 case $cmd in
   start)
+    test_emacs_check magit ghostel || exit 2
+    [ -x "$EMACSCLIENT_BIN" ] ||
+      { echo "test-emacs.sh: no emacsclient beside $EMACS_BIN or on PATH; set EMACSCLIENT" >&2; exit 2; }
+    [ $gui = 0 ] || [ -n "$EMACS_APP_BUNDLE" ] ||
+      { echo "test-emacs.sh: --gui opens an Emacs.app, and $EMACS_BIN is not in one; set EMACS_BIN to the app's Contents/MacOS/Emacs" >&2; exit 2; }
     mkdir -p "$DIR/emacs" "$DIR/spool"
     envs=(KEEL_SOCKET="$DIR/sock" EMACS_AGENT_SPOOL="$DIR/spool"
           AGENT_SESSIONS_TEST_DB="$DIR/agent-sessions.db"
           AGENT_SESSIONS_WORKTREE="$KEEL_WORKTREE"
+          EMACS_PACKAGE_DIR="$EMACS_PACKAGE_DIR"
           KEEL_EMACS_SERVER="$KEEL_EMACS_SERVER" KEEL_TMUX_SOCKET="$KEEL_TMUX_SOCKET"
           KEEL_TEST_DIR="$DIR")
     if [ $gui = 1 ]; then
@@ -36,7 +42,7 @@ case $cmd in
       # its server below, and `stop' ends it.
       genv=()
       for e in "${envs[@]}" KEEL_TEST_GUI=1 PATH="$PATH" HOME="$HOME"; do genv+=(--env "$e"); done
-      open -g -n -a "$(dirname "$(dirname "$EMACS_APP")")" "${genv[@]}" \
+      open -g -n -a "$EMACS_APP_BUNDLE" "${genv[@]}" \
         --stdout "$DIR/emacs.log" --stderr "$DIR/emacs.log" \
         --args --init-directory "$DIR/emacs" -l "$KEEL_WORKTREE/tests/keel/init.el" || exit 1
       # A private tmux server a script makes goes at `stop' too.
@@ -44,7 +50,7 @@ case $cmd in
     else
       scrub tmux -L "$KEEL_TMUX_SOCKET" -f /dev/null new-session -d -s e -x 160 -y 50 \
         -c "$KEEL_WORKTREE" \
-        "env ${envs[*]} $EMACS_APP/Emacs -nw --init-directory $DIR/emacs -l tests/keel/init.el 2>$DIR/emacs.log" || exit 1
+        "env $(printf '%q ' "${envs[@]}")$(printf '%q' "$EMACS_BIN") -nw --init-directory $(printf '%q' "$DIR/emacs") -l tests/keel/init.el 2>$(printf '%q' "$DIR/emacs.log")" || exit 1
       touch "$DIR/tmux-started-here"
       scrub "${T[@]}" display-message -p -t e '#{pane_pid}' > "$DIR/emacs.pid"
     fi
