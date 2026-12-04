@@ -1,7 +1,7 @@
 /**
  * explore-session — Pi side of the shared `explore-session` skill.
  *
- * Opens a child pi session in a new window of the current tmux session with a
+ * Opens a child pi session in a new terminal the Emacs dashboard opens, with a
  * curated brief (or, on request, a copy of the current branch), and carries
  * the child's one-line "done" notice back into the live parent session.
  *
@@ -261,7 +261,7 @@ export default function (pi: ExtensionAPI) {
 			}),
 		),
 		fork: Type.Optional(Type.Boolean({ description: "Only when the user explicitly said 'fork': start the child from a copy of this session's current branch." })),
-		focus: Type.Optional(Type.Boolean({ description: "Switch to the new tmux window (default true)." })),
+		focus: Type.Optional(Type.Boolean({ description: "Accepted for old callers; the dashboard never switches to the new terminal." })),
 		start_now: Type.Optional(Type.String({ description: "A task the child should start on immediately; otherwise it acknowledges the brief and waits." })),
 	});
 
@@ -269,16 +269,16 @@ export default function (pi: ExtensionAPI) {
 		name: "open_exploration_session",
 		label: "Open exploration session",
 		description:
-			"Open a separate pi session in a new window of the current tmux session to explore one tangent, seeded with a curated brief (topic, minimal context, file pointers), so this conversation stays clean. Use when the user asks to open a new session to explore, understand, or learn something on the side. Set fork only when the user explicitly says 'fork'. Requires tmux.",
-		promptSnippet: "Open a separate exploration session in a new tmux window with a curated brief",
+			"Open a separate pi session in a new terminal the Emacs dashboard opens, to explore one tangent, seeded with a curated brief (topic, minimal context, file pointers), so this conversation stays clean. Use when the user asks to open a new session to explore, understand, or learn something on the side. Set fork only when the user explicitly says 'fork'. Requires a terminal the dashboard opened.",
+		promptSnippet: "Open a separate exploration session in a new terminal with a curated brief",
 		promptGuidelines: [
 			"Use open_exploration_session only when the user asks for a separate session to explore a tangent; pass pointers, not transcript or file contents, as context.",
 		],
 		parameters: OpenParams,
 		async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
-			// A keel terminal has no TMUX: Emacs opens the child from its terminal id.
-			if (!(process.env.TMUX && process.env.TMUX_PANE) && !process.env.EMACS_AGENT_SESSION_ID) {
-				throw new Error("not inside tmux or a dashboard terminal; nothing opened. Explorations need this pi to run in a tmux window or a terminal the dashboard opened.");
+			// Emacs opens the child from this terminal's id.
+			if (!process.env.EMACS_AGENT_SESSION_ID) {
+				throw new Error("not inside a dashboard terminal; nothing opened. Explorations need this pi to run in a terminal the dashboard opened.");
 			}
 			const skill = skillDir();
 			const scripts = path.join(skill, "scripts");
@@ -304,7 +304,7 @@ export default function (pi: ExtensionAPI) {
 				slug,
 				parent_agent: "pi",
 				parent_address: `pi session id ${sessionId}${name ? ` ("${name}")` : ""}, inbox socket ${sock}`,
-				parent_tmux: process.env.TMUX_PANE ? `pane ${process.env.TMUX_PANE} (see EXPLORE_PARENT_TMUX)` : "unknown",
+				parent_terminal: process.env.EMACS_AGENT_SESSION_ID,
 				topic: params.topic.trim(),
 				goal: (params.goal || "Understand the topic well enough to answer the parent's question.").trim(),
 				context: (params.context || "(none given)").trim(),
@@ -345,7 +345,7 @@ export default function (pi: ExtensionAPI) {
 	});
 
 	pi.registerCommand("explore", {
-		description: "Open an exploration session in a new tmux window: /explore <topic>",
+		description: "Open an exploration session in a new terminal: /explore <topic>",
 		handler: async (args, ctx) => {
 			const topic = (args || "").trim();
 			if (!topic) {

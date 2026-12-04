@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# agent-launch outside tmux, with Emacs answering as it does for a keel terminal:
-# "Opened OWNER-ID TERMINAL-ID" (no tmux window id).  It must report via: emacs.
+# agent-launch with Emacs answering as it does for a keel terminal:
+# "Opened OWNER-ID TERMINAL-ID".  It must report via: emacs.
 set -uo pipefail
 
 here="$(cd "$(dirname "$0")" && pwd)"
@@ -14,7 +14,7 @@ mkdir -p "$tmp/fake" "$tmp/task"
 printf '#!/bin/sh\necho "\\"Opened 77-2 77-2\\""\n' > "$tmp/fake/emacsclient"
 chmod +x "$tmp/fake/emacsclient"
 
-env -u TMUX -u TMUX_PANE PATH="$tmp/fake:/usr/bin:/bin" \
+env PATH="$tmp/fake:/usr/bin:/bin" \
   sh "$bin" --top --skill understand --task "$tmp/task" >"$tmp/out" 2>"$tmp/err"; rc=$?
 check test "$rc" -eq 0
 check grep -q '^via: *emacs (terminal 77-2)' "$tmp/out"

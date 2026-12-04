@@ -1,6 +1,6 @@
 #!/bin/sh
-# Open an exploration child session beside this one: a new window of the
-# CURRENT tmux session, or, from a keel terminal, a new terminal Emacs opens.
+# Open an exploration child session beside this one: a new terminal Emacs
+# opens, nested under this one on the dashboard.
 #
 #   open-window.sh --agent claude|pi --slug SLUG --dir OUTDIR
 #                  [--cwd DIR] [--fork] [--session-file FILE] [--no-focus]
@@ -14,19 +14,17 @@
 #                     claude: claude --resume $CLAUDE_CODE_SESSION_ID --fork-session
 #                     pi:     pi --session FILE  (FILE from --session-file, a
 #                             branch copy the pi extension wrote)
-#   --no-focus      leave the current window selected (tmux new-window -d)
+#   --no-focus      accepted for old callers; changes nothing
 #   --env           extra variables for the child (repeatable)
 #   --model         run the child on MODEL (default: the agent's own)
 #   --dry-run       print the command and environment; open nothing
 #
 # A thin wrapper over the workflow's core launcher,
-# emacs/agent-sessions/bin/agent-launch, which holds the tmux, environment and
-# Emacs plumbing (and the facts it relies on).  This script only adds what is
-# particular to an exploration: brief.md as the first prompt, the
-# `explore-SLUG' window name, the `explore: SLUG' dashboard title, and the
-# refusal outside both tmux and a dashboard terminal (an exploration opens
-# beside its parent: in its tmux session, or through Emacs from a keel
-# terminal).
+# emacs/agent-sessions/bin/agent-launch, which holds the environment and
+# Emacs plumbing.  This script only adds what is particular to an
+# exploration: brief.md as the first prompt, the `explore-SLUG' name, the
+# `explore: SLUG' dashboard title, and the refusal outside a dashboard
+# terminal (an exploration opens beside its parent, through Emacs).
 
 set -eu
 
@@ -57,9 +55,9 @@ done
 [ -n "$agent" ] || { usage; die "--agent is required" 2; }
 [ -n "$slug" ] || { usage; die "--slug is required" 2; }
 [ -n "$dir" ] || { usage; die "--dir is required" 2; }
-# A keel terminal has no TMUX; Emacs opens the child from its terminal id.
-[ -n "${TMUX:-}" ] && [ -n "${TMUX_PANE:-}" ] || [ -n "${EMACS_AGENT_SESSION_ID:-}" ] ||
-  die "not inside tmux or a dashboard terminal (no \$TMUX_PANE, no \$EMACS_AGENT_SESSION_ID); nothing opened" 2
+# Emacs opens the child from this terminal's id.
+[ -n "${EMACS_AGENT_SESSION_ID:-}" ] ||
+  die "not inside a dashboard terminal (no \$EMACS_AGENT_SESSION_ID); nothing opened" 2
 dir=$(cd -- "$dir" 2>/dev/null && pwd -P) || die "no such directory: $dir"
 [ -s "$dir/brief.md" ] || die "brief not found or empty: $dir/brief.md (write it first)"
 

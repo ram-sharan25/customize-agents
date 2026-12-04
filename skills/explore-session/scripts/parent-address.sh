@@ -1,7 +1,7 @@
 #!/bin/sh
 # Print a live Claude Code session's messaging address from its registry entry.
 #
-#   parent-address.sh [--pid PID] [--field name|session_id|tmux|cwd|status|all]
+#   parent-address.sh [--pid PID] [--field name|session_id|cwd|status|all]
 #
 # Claude Code keeps ~/.claude/sessions/<pid>.json for every live session
 # (verified on 2.1.308: pid, sessionId, cwd, name, nameSource, tmux,
@@ -42,7 +42,6 @@ out = {
     "pid": d.get("pid", ""),
     "session_id": d.get("sessionId", ""),
     "cwd": d.get("cwd", ""),
-    "tmux": d.get("tmux", ""),
     "status": d.get("status", ""),
     "socket": d.get("messagingSocketPath", ""),
 }

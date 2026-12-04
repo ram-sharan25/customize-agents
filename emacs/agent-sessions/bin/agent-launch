@@ -23,28 +23,21 @@
 #                  there); required with --child
 #   --title        the dashboard row's title; --attach a file to show under it
 #   --model        run the agent on MODEL (its own --model flag)
+#   --no-focus     accepted for old callers; Emacs never shows the new session
 #   --dry-run      print what would be run and open nothing
 #
 # A child's report-back variables keep the EXPLORE_ prefix: explore-session's
 # parent-address.sh and its Pi extension read them, and every child reports
 # back the same way an exploration does.
 #
-# How the window opens: Emacs first, when one is reachable (it gives the new
-# session a tracked id, a dashboard row and `emacs-share'), else a plain tmux
-# window in the caller's tmux session, else nothing (exit 2).  Outside tmux
-# (a keel terminal has no TMUX) there is no tmux fallback: it dies at once.
-# Inside tmux the fallback stays until the tmux removal.
-# Facts this relies on (verified 2026-10-28, tmux 3.7c), from open-window.sh:
-#   * `tmux display-message' without -t reports the attached CLIENT's active
-#     pane, so the caller is identified through $TMUX_PANE.
-#   * New windows inherit the tmux server's environment, not the caller's, so
-#     identity reaches the child through `env K=V' in the window command, and
-#     agent-process markers are unset there.
+# How the session opens: Emacs opens it as a keel terminal, which gives it a
+# tracked id, a dashboard row and `emacs-share'.  When no Emacs answers,
+# nothing opens (exit 2).
 
 set -eu
 
 die() { printf 'agent-launch: %s\n' "$1" >&2; exit "${2:-1}"; }
-usage() { sed -n '6,27p' "$0" | sed -e 's/^# \{0,1\}//' >&2; }
+usage() { sed -n '6,28p' "$0" | sed -e 's/^# \{0,1\}//' >&2; }
 # Single-quote STRING for a POSIX shell.
 shq() { printf "'%s'" "$(printf '%s' "$1" | sed "s/'/'\\\\''/g")"; }
 
@@ -172,45 +165,16 @@ agent_command() {
   esac
 }
 cmd=$(agent_command) || exit 1
-shell=${SHELL:-/bin/sh}
-# Run the agent, then leave a login shell so the window survives the agent.
-window_cmd="$cmd; exec $(shq "$shell") -l"
 
 # --- Who is calling ------------------------------------------------------------
-# Inside tmux, the calling pane is the parent (for --child) and its tmux
-# session is where a plain-tmux window opens.  AGENT_LAUNCH_FAKE_PANE stands in
-# for `tmux display-message' in tests.
-session=""; parent_window=""; parent_index=""; parent_tmux=""
-if [ -n "${TMUX:-}" ] && [ -n "${TMUX_PANE:-}" ]; then
-  if [ -n "${AGENT_LAUNCH_FAKE_PANE:-}" ]; then
-    self=$AGENT_LAUNCH_FAKE_PANE
-  else
-    command -v tmux >/dev/null 2>&1 || die "tmux not found" 2
-    self=$(tmux display-message -p -t "$TMUX_PANE" \
-      '#{session_name}	#{window_id}	#{window_index}	#{pane_id}') ||
-      die "tmux could not describe pane $TMUX_PANE"
-  fi
-  session=$(printf '%s' "$self" | cut -f1)
-  parent_window=$(printf '%s' "$self" | cut -f2)
-  parent_index=$(printf '%s' "$self" | cut -f3)
-  parent_tmux="$session:$parent_window.$(printf '%s' "$self" | cut -f4)"
-fi
-if [ "$mode" = child ] && [ -z "$parent_tmux" ] && [ -z "$parent_id" ]; then
-  die "--child needs to run inside the parent's tmux pane or name --parent; nothing opened" 2
+# A child's parent is the calling terminal ($EMACS_AGENT_SESSION_ID) or --parent.
+if [ "$mode" = child ] && [ -z "$parent_id" ]; then
+  die "--child needs to run in the parent's dashboard terminal or name --parent; nothing opened" 2
 fi
 
 # --- Environment for the new session ----------------------------------------
-# Markers that must not leak from a server started inside an agent, plus the
-# caller's own identity so nothing stale is inherited.
-unset_vars="CLAUDECODE CLAUDE_CODE_ENTRYPOINT CLAUDE_CODE_CHILD_SESSION
-CLAUDE_CODE_SESSION_ID CLAUDE_PID CLAUDE_CODE_MESSAGING_SOCKET
-CLAUDE_CODE_MESSAGING_TOKEN CLAUDE_CODE_EXECPATH CLAUDE_CODE_SESSION_ATTENDED
-CLAUDE_EFFORT AI_AGENT PI_CODING_AGENT_DIR PI_CODING_AGENT PI_SESSION_ID
-PI_SESSION_FILE PI_PROVIDER PI_MODEL PI_REASONING_LEVEL
-EXPLORE_SLUG EXPLORE_DIR EXPLORE_PARENT_AGENT EXPLORE_PARENT_TMUX
-EXPLORE_PARENT_PID EXPLORE_PARENT_SESSION_ID EXPLORE_PARENT_NAME
-EXPLORE_PARENT_SOCKET LAUNCH_SKILL LAUNCH_TASK"
-
+# Emacs builds the terminal's environment without the caller's agent markers;
+# these are added to it.
 child_env=""
 add_env() { child_env="${child_env:+$child_env
 }$1"; }
@@ -222,14 +186,13 @@ add_env() { child_env="${child_env:+$child_env
 if [ "$mode" = child ]; then
   add_env "EXPLORE_SLUG=$slug"
   add_env "EXPLORE_DIR=$dir"
-  # Called from the parent's own terminal (its tmux pane, or a keel terminal
-  # whose id is $EMACS_AGENT_SESSION_ID), the parent's agent is the caller.
-  if [ -n "$parent_tmux" ] || [ "$parent_id" = "${EMACS_AGENT_SESSION_ID:-}" ]; then
+  # Called from the parent's own terminal (its id is $EMACS_AGENT_SESSION_ID),
+  # the parent's agent is the caller.
+  if [ "$parent_id" = "${EMACS_AGENT_SESSION_ID:-}" ]; then
     if [ -n "${CLAUDE_PID:-}" ]; then parent_agent=claude
     elif [ -n "${PI_CODING_AGENT:-}${PI_SESSION_ID:-}" ]; then parent_agent=pi
     else parent_agent=$agent; fi
     add_env "EXPLORE_PARENT_AGENT=$parent_agent"
-    [ -z "$parent_tmux" ] || add_env "EXPLORE_PARENT_TMUX=$parent_tmux"
     [ -z "${CLAUDE_PID:-}" ] || add_env "EXPLORE_PARENT_PID=$CLAUDE_PID"
     [ -z "${CLAUDE_CODE_SESSION_ID:-}" ] ||
       add_env "EXPLORE_PARENT_SESSION_ID=$CLAUDE_CODE_SESSION_ID"
@@ -259,90 +222,41 @@ if [ -n "$dry_run" ]; then
   exit 0
 fi
 
-# --- Open the window --------------------------------------------------------
-# Through Emacs when one answers.  Emacs runs the same `env' list and types
-# this same command; only the opener differs.  Anything short of success falls
-# back to plain tmux and says so on stderr.
-via=tmux; window=""; index="?"
+# --- Open the session ---------------------------------------------------------
+# Through Emacs, which runs the same `env' list and types this same command.
 elisp_esc() { printf '%s' "$1" | sed -e 's/\\/\\\\/g' -e 's/"/\\"/g'; }
 elisp_unquote() { printf '%s' "$1" | sed -e 's/^"//' -e 's/"$//' -e 's/\\"/"/g' -e 's/\\\\/\\/g'; }
-# Outside tmux (a keel terminal carries no TMUX) there is no fallback, so say
-# why and stop; inside tmux, note that plain tmux is tried next.  REASON is
-# what a keel terminal's caller is told: Emacs's own words when it answered.
-emacs_down() {
-  [ -n "$session" ] || die "$2; nothing opened" "${3:-1}"
-  printf 'agent-launch: %s; opening with plain tmux\n' "$1" >&2
-}
-open_through_emacs() {
-  command -v emacsclient >/dev/null 2>&1 || return 1
-  child_parent=""; opener=""
-  # A top-level session started from an Emacs-tracked terminal is not nested;
-  # it only starts in the opener's dashboard folder.
-  if [ "$mode" = child ]; then child_parent=$parent_id; else opener=$parent_id; fi
-  detached=nil; [ -n "$focus" ] || detached=t
-  reply=$(emacsclient -e "(rsr/agent-sessions-launch-spawn \
-\"$(elisp_esc "$child_parent")\" \"$(elisp_esc "$session")\" \
+command -v emacsclient >/dev/null 2>&1 ||
+  die "Emacs is not running (no emacsclient); nothing opened" 2
+child_parent=""; opener=""
+# A top-level session started from an Emacs-tracked terminal is not nested;
+# it only starts in the opener's dashboard folder.
+if [ "$mode" = child ]; then child_parent=$parent_id; else opener=$parent_id; fi
+detached=nil; [ -n "$focus" ] || detached=t
+# The second argument, once a tmux session, stays empty: Emacs picks the group.
+reply=$(emacsclient -e "(rsr/agent-sessions-launch-spawn \
+\"$(elisp_esc "$child_parent")\" \"\" \
 \"$(elisp_esc "$cwd")\" \"$(elisp_esc "$name")\" \"$(elisp_esc "$attach")\" \
 \"$(elisp_esc "$title")\" \"$(elisp_esc "$cmd")\" \"$(elisp_esc "$child_env")\" \
 $detached \"$(elisp_esc "${attach_label:-brief}")\" \"$(elisp_esc "$opener")\")" 2>&1) || {
-    # An error in Emacs fails emacsclient too; only no answer at all is "down".
-    if emacsclient -e t >/dev/null 2>&1; then
-      emacs_down "Emacs refused ($reply)" "Emacs refused: $reply"
-    else
-      emacs_down "Emacs did not answer ($reply)" \
-        "Emacs is not running (no Emacs answered)" 2
-    fi
-    return 1
-  }
-  reply=$(elisp_unquote "$reply")
-  case "$reply" in
-    Opened\ *) ;;   # a tmux window id ("@3") or, under keel, the owner's terminal id
-    *) emacs_down "Emacs declined ($reply)" "Emacs declined: $reply"
-       return 1 ;;
-  esac
-  window=$(printf '%s' "$reply" | cut -d' ' -f2)
-  via="emacs (terminal $(printf '%s' "$reply" | cut -d' ' -f3))"
-  [ -z "$session" ] || index=$(tmux display-message -p -t "$window" '#{window_index}' 2>/dev/null) || index='?'
-}
-
-if ! open_through_emacs; then
-  [ -n "$session" ] || die "Emacs is not running (no Emacs answered); nothing opened" 2
-  tmux has-session -t "=$session" 2>/dev/null || die "tmux session '$session' not found"
-  set -- env
-  for v in $unset_vars; do set -- "$@" -u "$v"; done
-  oldifs=$IFS; IFS='
-'
-  for kv in $child_env; do set -- "$@" "$kv"; done
-  IFS=$oldifs
-  set -- "$@" "$shell" -l -c "$window_cmd"
-  if [ -n "$focus" ]; then
-    out=$(tmux new-window -t "=$session:" -n "$name" -c "$cwd" -P -F '#{window_id}	#{window_index}' "$@")
+  # An error in Emacs fails emacsclient too; only no answer at all is "down".
+  if emacsclient -e t >/dev/null 2>&1; then
+    die "Emacs refused: $reply; nothing opened"
   else
-    out=$(tmux new-window -d -t "=$session:" -n "$name" -c "$cwd" -P -F '#{window_id}	#{window_index}' "$@")
-  fi || die "tmux new-window failed"
-  window=$(printf '%s' "$out" | cut -f1)
-  index=$(printf '%s' "$out" | cut -f2)
-fi
-
-# Tag both ends so either side can find the other later, without any database.
-if [ "$mode" = child ] && [ -n "$parent_window" ]; then
-  tmux set-option -w -t "$window" @explore-parent "$parent_tmux" >/dev/null 2>&1 || true
-  tmux set-option -w -t "$window" @explore-dir "$dir" >/dev/null 2>&1 || true
-  tmux set-option -w -t "$window" @explore-slug "$slug" >/dev/null 2>&1 || true
-  tmux set-option -w -t "$window" @explore-agent "$agent" >/dev/null 2>&1 || true
-  children=$(tmux show-option -wqv -t "$parent_window" @explore-children 2>/dev/null || true)
-  tmux set-option -w -t "$parent_window" @explore-children "${children:+$children }$window=$slug" >/dev/null 2>&1 || true
-fi
+    die "Emacs is not running (no Emacs answered); nothing opened" 2
+  fi
+}
+reply=$(elisp_unquote "$reply")
+case "$reply" in
+  Opened\ *) ;;   # "Opened OWNER-ID TERMINAL-ID"
+  *) die "Emacs declined: $reply; nothing opened" ;;
+esac
+terminal=$(printf '%s' "$reply" | cut -d' ' -f2)
 
 kind=brief; [ -z "$fork" ] || kind=fork
-printf 'opened: tmux window %s (index %s, name %s)%s\n' "$window" "$index" "$name" "${session:+ in session $session}"
-printf 'via:    %s\n' "$via"
+printf 'opened: keel terminal %s (name %s)\n' "$terminal" "$name"
+printf 'via:    emacs (terminal %s)\n' "$(printf '%s' "$reply" | cut -d' ' -f3)"
 printf 'child:  %s (%s) in %s\n' "$agent" "$kind" "$cwd"
 [ -z "$skill" ] || printf 'skill:  %s%s\n' "$skill" "${task:+ $task}"
 [ -z "$attach" ] || printf 'brief:  %s\n' "$attach"
 [ -z "$dir" ] || printf 'dir:    %s\n' "$dir"
-[ -z "$parent_window" ] || [ "$mode" != child ] ||
-  printf 'parent: window %s (index %s)\n' "$parent_window" "$parent_index"
-[ "$index" = "?" ] || printf 'switch: tmux select-window -t %s   (prefix %s%s)\n' \
-  "$window" "$index" "${parent_index:+; back: prefix $parent_index}"
-[ -n "$focus" ] || printf 'focus:  left on the calling window (--no-focus)\n'

@@ -17,27 +17,23 @@ require_text "$skill" "Why-not:"
 # Same child command and environment as before the refactor.
 tmp=$(cd "$(mktemp -d)" && pwd -P); trap 'rm -rf "$tmp"' EXIT
 printf '# brief\n' > "$tmp/brief.md"
-out=$(env -u EMACS_AGENT_SESSION_ID TMUX=/tmp/x,1,0 TMUX_PANE=%1 \
-  AGENT_LAUNCH_FAKE_PANE="main	@3	3	%1" \
+out=$(env -u CLAUDE_PID EMACS_AGENT_SESSION_ID=7-1 \
   "$open" --agent claude --slug topic --dir "$tmp" --cwd "$tmp" --dry-run 2>&1) \
   || fail "open-window --dry-run failed: $out"
 grep -qF "command: claude -n 'explore-topic' \"\$(cat '$tmp/brief.md')\"" <<<"$out" \
   || fail "unexpected child command: $out"
 grep -qF "env:    EXPLORE_SLUG=topic" <<<"$out" || fail "no EXPLORE_SLUG: $out"
-grep -qF "env:    EXPLORE_PARENT_TMUX=main:@3.%1" <<<"$out" || fail "no parent tmux: $out"
-# From a keel terminal (no TMUX): Emacs is the opener, the child still gets
-# the parent's identity to report back with.
-out=$(env -u TMUX -u TMUX_PANE EMACS_AGENT_SESSION_ID=7-1 CLAUDE_PID=4242 \
+# From a Claude parent the child gets its identity to report back with.
+out=$(env EMACS_AGENT_SESSION_ID=7-1 CLAUDE_PID=4242 \
   CLAUDE_CODE_SESSION_ID=sid-p CLAUDE_CONFIG_DIR="$tmp" \
   "$open" --agent claude --slug topic --dir "$tmp" --cwd "$tmp" --dry-run 2>&1) \
-  || fail "open-window --dry-run from a keel terminal failed: $out"
+  || fail "open-window --dry-run from a Claude parent failed: $out"
 grep -qF "parent: terminal 7-1" <<<"$out" || fail "no parent terminal: $out"
 grep -qF "env:    EXPLORE_PARENT_AGENT=claude" <<<"$out" || fail "no parent agent: $out"
 grep -qF "env:    EXPLORE_PARENT_PID=4242" <<<"$out" || fail "no parent pid: $out"
 grep -qF "env:    EXPLORE_PARENT_SESSION_ID=sid-p" <<<"$out" || fail "no parent session id: $out"
-grep -q "EXPLORE_PARENT_TMUX" <<<"$out" && fail "a parent tmux outside tmux: $out"
-# Neither tmux nor a dashboard terminal: still refused, nothing opened.
-out=$(env -u TMUX -u TMUX_PANE -u EMACS_AGENT_SESSION_ID \
+# Outside a dashboard terminal: refused, nothing opened.
+out=$(env -u EMACS_AGENT_SESSION_ID \
   "$open" --agent claude --slug topic --dir "$tmp" --cwd "$tmp" --dry-run 2>&1) \
-  && fail "open-window outside tmux and Emacs did not refuse: $out"
+  && fail "open-window outside a dashboard terminal did not refuse: $out"
 finish

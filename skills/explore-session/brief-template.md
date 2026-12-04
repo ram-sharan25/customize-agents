@@ -2,14 +2,14 @@
 
 You are a separate exploration session, opened from a parent {{parent_agent}}
 session so that one tangent can be explored without polluting the parent's
-context. The user will talk to you directly in this tmux window. You have no
+context. The user will talk to you directly in this terminal. You have no
 other link to the parent than what is written here.
 
 ## Parent
 
 - Agent: {{parent_agent}}
 - Address: {{parent_address}}
-- tmux: {{parent_tmux}}
+- Terminal: {{parent_terminal}}
 
 ## Topic
 

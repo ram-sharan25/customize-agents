@@ -1,29 +1,27 @@
 ---
 name: explore-session
 description: >-
-  Spin a tangent off into a separate agent session in a new tmux window, and
+  Spin a tangent off into a separate agent session in a new terminal, and
   later bring its findings back without polluting this conversation. Use when
   the user says "open a new session to explore/understand/learn this", "spin
   this off", "look into this on the side", "fork this into a new session";
   when the user in a child exploration session says "report back", "return
   the findings to the parent", "send it to the parent"; and when the user in
   the parent says "bring in the exploration", "go ahead and bring it in",
-  "pull in the findings". Claude Code and Pi; needs tmux or a terminal the
-  Emacs dashboard opened (keel).
-allowed-tools: Bash(${CLAUDE_SKILL_DIR}/scripts/explore-dir.sh *) Bash(${CLAUDE_SKILL_DIR}/scripts/open-window.sh *) Bash(${CLAUDE_SKILL_DIR}/scripts/parent-address.sh *) Bash(tmux show-option *) Bash(tmux display-message *) Bash(emacs-share file *)
+  "pull in the findings". Claude Code and Pi; needs a terminal the Emacs
+  dashboard opened.
+allowed-tools: Bash(${CLAUDE_SKILL_DIR}/scripts/explore-dir.sh *) Bash(${CLAUDE_SKILL_DIR}/scripts/open-window.sh *) Bash(${CLAUDE_SKILL_DIR}/scripts/parent-address.sh *) Bash(emacs-share file *)
 ---
 
 # explore-session
 
-One tangent, one child session, one new tmux window in the **same** tmux
-session (from a keel terminal, which has no tmux: one new terminal that
-Emacs opens, nested under yours on the dashboard). The child starts from a **curated brief** (topic, minimal context,
+One tangent, one child session, one new terminal that Emacs opens, nested
+under yours on the dashboard. The child starts from a **curated brief** (topic, minimal context,
 file pointers), not from this transcript. A full-context fork happens only
 when the user explicitly says "fork". Findings live in files; the parent gets
 a one-line notice first and reads a 12-line summary only when told to.
-No database: tmux plus each agent's own features. When the parent runs in a
-terminal the Emacs agent-sessions dashboard opened, the child is tracked
-there too (see Mechanics); when it does not, nothing changes.
+The dashboard tracks the child like any session it opened (see Mechanics);
+a parent outside a dashboard terminal cannot open one.
 
 Scripts live in `${CLAUDE_SKILL_DIR}/scripts/` (Claude substitutes that; in
 Pi it is the directory of this file, `~/.pi/agent/skills/explore-session`, and
@@ -62,7 +60,7 @@ files, optional slug / task_dir / fork / focus / start_now). It does steps
    - `parent_agent`: `claude`.
    - `parent_address`: run `${CLAUDE_SKILL_DIR}/scripts/parent-address.sh` and
      write `session name <name>, pid <pid>, session id <session_id>`.
-   - `parent_tmux`: the `tmux` value from the same output.
+   - `parent_terminal`: `$EMACS_AGENT_SESSION_ID`.
    - `topic`, `goal`: in the user's words, one short paragraph each.
    - `context`: at most 10 lines of pointers and facts the child cannot get
      from the files. Never paste transcript, tool output, or file contents.
@@ -81,10 +79,9 @@ files, optional slug / task_dir / fork / focus / start_now). It does steps
    When the user names an agent or a model for the child, pass `--agent
    claude|pi|agy` and `--model <name>` as given; otherwise leave `--model` off
    so the agent runs on its own default.
-   It refuses (exit 2) when this session is neither inside tmux nor in a
-   terminal the dashboard opened; tell the user and do nothing else. Its `via:` line says whether Emacs or plain tmux
-   opened the window; a note on stderr explains a fallback. Either is fine.
-5. Reply in two or three lines: the window index/name, `$DIR`, and that you
+   It refuses (exit 2) when this session is not in a terminal the dashboard
+   opened, or when Emacs does not answer; tell the user and do nothing else.
+5. Reply in two or three lines: the child's name, `$DIR`, and that you
    will keep working here. Do not read the brief back. Do not watch the child.
 
 ## Why-not explorations (grilling one decision)
@@ -120,8 +117,7 @@ child's `findings.md` then has exactly these parts, in this order:
    - Pi: call the `report_to_parent` tool (it checks `summary.md` exists,
      sends the line over the parent's inbox socket, and leaves a copy in the
      inbox directory if the parent is unreachable).
-4. If `EMACS_AGENT_SESSION_ID` is set in your environment (Emacs opened this
-   window), also hand the files to the dashboard:
+4. Also hand the files to the dashboard:
    ```
    emacs-share file "$EXPLORE_DIR/findings.md" "exploration <slug>: findings"
    emacs-share file --to "$EMACS_AGENT_PARENT" "$EXPLORE_DIR/summary.md" "exploration <slug>: ready to bring in"
@@ -134,12 +130,9 @@ child's `findings.md` then has exactly these parts, in this order:
 ## C. Bring in (parent; only when the user says so)
 
 1. Find the directory: it is in the notice line. If several explorations are
-   pending, list them with
-   `tmux show-option -wqv -t "$TMUX_PANE" @explore-children` (entries are
-   `@window=slug`) and ask which one.  Outside tmux (a keel terminal) there
-   is no window option: the children are the `explore: <slug>` rows nested
-   under yours on the dashboard, and each `open-window.sh` run printed its
-   `dir:`; ask the user which one.
+   pending, the children are the `explore: <slug>` rows nested under yours
+   on the dashboard, and each `open-window.sh` run printed its `dir:`; ask
+   the user which one.
 2. Read **only** `<dir>/summary.md`. Do not read `findings.md` or the other
    files unless the user asks for a specific one.
 3. Relay the summary as-is (≤ 12 lines), then continue the original work.
@@ -160,31 +153,22 @@ any file and do not summarize anything yet.
   sessions. Every child of that launcher reports back the way section B
   describes, which is why its variables keep the `EXPLORE_` prefix.
 
-- Same tmux session: `open-window.sh` identifies this pane through
-  `$TMUX_PANE` and runs `tmux new-window -t "=<session>:"`. The new window is
-  focused by default; `--no-focus` leaves you here.
 - The child's first prompt is the brief (`claude -n explore-<slug> "$(cat
-  brief.md)"`, `pi -n … "$(cat brief.md)"`); the window keeps a login shell
-  after the agent exits. The brief file stays on disk as the record of what
+  brief.md)"`, `pi -n … "$(cat brief.md)"`), typed into a new terminal's
+  shell, which stays after the agent exits. The dashboard does not switch to
+  the new terminal; `--no-focus` is accepted and changes nothing. The brief file stays on disk as the record of what
   the child was told.
 - Fork mode: Claude `claude --resume <parent id> --fork-session` (parent
   untouched; costs the parent's whole live context as a cache write; permission
   grants are not inherited). Pi: the extension copies the current branch to a
   new session file (`parentSession` header) and starts `pi --session <file>`.
-- Window options `@explore-parent`, `@explore-dir`, `@explore-slug`,
-  `@explore-agent` on the child and `@explore-children` on the parent link
-  the two without any database.  Under keel there are none; the dashboard's
-  nesting and `EMACS_AGENT_PARENT` link them, and `parent_tmux` in the
-  brief is empty.
-- Emacs, when it owns the parent: a parent terminal that the agent-sessions
-  dashboard opened has `EMACS_AGENT_SESSION_ID`, and `open-window.sh` then
-  asks Emacs (`rsr/agent-sessions-explore-spawn`) to open the window instead
-  of running `tmux new-window` itself. The child gets its own tracked id
-  (hooks, session log, restore, `emacs-share`), a row titled
-  `explore: <slug>` nested under the parent, `brief.md` attached to it, and
-  `EMACS_AGENT_PARENT` (the parent's terminal id) for step B.4. Same command
-  and environment as the plain path; `--no-focus` additionally leaves the
-  parent's window selected. Any failure falls back to plain tmux. The one-line
+- The dashboard's nesting and `EMACS_AGENT_PARENT` link the two.
+- Emacs opens the child: the parent's terminal has `EMACS_AGENT_SESSION_ID`,
+  and `agent-launch` asks Emacs (`rsr/agent-sessions-launch-spawn`) for a new
+  keel terminal. The child gets its own tracked id (hooks, session log,
+  restore, `emacs-share`), a row titled `explore: <slug>` nested under the
+  parent, `brief.md` attached to it, and `EMACS_AGENT_PARENT` (the parent's
+  terminal id) for step B.4. When Emacs does not answer, nothing opens. The one-line
   notice stays native (SendMessage / Pi socket) on purpose: `emacs-agent`
   mail would paste the same line into the parent's composer a second time.
   If that is ever wanted, it is one more line in B.3:

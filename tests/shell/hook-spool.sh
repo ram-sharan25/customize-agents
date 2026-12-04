@@ -19,7 +19,7 @@ chmod +x "$tmp/bad/emacsclient" "$tmp/good/emacsclient"
 run() {
   local name=$1 fake=$2; shift 2
   printf '%s' '{"hook_event_name":"Stop","session_id":"s"}' \
-    | env -u TMUX PATH="$fake:/usr/bin:/bin" TMPDIR="$tmp" \
+    | env PATH="$fake:/usr/bin:/bin" TMPDIR="$tmp" \
         EMACS_AGENT_SESSION_ID=1-2 EMACS_AGENT_SPOOL="$tmp/spool" \
         sh "$hooks/agent-sessions-$name-hook.sh" "$@" >/dev/null
 }

@@ -69,9 +69,9 @@ log_before=$(git -C "$REPO" log --oneline)
 prompt="/$skill $TASK/
 
 Headless test run: no human is present and no dashboard session exists (emacs-share will fail; note that and continue). Where the skill would ask the user, take the most conservative choice, record it as the agent's guess with its reason, and carry on to the stage's end. $(brief)"
-# Not this session's dashboard row, tmux pane, or parent: the run is isolated.
+# Not this session's dashboard row or parent: the run is isolated.
 OUTPUT=$(cd "$tmp" && env -u EMACS_AGENT_SESSION_ID -u EMACS_AGENT_PARENT \
-  -u TMUX -u TMUX_PANE -u CLAUDECODE -u CLAUDE_CODE_ENTRYPOINT \
+  -u CLAUDECODE -u CLAUDE_CODE_ENTRYPOINT \
   claude -p "$prompt" --permission-mode acceptEdits \
   --allowedTools "Bash Read Write Edit Glob Grep" 2>&1)
 printf '%s\n' "$OUTPUT" > "$tmp/output.txt"

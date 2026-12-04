@@ -18,7 +18,7 @@ printf '#!/bin/sh\nexit 1\n' > "$tmp/fake/emacsclient"
 chmod +x "$tmp/fake/emacsclient"
 
 ea() {
-  env -u TMUX -u TMUX_PANE PATH="$tmp/fake:/usr/bin:/bin" \
+  env PATH="$tmp/fake:/usr/bin:/bin" \
     EMACS_AGENT_SESSION_ID=1-2 EMACS_AGENT_COORDINATOR=1-1 \
     EMACS_AGENT_SPOOL="$tmp/spool" sh "$bin" "$@"
 }

@@ -6,7 +6,7 @@ tmp=$(cd "$(mktemp -d)" && pwd -P); trap 'rm -rf "$tmp"' EXIT
 task="$tmp/plans/t"; mkdir -p "$task/artifacts/r"; printf 'brief text\n' > "$task/artifacts/r/brief.md"
 out="$tmp/out"
 
-run() { env -u AGENT_DEFAULT -u TMUX -u TMUX_PANE -u EMACS_AGENT_SESSION_ID "$@" > "$out" 2>&1; }
+run() { env -u AGENT_DEFAULT -u EMACS_AGENT_SESSION_ID "$@" > "$out" 2>&1; }
 has() { grep -qF -- "$1" "$out" || fail "$2: expected '$1' in: $(cat "$out")"; }
 lacks() { if grep -qF -- "$1" "$out"; then fail "$2: unexpected '$1' in: $(cat "$out")"; fi; }
 
@@ -15,7 +15,6 @@ run "$launch" --dry-run --top --skill plan-implementation --task "$task" --cwd "
   || fail "top: exit $?"
 has "mode:   top" top
 has "command: claude -n 'plan-implementation' '/plan-implementation $task/'" top
-lacks "EXPLORE_PARENT_TMUX" top
 
 # Pi uses its skill command form.
 run "$launch" --dry-run --top --agent pi --skill review-plan --task "$task" --cwd "$tmp" \
@@ -62,19 +61,20 @@ run "$launch" --dry-run --top --skill review-plan --task "$task" --cwd "$tmp" \
 has "cat '$task/artifacts/r/brief.md'" brief
 
 # Child: the parent's identity reaches the child; task folder and output dir too.
-run env TMUX=/tmp/x,1,0 TMUX_PANE=%1 AGENT_LAUNCH_FAKE_PANE="main	@3	3	%1" \
+run env EMACS_AGENT_SESSION_ID=7-1 \
   "$launch" --dry-run --child --skill review-plan --task "$task" --slug review-plan \
   --dir "$task/artifacts/r" --brief "$task/artifacts/r/brief.md" --cwd "$tmp" \
   || fail "child: exit $?"
 has "mode:   child" child
-has "EXPLORE_PARENT_TMUX=main:@3.%1" child
+has "parent: terminal 7-1" child
+has "EXPLORE_PARENT_AGENT=claude" child
 has "EXPLORE_DIR=$task/artifacts/r" child
 has "LAUNCH_TASK=$task/" child
 has "LAUNCH_SKILL=review-plan" child
 
-# Child with neither tmux nor a known parent cannot open anything.
+# Child with no known parent cannot open anything.
 run "$launch" --dry-run --child --skill review-plan --task "$task" --slug x --dir "$task/artifacts/r" --cwd "$tmp"
-[[ $? -eq 2 ]] || fail "child outside tmux and Emacs: expected exit 2"
+[[ $? -eq 2 ]] || fail "child with no parent: expected exit 2"
 
 # A task folder that does not exist is refused.
 run "$launch" --dry-run --top --skill review-plan --task "$tmp/nope" --cwd "$tmp"
