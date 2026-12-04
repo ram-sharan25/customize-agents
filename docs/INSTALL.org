@@ -1,0 +1,203 @@
+#+title: Installing customize-agents
+
+From a fresh Mac to a first agent session on the dashboard.  Each step says what to run and how to check it worked.  Read [[file:LIMITATIONS.org][LIMITATIONS.org]] first if you are not the owner: some defaults point at the owner's folders.
+
+* Prerequisites
+
+| What                  | Version                                  | Why                                                                                           |
+|-----------------------+------------------------------------------+-----------------------------------------------------------------------------------------------|
+| macOS                 | any recent; tested on macOS 26 (Darwin 25) | keel runs on macOS only, and its default socket is under =~/Library/Application Support/keel/= |
+| Emacs                 | 29.1 or later, built with SQLite          | the dashboard keeps its records with Emacs's built-in =sqlite= (new in 29).  Tested on 29.4.   |
+| ghostel (Emacs)       | from MELPA; tested with 20261120.843     | draws every keel terminal.  It needs a native module; =ghostel-module-auto-install= set to ='download= fetches it. |
+| magit (Emacs)         | from MELPA; tested with 20261113.1017    | the dashboard is a =magit-section= buffer; =transient= (which magit brings) draws the workflow menu |
+| keel                  | build from [[https://github.com/ram-sharan25/keel][github.com/ram-sharan25/keel]]  | owns the terminals, so they outlive Emacs.  Needs a Rust toolchain (=cargo=) to build.       |
+| =emacsclient=         | the one from your Emacs                  | hook scripts, =emacs-share= and =emacs-agent= reach Emacs through it.  It must be on the =PATH= Emacs starts terminals with. |
+| git                   | any                                      | repositories and worktrees                                                                     |
+| An agent CLI          | at least one of =claude=, =pi=, =codex=, =agy= | Claude Code and Pi are checked under keel; Codex and =agy= are not (see LIMITATIONS)         |
+
+Optional, used when present: =nerd-icons= (row icons), =ace-window= (picking a window for =o=), =vertico=, =projectile=, Plannotator (dashboard =a=), =gh=, and =terminal-notifier= (installed as =/Applications/terminal-notifier.app=; it makes attention notifications clickable, without it a click opens Script Editor).
+
+* Steps
+
+** 1. Build and start keel
+
+Follow keel's own =docs/INSTALL.md= (in the keel repository).  In short: =cargo build --release=, copy =target/release/keel= to =/opt/homebrew/bin/keel=, and load its launchd job so the owner starts at login.
+
+Check:
+
+#+begin_src sh
+keel list
+#+end_src
+
+You should see =instance <id>= on the first line.  An error such as "connection refused" means the owner is not running.
+
+** 2. Install the Emacs packages
+
+In Emacs, with MELPA in =package-archives=:
+
+#+begin_example
+M-x package-install RET magit RET
+M-x package-install RET ghostel RET
+#+end_example
+
+Check: =M-x ghostel= opens a working shell.  If ghostel asks to download or build its module, let it.  Close that buffer afterwards.
+
+** 3. Clone this repository
+
+#+begin_src sh
+git clone https://github.com/ram-sharan25/customize-agents.git ~/customize-agents
+#+end_src
+
+Any place works; the rest of this file says =~/customize-agents=.
+
+** 4. Link the skills
+
+#+begin_src sh
+~/customize-agents/install.sh
+#+end_src
+
+You should see one =linked= line per skill and folder.  Running it again prints nothing when everything is already linked.
+
+What =install.sh= does (read from the script, and run against a scratch =HOME=):
+
+| Link                                    | Points at                          |
+|-----------------------------------------+------------------------------------|
+| =~/.claude/skills/<name>=               | =skills/<name>/=, for every skill  |
+| =~/.agents/skills/<name>=               | the same                           |
+| =~/.pi/agent/skills/<name>=             | the same                           |
+| =~/.gemini/config/skills/<name>=        | the same (=agy=)                   |
+| =~/.pi/agent/AGENTS.md=                 | =instructions/pi/AGENTS.md=        |
+| =~/.pi/agent/APPEND_SYSTEM.md=          | =instructions/shared/core.md=      |
+
+- It *never overwrites* a real file or folder.  It prints =skipped <path> (a real file or directory is there)= and goes on; move that thing away and run it again if you want the link.
+- A link that points somewhere else is replaced (=relinked=).
+- It creates the four skill folders and =~/.pi/agent= if they are missing.  That means =~/.claude=, =~/.pi=, =~/.gemini= and =~/.agents= exist afterwards even for agents you never installed, and step 6 then wires them too (a known limitation, see [[file:LIMITATIONS.org][LIMITATIONS.org]]).  Harmless, but those files are then yours to ignore or delete.
+- Links point at the checkout you ran it from.  Run it from the checkout you mean to keep.
+
+What it does *not* do: link Claude's =CLAUDE.md=, =settings.json=, =statusline.sh= or =commands/=, or Pi's =settings.json=, =prompts/= and =extensions/=.  Those are optional and by hand; see [[*Optional: instructions and settings][below]].
+
+Check:
+
+#+begin_src sh
+ls -l ~/.claude/skills/orca
+#+end_src
+
+It should be a link into =~/customize-agents/skills/orca=.
+
+** 5. Configure Emacs
+
+Add this to your init file.  The paths assume the clone from step 3.
+
+#+begin_src emacs-lisp
+(add-to-list 'load-path (expand-file-name "~/customize-agents/emacs/agent-sessions"))
+(require 'agent-sessions)
+(require 'agent-workflow)
+
+;; The default backend is vterm; keel is the one this repository is built for.
+(setq rsr/agent-sessions-terminal 'keel)
+;; Optional: Pi instead of Claude for new sessions (claude or pi).
+;; (setq rsr/agent-sessions-default-agent 'pi)
+;; The workflow's Plans folder.  Its default is the owner's path; set your own.
+(setq rsr/agent-workflow-plans-directory (expand-file-name "~/Plans/"))
+
+;; Keys.  These are the owner's; any free prefix works.
+(global-set-key (kbd "C-c i d") #'rsr/agent-sessions-list)            ; dashboard
+(global-set-key (kbd "C-c i i") #'rsr/agent-keel-default)             ; new agent
+(global-set-key (kbd "C-c i l") #'rsr/agent-sessions-visit-last-agent)
+(global-set-key (kbd "C-c i r") #'rsr/agent-sessions-send-region)
+(global-set-key (kbd "C-c i w") #'rsr/agent-workflow-menu)
+(with-eval-after-load 'ghostel
+  (define-key ghostel-mode-map (kbd "C-c C-l") #'rsr/agent-session-insert-org-link))
+
+;; Terminal advice, the focus hook, the agent-session: Org link, C-x p a,
+;; keel adoption at startup, and the Emacs server the hooks talk to.
+(rsr/agent-session-setup)
+#+end_src
+
+=rsr/agent-session-setup= starts the Emacs server if none is running; the hook scripts and the =bin/= commands need it.
+
+Check: restart Emacs, then =M-x rsr/agent-sessions-list=.  A side window opens on the left titled =*Agent Sessions*= (it reads =No active sessions.= until a terminal exists).  =M-: (server-running-p)= returns =t=.
+
+** 6. Wire the hooks
+
+The agents report their status to the dashboard through hook scripts.  Wiring them edits the agents' own config files, so it is a command you run once, not something loading does:
+
+#+begin_example
+M-x rsr/agent-sessions-install
+#+end_example
+
+It wires each agent whose home folder exists, and says which (after step 4 that is Claude, Pi and =agy= whether or not you installed them), for example =agent-sessions: wired Claude + Pi (server running)=:
+
+| Agent  | Wired when  | File changed                                                           |
+|--------+-------------+------------------------------------------------------------------------|
+| Claude | =~/.claude= exists | hook groups added to =~/.claude/settings.json=                  |
+| Codex  | =~/.codex= exists  | hook groups added to =~/.codex/hooks.json=                      |
+| Pi     | =~/.pi= exists     | =agent-sessions-pi-hook.ts= copied to =~/.pi/agent/extensions/= |
+| agy    | =~/.gemini= exists | a hook named =agent-sessions= in =~/.gemini/config/hooks.json=  |
+
+It only touches its own entries (matched by the forwarder's file name), writes a =.bak= before changing a JSON file, and can be run again at any time, for example after moving the repository.  =C-u M-x rsr/agent-sessions-install= wires all four even where the folder is missing.
+
+Check: the =~/.claude/settings.json= hooks now name =agent-sessions-claude-hook.sh=.
+
+For Codex's =/orca= command, also run =M-x rsr/agent-orchestration-install-skill= once: it links =skills/orca= into =~/.codex/skills/= and its prompt into =~/.codex/prompts/orca.md=.  =install.sh= does not do this.
+
+** 7. Open your first agent
+
+1. Open a file inside any git repository, so Emacs's current directory is in it.  If you closed the dashboard after step 5, =C-c i d= brings it back.
+2. =M-x rsr/agent-keel-claude= (or =C-c i i= with the keys above).
+
+You should see: a new terminal buffer running Claude Code in that directory, and Emacs asking =Folder for the new agent:=.  Pick =No folder=, or type a name to create a folder in that repository.  On the dashboard a row appears under the repository's heading.  A repository Claude has not run in asks first =Do you trust the contents of this folder?=: answer it in the terminal.  Then type a prompt: the row's glyph turns to running, and when Claude stops it shows that it needs you.
+
+If the row never changes status, the hooks did not reach Emacs: check step 6, and that =emacsclient= is on the =PATH= inside the terminal (=command -v emacsclient=).
+
+* Optional: instructions and settings
+
+The owner links these by hand, one hop deep (=ln -s=), so that each agent's home points into this repository.  Look at each file first: several contain the owner's absolute paths and would need editing (see LIMITATIONS).
+
+| Repository file                     | Linked as                         |
+|-------------------------------------+-----------------------------------|
+| =instructions/claude/CLAUDE.md=     | =~/.claude/CLAUDE.md=             |
+| =settings/claude/statusline.sh=     | =~/.claude/statusline.sh=         |
+| =commands/claude/=                  | =~/.claude/commands=              |
+| =settings/pi/settings.json=         | =~/.pi/agent/settings.json=       |
+| =prompts/pi/=                       | =~/.pi/agent/prompts=             |
+
+Do not link =settings/claude/settings.json= as is: it is the owner's whole configuration (their model, plugins, hook commands with their absolute paths).  Step 6 writes the hooks you need into your own =~/.claude/settings.json=.  Do not link =extensions/pi/= either: =M-x rsr/agent-sessions-install= copies the Pi hook into =~/.pi/agent/extensions/=, and a link there would make it overwrite this repository's older copy (see LIMITATIONS).
+
+* Checking the whole repository
+
+#+begin_src sh
+~/customize-agents/tests/run.sh
+#+end_src
+
+It runs the skill-text checks, the shell tests and the ERT tests in a batch Emacs, and ends with =SUITE: PASS=.  It expects Emacs at =/Applications/Emacs.app= (=EMACS_BIN= overrides) and packages in =~/.emacs.d/elpa=.
+
+The keel acceptance scripts (=bash tests/keel/<name>.sh=) start their own keel owner and Emacs; they read =KEEL_SRC= for the keel checkout (its default is the owner's path).  See [[file:../tests/keel/acceptance.org][acceptance.org]].
+
+* Updating
+
+1. =git -C ~/customize-agents pull=
+2. =~/customize-agents/install.sh=, to link any new skill.
+3. Restart Emacs.  Loading new code into a running Emacs can skip one-time database steps; a restart is the supported way.
+4. If the hook scripts or event lists changed: =M-x rsr/agent-sessions-install= again.
+
+Restarting Emacs does not end the terminals: they are picked up again (see [[file:USAGE.org::*Emacs restart, reboot, and =R=][USAGE]]).  Updating keel is different: restarting its owner ends every terminal (keel's =docs/INSTALL.md=, "Upgrading").
+
+* Uninstalling
+
+1. =M-x rsr/agent-sessions-uninstall=: removes the hook entries from Claude, Codex and agy, and deletes the copied Pi extension.  It says what it removed.
+2. Remove the lines from step 5 and restart Emacs.
+3. Remove the skill links (only links that point into this repository):
+   #+begin_src sh
+   repo=$HOME/customize-agents
+   for d in ~/.claude/skills ~/.agents/skills ~/.pi/agent/skills ~/.gemini/config/skills; do
+     for l in "$d"/*; do
+       [ -L "$l" ] && case "$(readlink "$l")" in "$repo"/*) rm "$l";; esac
+     done
+   done
+   for l in ~/.pi/agent/AGENTS.md ~/.pi/agent/APPEND_SYSTEM.md; do
+     [ -L "$l" ] && case "$(readlink "$l")" in "$repo"/*) rm "$l";; esac
+   done
+   #+end_src
+4. Optional: delete the dashboard's records, =~/.emacs.d/agent-sessions.db= (notes, order, session log, mail, folders), and the held-events folder =~/.emacs.d/agent-sessions-spool/=.  Both are under =user-emacs-directory=.
+5. To remove keel as well, follow its =docs/INSTALL.md=, "Uninstalling".  That ends every terminal it holds.

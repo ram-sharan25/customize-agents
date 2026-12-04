@@ -1,35 +1,58 @@
 #+title: customize-agents
 
-Everything that customizes my coding agents (Claude Code, Pi, Codex), in one place, shared by all of them.  Planning documents live elsewhere, in =~/Workspace/Agent_Stuffs/Plans=.
+Everything that customizes my coding agents (Claude Code, Pi, Codex, Antigravity's =agy=), in one repository and shared by all of them.  It is a personal setup published as is: it runs on macOS, in my Emacs, and some paths assume my home layout.  [[file:docs/LIMITATIONS.org][LIMITATIONS.org]] says what you would have to change.
+
+* What you get
+
+- *An Emacs dashboard for agent sessions.*  Every agent and shell runs in a terminal owned by [[https://github.com/ram-sharan25/keel][keel]], a separate program, and is shown in an Emacs buffer (a ghostel pane).  Quitting Emacs does not end the terminals; the next Emacs picks them up.  The dashboard lists them by repository and folder (a worktree shows as a label on the row), with their status (running, needs you, error), notes, files the agents hand you, and mail.
+- *Shared skills* (=skills/=), linked into every agent by =install.sh=.
+- *A planning workflow*: six skills, one per stage, from requirements to a reviewed implementation, with Emacs keys to open each stage.
+- *Agent mail and spawning*: =emacs-agent= lets an agent start another agent and exchange messages with it; =emacs-share= lets an agent hand you a file, a link or a status.
+- *Hooks*: small scripts that forward each agent's events to the dashboard.
+- *Per-agent instructions and settings* (=instructions/=, =settings/=, =commands/=, =prompts/=, =extensions/pi/=).
+
+* Quick start
+
+You need macOS, Emacs 29 or later, the ghostel and magit packages, keel running, and at least one agent CLI.  [[file:docs/INSTALL.org][INSTALL.org]] has every step and a check for each one.  In short:
+
+1. Install keel and start its owner (keel's =docs/INSTALL.md=).
+2. Clone this repository and link the skills:
+   #+begin_src sh
+   git clone https://github.com/ram-sharan25/customize-agents.git ~/customize-agents
+   ~/customize-agents/install.sh
+   #+end_src
+3. Add the [[file:docs/INSTALL.org::*5. Configure Emacs][Emacs lines]] to your init file and restart Emacs.
+4. =M-x rsr/agent-sessions-install= once, to wire the hooks.
+5. =M-x rsr/agent-sessions-list= opens the dashboard; =M-x rsr/agent-keel-claude= opens Claude Code in a new terminal and adds its row.
+
+* Documents
+
+| Document                              | Read it for                                                         |
+|---------------------------------------+---------------------------------------------------------------------|
+| [[file:docs/INSTALL.org][docs/INSTALL.org]]     | From a fresh Mac to a first agent on the dashboard; updating; removing |
+| [[file:docs/USAGE.org][docs/USAGE.org]]       | Every task, with the keys or command and what you should see       |
+| [[file:docs/LIMITATIONS.org][docs/LIMITATIONS.org]] | What is not supported, not verified, or tied to my machine          |
+| [[file:emacs/agent-sessions/CLAUDE.md][emacs/agent-sessions/CLAUDE.md]] | Design notes: why the dashboard works the way it does |
+| [[file:tests/keel/acceptance.org][tests/keel/acceptance.org]] | How each keel criterion is tested, and its last result |
 
 * Layout
 
-| Path                    | What                                                              |
-|-------------------------+-------------------------------------------------------------------|
-| =skills/=               | Agent skills; =install.sh= links each one into every harness.    |
-| =skills/explore-session/= | Spin a tangent off into a child session in a new terminal (brief by default, fork on request) and bring a short summary back; shared scripts, plus =extensions/pi/explore-session.ts= for Pi. |
-| =skills/{clarify-requirements,review-requirements,plan-implementation,review-plan,implement-plan,review-implementation}/= | The planning workflow's stages, one skill each, in that order; =fix-bug/= is its bug-fix child, =issue-workflow/= runs the stages in one session. |
-| =skills/carve-work/= | Breaks one piece of work into 90-minute sittings before any Org task exists, the user answering first; shows the Org text and writes it to the Brain only on the user's word. |
-| =emacs/agent-sessions/= | Emacs dashboard for agent sessions, its hook scripts and =bin/= commands (=emacs-share=, =emacs-agent=, and =agent-launch=, the core launcher every workflow session and child goes through). |
-| =emacs/agent-sessions/agent-workflow.el= | The workflow's Emacs keys: =C-c i w= (bound in =~/.emacs.d=), dashboard =c=, =y=, =o=. |
-| =emacs/test-bed/=       | Isolated Emacs for trying agent-sessions (=--init-directory=).   |
-| =extensions/pi/=        | Pi extensions.                                                     |
-| =hooks/=                | Harness hook scripts.                                              |
-| =instructions/<agent>/= | Global instructions per agent (Pi =AGENTS.md=, Claude =CLAUDE.md=). |
-| =instructions/shared/workflow-conventions.md= | Rules every workflow stage skill shares; =core.md= only points to the workflow. |
-| =tests/= | =tests/run.sh= runs the full suite: structural checks on skill text (=tests/skills/=), shell tests (=tests/shell/=), and the ERT tests.  =tests/e2e/run-stage.sh= runs one stage headless on a fixture task (slow; not in the suite). |
-| =settings/<agent>/=     | Agent settings (=settings.json=; Claude's =statusline.sh=).        |
-| =commands/<agent>/=     | Slash commands (Claude).                                            |
-| =prompts/<agent>/=      | Prompt templates.                                                   |
+| Path                                   | What                                                                                   |
+|----------------------------------------+----------------------------------------------------------------------------------------|
+| =install.sh=                           | Links every skill into each agent's skill folder, and two Pi instruction files.       |
+| =emacs/agent-sessions/=                | The dashboard (=agent-sessions.el=), the keel backend (=agent-sessions-keel*.el=), held events (=agent-sessions-spool.el=), the workflow keys (=agent-workflow.el=), the hook scripts and their ERT tests. |
+| =emacs/agent-sessions/bin/=            | Commands on every session terminal's =PATH=: =emacs-agent=, =emacs-share= (=emacs-share-file= is a link to it) and =agent-launch=. |
+| =emacs/agent-sessions/orchestration/=  | Notes on how the Orca app does orchestration; background, not a description of this code. |
+| =emacs/test-bed/=                      | A separate Emacs for trying the dashboard (=--init-directory=); it uses ghostel, not keel. |
+| =skills/=                              | Agent skills, one folder each.  The workflow stages are =clarify-requirements=, =review-requirements=, =plan-implementation=, =review-plan=, =implement-plan=, =review-implementation=; =fix-bug= and =explore-session= open child sessions; =issue-workflow= runs the stages in one session; =orca= teaches an agent =emacs-agent=. |
+| =skills/carve-work/=                   | Breaks one piece of work into 90-minute sittings before any Org task exists, the user answering first; writes to the owner's notes only on the user's word. |
+| =instructions/shared/=                 | =core.md= (rules every agent loads) and =workflow-conventions.md= (rules the workflow stages share). |
+| =instructions/<agent>/=                | Global instructions per agent: Claude =CLAUDE.md=, Pi =AGENTS.md=.                    |
+| =settings/<agent>/=                    | Agent settings (=settings.json=; Claude's =statusline.sh=).                          |
+| =commands/claude/=                     | Claude slash commands.                                                                 |
+| =prompts/pi/=                          | Pi prompt templates.                                                                   |
+| =extensions/pi/=                       | Pi extensions (TypeScript).                                                            |
+| =hooks/=                               | Empty; the hook scripts live in =emacs/agent-sessions/=.                               |
+| =tests/=                               | =tests/run.sh= runs the suite (skill text checks, shell tests, ERT).  =tests/keel/= is the keel acceptance harness; =tests/e2e/run-stage.sh= runs one workflow stage headless (slow, not in the suite). |
 
-* Install
-
-#+begin_src sh
-./install.sh
-#+end_src
-
-Links every =skills/<name>= into =~/.claude/skills=, =~/.agents/skills= and =~/.config/pi/skills= (Pi's home, =PI_CODING_AGENT_DIR=).  It never overwrites a real directory; those are reported instead.
-
-Pi's home is =~/.pi/agent= (its own data: sessions, auth, trust, caches).  Its =AGENTS.md=, =settings.json=, =prompts= and =extensions= there are one-hop links into this repo.  Likewise Claude's home is =~/.claude=; its =CLAUDE.md=, =settings.json=, =statusline.sh= and =commands= are one-hop links here, and =settings.local.json= stays local.
-
-The Emacs config loads =emacs/agent-sessions= from this path (=load-path=); see =~/.emacs.d/modules/personal/ai-sessions-config.el=.
+Planning documents do not live here; the workflow keeps them in =~/Workspace/Agent_Stuffs/Plans/=.
