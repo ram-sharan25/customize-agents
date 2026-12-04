@@ -290,11 +290,11 @@ Afterwards the database must hold the same tables, schema version 3 and the
 ;;;; Links and kinds
 
 (ert-deftest rsr/agent-jump-kind-rules ()
-  (dolist (case '(("agent-session:claude::x::/tmp/" . "agent")
-                  ("file:~/Stillness/Agent_Stuffs/Plans/x/" . "plan")
-                  ("file:~/Stillness/Brain/Areas/Craft/thing.org" . "agenda")
-                  ("file:~/Stillness/Brain/Areas/Craft/Craft.org" . "note")
-                  ("file:~/Stillness/Brain/Resources/x.org" . "note")
+  (dolist (case `(("agent-session:claude::x::/tmp/" . "agent")
+                  (,(concat "file:" rsr/agent-workflow-plans-directory "x/") . "plan")
+                  (,(concat "file:" rsr/agent-jump-brain-directory "Areas/Craft/thing.org") . "agenda")
+                  (,(concat "file:" rsr/agent-jump-brain-directory "Areas/Craft/Craft.org") . "note")
+                  (,(concat "file:" rsr/agent-jump-brain-directory "Resources/x.org") . "note")
                   ("orgit-rev:/x/::abc" . "code")
                   ("https://flask.palletsprojects.com/" . "other")
                   ("man:ls" . "other")))
@@ -517,6 +517,30 @@ Afterwards the database must hold the same tables, schema version 3 and the
           (should (equal '("s2" "s1") (plist-get place :sessions)))
           (should (equal (list (concat "file:" r2) (concat "file:" r1))
                          (rsr/agent-jump-test--links place "plan"))))))))
+
+(ert-deftest rsr/agent-jump-a-directory-lists-only-its-workspaces-code ()
+  (rsr/agent-jump-test--with-db
+    (rsr/agent-jump-test--with-dirs (w1 w2)
+      (let ((w1 (rsr/agent-jump-test--checkout w1))
+            (w2 (rsr/agent-jump-test--checkout w2))
+            (buf (generate-new-buffer " *jump-terminal*")))
+        (rsr/agent-jump-test--register "sid1" "code" w1)
+        (rsr/agent-jump-test--register "sid1" "code" w2)
+        (unwind-protect
+            (progn
+              (let ((place (rsr/agent-jump-test--place-in w1)))
+                (dolist (all '(nil t))
+                  (should (member (concat "file:" w1) (rsr/agent-jump-test--links place "code" all)))
+                  (should-not (member (concat "file:" w2)
+                                      (rsr/agent-jump-test--links place "code" all)))))
+              (with-current-buffer buf (setq default-directory w1))
+              (rsr/agent-jump-test--with-session "t1"
+                  (list :buffer buf :agent-session-id "sid1" :repo-root w1 :worktree-path w1)
+                (let ((links (rsr/agent-jump-test--links
+                              (with-current-buffer buf (rsr/agent-jump--place)) "code")))
+                  (should (member (concat "file:" w1) links))
+                  (should (member (concat "file:" w2) links)))))
+          (kill-buffer buf))))))
 
 (ert-deftest rsr/agent-jump-agents-of-a-level ()
   (rsr/agent-jump-test--with-db

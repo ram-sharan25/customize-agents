@@ -1082,6 +1082,17 @@ session in no checkout (a workflow stage in its Plans folder, a shell in
 `~`) has no workspace of its own; it reaches one through the sessions that
 registered its folder in `registered_folders`.
 
+**From a directory, another repository's code is not the place's.** A place
+read from a file or Dired buffer (marked `:directory`) lists a session's code
+registration only when its main checkout is one of the place's workspaces, at
+every level, so `C-c s` and `C-c S` agree. In a busy main checkout the sessions
+that registered it also registered other repositories, and `c` listed them.
+Plans registrations, attachments and live sessions are not filtered, and from an
+agent's own terminal or a dashboard row a session's code is listed wherever it
+is. The notes folder (kind note and agenda) defaults to `NOTES_DIR` and the
+Plans folder (kind plan) to `PLANS_DIR`, both from
+`rsr/agent-sessions-config-file`.
+
 **Attachments are `shared_links` rows, not a new table.** The owner is a
 workspace (key: the main checkout's path), a folder (key: the folder id) or
 a session, the same as for the dashboard's own rows; the kind is in `link_kind`, the bare link in `url`.

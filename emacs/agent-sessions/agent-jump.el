@@ -18,9 +18,11 @@
 (require 'agent-sessions)
 (require 'agent-workflow)
 
-(defcustom rsr/agent-jump-brain-directory (expand-file-name "~/Stillness/Brain/")
-  "The Brain folder: files under it are of kind note, its `Areas/<Area>/'
-project files of kind agenda."
+(defcustom rsr/agent-jump-brain-directory
+  (file-name-as-directory (rsr/agent-sessions--config-default "NOTES_DIR"))
+  "The notes folder: files under it are of kind note, its `Areas/<Area>/'
+project files of kind agenda.
+Defaults to NOTES_DIR in `rsr/agent-sessions-config-file'."
   :type 'directory
   :group 'rsr/agent-sessions)
 
@@ -168,7 +170,8 @@ registered the folder its directory is in; the session level stays SESSION."
                          (lambda (r) (equal (plist-get r :path) (car checkout)))))
                      (cdr (rsr/agent-jump--containing-registration dir)))))
       (when (or checkout owners)
-        (list :sessions owners
+        (list :directory t
+              :sessions owners
               :folders (seq-uniq (delq nil (mapcar #'rsr/agent-jump--folder-of owners)))
               :workspaces (if checkout (list (cdr checkout))
                             (rsr/agent-jump--workspaces-of owners)))))))
@@ -176,7 +179,8 @@ registered the folder its directory is in; the session level stays SESSION."
 (defun rsr/agent-jump--place ()
   "The place the cursor is in, as a plist, or nil when it is nowhere.
 :self is the session the cursor is in, :sessions, :folders and :workspaces
-the session keys, folder ids and main checkouts of the place's three levels."
+the session keys, folder ids and main checkouts of the place's three levels,
+:directory t when it came from a buffer's directory."
   (if-let ((session (and rsr/agent-session-id
                          (rsr/agent-sessions--session-for-id rsr/agent-session-id))))
       (rsr/agent-jump--session-place session)
@@ -327,10 +331,14 @@ link names, at point: its file and its TODO keyword are read there."
 
 ;;;; Levels
 
-(defun rsr/agent-jump--registration-candidates (keys)
-  "The folders the sessions KEYS registered, as candidates."
+(defun rsr/agent-jump--registration-candidates (keys &optional place)
+  "The folders the sessions KEYS registered, as candidates.
+From a directory PLACE, only the code folders in one of its workspaces."
   (mapcan (lambda (r)
-            (when (member (plist-get r :owner) keys)
+            (when (and (member (plist-get r :owner) keys)
+                       (not (and (plist-get place :directory) (equal (plist-get r :kind) "code")
+                                 (not (member (rsr/agent-jump--main r)
+                                              (plist-get place :workspaces))))))
               (let ((path (plist-get r :path)))
                 (list (list :kind (if (equal (plist-get r :kind) "plans") "plan" "code")
                             :link (concat "file:" path)
@@ -459,7 +467,7 @@ agent with the status of its live session."
     (list (rsr/agent-jump--group
            "session" kind
            (append (rsr/agent-jump--rows "session" keys)
-                   (rsr/agent-jump--registration-candidates keys)
+                   (rsr/agent-jump--registration-candidates keys place)
                    (rsr/agent-jump--live
                     place (lambda (e) (seq-intersection (rsr/agent-jump--session-keys (plist-get e :session))
                                                         keys))))))))
@@ -472,7 +480,7 @@ agent with the status of its live session."
                (concat "folder " (plist-get (rsr/agent-sessions--folder id) :name)) kind
                (append (rsr/agent-jump--rows "folder" (list (number-to-string id)))
                        (rsr/agent-jump--rows "session" sids)
-                       (rsr/agent-jump--registration-candidates sids)
+                       (rsr/agent-jump--registration-candidates sids place)
                        (rsr/agent-jump--live
                         place (lambda (e) (equal id (rsr/agent-sessions--folder-for-session
                                                      (plist-get e :session)))))))))
@@ -491,7 +499,7 @@ agent with the status of its live session."
                (append (rsr/agent-jump--rows "workspace" (list key))
                        (rsr/agent-jump--rows "folder" (mapcar #'number-to-string ids))
                        (rsr/agent-jump--rows "session" sids)
-                       (rsr/agent-jump--registration-candidates sids)
+                       (rsr/agent-jump--registration-candidates sids place)
                        (rsr/agent-jump--live
                         place (lambda (e) (equal key (rsr/agent-jump--session-workspace
                                                   (plist-get e :session)))))
