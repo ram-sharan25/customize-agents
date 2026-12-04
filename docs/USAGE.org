@@ -33,7 +33,7 @@ A row needing you is highlighted and, by default, sorted to the top of its group
 | A worktree with an agent in it  | =Z= on a repository's heading or row                                | a worktree for a branch at =REPO/<branch>/=, a folder of that name, and the default agent running there |
 | A session of this project       | =C-x p a= (=rsr/agent-session-switch-or-new=)          | a list of the project's sessions; empty input opens a new shell |
 
-From the dashboard, =C-c i i= places the agent from point the same way =+= does (outside it, the agent opens in the current directory and then asks for a folder).  Any =claude= you type into one of these shells is tracked too: the row follows whatever runs in the terminal.
+From the dashboard, =C-c i i= places the agent from point the same way =+= does (outside it, the agent opens in the current directory and then asks for a folder).  They differ under =C-u=: =C-u C-c i i= opens the other agent (Claude or Pi); =C-u += asks for a worktree.  Any =claude= you type into one of these shells is tracked too: the row follows whatever runs in the terminal.
 
 =Z= on a repository not laid out as =REPO/<branch>/= offers to move the checkout there first.  That move stops and reopens every terminal of the repository; read the prompts.
 
@@ -74,6 +74,18 @@ From =rsr/agent-sessions-mode-map= (=agent-sessions.el=) and the four keys =agen
 | =O=           | Open the row's code folder (=c=, in Magit) or Plans folder (=p=, in Dired); =C=/=P= assign one first. |
 | =a=           | Review a document of the row's Plans folder yourself in Plannotator.                         |
 | =?=, =h=      | This mode's help, beside the dashboard.                                                      |
+
+More: prefix arguments and fine print.
+
+| Key           | With =C-u=, or on a special target                                               |
+|---------------+----------------------------------------------------------------------------------|
+| =C-u t=       | pick a workflow state from a list instead of cycling                             |
+| =C-u u=, =C-u m= | clear the unread mark on a row                                                |
+| =C-u e=       | delete the note without asking                                                   |
+| =C-u Z=       | start the other agent (Claude or Pi); =rsr/agent-sessions-worktree-agent=, when set, overrides the default |
+| =C-u +=       | ask which worktree on a folder heading whose rows share one                      |
+| =D= on a file | the first press on a file with no earlier snapshot saves its contents as the first version; a diff needs two submitted versions |
+| =C-u M-x rsr/agent-keel-terminal= | a plain ghostel shell, without keel                          |
 
 Inherited from =magit-section-mode=: =TAB= folds the section at point, =C-TAB= / =M-TAB= cycle, =1= to =4= show that many levels, =^= goes to the parent section, =<= and =>= to the top and bottom, =DEL= scrolls back, =q= closes the window.
 
@@ -159,6 +171,18 @@ Talk to it:
 | =emacs-agent done --summary S=                                     | A worker's final report to its coordinator                 |
 | =emacs-agent ask --question Q=                                     | A worker's question; waits for the answer                  |
 
+More: flags, defaults and failure.
+
+| Verb or flag                                  | Detail                                                                 |
+|-----------------------------------------------+------------------------------------------------------------------------|
+| =emacs-agent guide [--main]=                  | print the worker guide (or the coordinator guide)                      |
+| =send --files A,B --report PATH=              | attach files or a report; =--type= defaults to =status=                |
+| =send-and-wait --type T --types A,B --body B --files F --report R --timeout N --interval N= | the question's type and the answer types to stop on |
+| =done --subject S --to ADDRESS --files --report= | =--to= defaults to your coordinator; subject to =Done=              |
+| =ask --to ADDRESS --timeout N=                | timeout defaults to 90 s                                               |
+| =wait --interval N=                           | it reads every message and prints them all, including =status=, and keeps waiting until a message of =--types= arrives or the timeout ends |
+| Emacs not running                             | =done= and =send= are held and delivered at the next start; =spawn=, =ask=, =send-and-wait=, =check=, =wait=, =list=, =worktrees= and =emacs-share= fail |
+
 An address is a terminal id, an agent session id, or an =agent-session:= link.  Mail to an agent whose terminal has ended resumes that conversation with the mail as its first prompt.
 
 Mail reaches a Codex agent even mid-turn for =question=, =answer=, =blocked= and =done=.  A Claude agent gets all pending mail mid-turn whenever its composer is safe; a composer holding your own unsent text is never touched (the mail waits until you send yours).  Pi and =agy= get mail when they are sitting at their prompt (=○=).  Without Emacs, =spawn= fails with =emacs-agent: Emacs is not running; cannot spawn a worker (start Emacs, then retry)=.
@@ -198,7 +222,9 @@ Opt-in: only when you ask for it.  One skill per stage, in order: =clarify-requi
 | =e=           | explore                                                       |
 | =x=           | bug fix                                                       |
 | =y=, =a=      | bring in, annotate                                            |
-| =-a=, =-m=, =-c= | cycle the agent (from =rsr/agent-workflow-agents=), a model for this launch, open as a child |
+| =-a=, =-m=, =-c= | cycle the agent, a model for this launch, open as a child.  =-a= does nothing until you set =rsr/agent-workflow-agents= (default empty) |
+
+Every key except =r= asks for an existing task folder, one under =rsr/agent-workflow-plans-directory= that already holds =requirements.org= or =plan.org=; with none, the list is empty.  Start with =r=.
 
 Each opens a new session through =bin/agent-launch= with the stage's skill as its first prompt.  The rules live in the skills and in =instructions/shared/workflow-conventions.md=.
 
