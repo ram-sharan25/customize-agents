@@ -6367,7 +6367,7 @@ This makes `C-x p' project commands (and anything else keyed off
 
 (define-derived-mode rsr/agent-sessions-mode magit-section-mode "Agent-Sessions"
   "Major mode listing Claude/Codex sessions running in vterm, as a
-repo > worktree > session tree, or repo > folder > session with `f'.
+repo > folder > session tree.
 Sections fold with TAB; Shift+TAB toggles overview; `F' manages folders."
   ;; Cut long titles at the window edge rather than wrapping them: the
   ;; dashboard is meant to fit a narrow side window, one line per row.

@@ -5,9 +5,12 @@ code says *what* it does; this file records *why*, so the intent survives edits.
 
 ## Orientation (just enough to navigate)
 
-- `agent-sessions.el` — everything; `agent-sessions-codex-hook.sh` — Codex event
-  forwarder. The Claude forwarder lives outside the repo
-  (`~/.orca/agent-hooks/claude-hook.sh`, wired via `~/.claude/settings.json`).
+- `agent-sessions.el` — the dashboard, the session log and orchestration; the
+  keel backend (`agent-sessions-keel.el`), its layouts
+  (`agent-sessions-keel-layout.el`), held events (`agent-sessions-spool.el`)
+  and the workflow keys (`agent-workflow.el`) are separate files.
+  `agent-sessions-claude-hook.sh`, `agent-sessions-codex-hook.sh` and
+  `agent-sessions-agy-hook.sh` are the event forwarders (see "Wiring").
   Pi needs neither: its extension is TypeScript in-process, so
   `agent-sessions-pi-hook.ts` is the forwarder itself, copied into
   `~/.pi/agent/extensions/` by `rsr/agent-sessions-install`.
@@ -21,7 +24,8 @@ code says *what* it does; this file records *why*, so the intent survives edits.
   serves.  install.sh links it like every other skill.
 - `orchestration/` — notes on how *Orca* (the app) does the same thing; read
   before redesigning this, not as a description of what is here.
-- Wiring/config is in `../agent-session-config.el`.
+- Wiring is `rsr/agent-sessions-install` (see "Wiring"); there is no separate
+  config file.
 
 ## Live Emacs safety
 
@@ -38,7 +42,7 @@ untouched.
 **Zero-friction tracking beats an explicit launcher.** Rather than a wrapper
 command you must remember to use, every terminal buffer gets a unique id
 injected into its shell env, so *any* `claude`/`codex` you type in *any*
-eat/vterm is tracked automatically. The cost is that we advise the terminal
+keel terminal is tracked automatically. The cost is that we advise the terminal
 packages' internals — accepted deliberately in exchange for never having to
 think about launching sessions specially.
 
@@ -330,17 +334,15 @@ past a sibling of its parent's group may not visibly move it — the nesting win
 Manual order is disabled while `s` (recency) is active; those two orderings
 would fight, and recency should stay a temporary lens.
 
-**Folders belong to repos.** The default view is repo → worktree → session, with
-the session's folder shown on its row. `f` gives repo → folder → session,
-with sessions in no folder listed directly under the repo, before its folders
+**Folders belong to repos.** The tree is repo → folder → session; there is no
+second view and no key switches it. Sessions in no folder are listed directly under the repo, before its folders
 and with no heading: a "No folder" heading was noise, alone under every repo
 that had no folders, and rows placed after the folders would read as the last
 folder's. Their headingless section stays (value nil), as a `:flat` worktree's
-does, so `+` and reordering still find the group. Folder view rows put the worktree
-name first and the branch after the title; the non-folder view has neither on
-session rows because its worktree heading provides that context. `Shift+TAB`
+does, so `+` and reordering still find the group. Rows put the worktree
+name first and the branch after the title. `Shift+TAB`
 advances one
-hierarchy level at a time: repos, folders or worktrees, sessions, then files
+hierarchy level at a time: repos, folders, sessions, then files
 and links. At the deepest level it cycles back to repos only. The cycle skips
 absent levels and survives a dashboard refresh.
 Manual TAB expansion of an individual section also survives refresh: Magit's
@@ -479,10 +481,11 @@ ghostel draws it, there is no screen read-back and no liveness polling (the
 owner says when a terminal ends). A pane
 a person is not looking at still exists, hidden, so hooks, mail and
 `emacs-agent` reach it without a window. Killing a pane asks once whether to
-end the terminal too (`rsr/agent-keel--query-kill`): "n" detaches, the terminal
-keeps running under the owner and gets a new hidden pane at once; "y" ends it.
+end the terminal too (`rsr/agent-keel--query-kill`, a `yes-or-no-p`): "no"
+detaches, the terminal keeps running under the owner and gets a new hidden pane
+at once; "yes" ends it.
 The question is on the global query hook because a programmatic kill binds that
-hook to nil, and such a kill must never ask. The default of "n" is the point of
+hook to nil, and such a kill must never ask. The detaching answer is the point of
 the backend: closing a window never costs a running agent.
 
 **Two ids per terminal: the owner's survives, the dashboard's does not.** The
