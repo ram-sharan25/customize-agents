@@ -15,7 +15,7 @@ From a fresh Mac to a first agent session on the dashboard.  Each step says what
 | git                   | any                                      | repositories and worktrees                                                                     |
 | An agent CLI          | at least one of =claude=, =pi=, =codex=, =agy= | Claude Code and Pi are checked under keel; Codex and =agy= are not (see LIMITATIONS)         |
 
-Optional, used when present: =nerd-icons= (row icons), =ace-window= (picking a window for =o=), =vertico=, =projectile=, Plannotator (dashboard =a=), =gh=.
+Optional, used when present: =nerd-icons= (row icons), =ace-window= (picking a window for =o=), =vertico=, =projectile=, Plannotator (dashboard =a=), =gh=, and =terminal-notifier= (installed as =/Applications/terminal-notifier.app=; it makes attention notifications clickable, without it a click opens Script Editor).
 
 * Steps
 
@@ -71,7 +71,7 @@ What =install.sh= does (read from the script, and run against a scratch =HOME=):
 
 - It *never overwrites* a real file or folder.  It prints =skipped <path> (a real file or directory is there)= and goes on; move that thing away and run it again if you want the link.
 - A link that points somewhere else is replaced (=relinked=).
-- It creates the four skill folders and =~/.pi/agent= if they are missing.
+- It creates the four skill folders and =~/.pi/agent= if they are missing.  That means =~/.claude=, =~/.pi=, =~/.gemini= and =~/.agents= exist afterwards even for agents you never installed, and step 6 then wires them too (a known limitation, see [[file:LIMITATIONS.org][LIMITATIONS.org]]).  Harmless, but those files are then yours to ignore or delete.
 - Links point at the checkout you ran it from.  Run it from the checkout you mean to keep.
 
 What it does *not* do: link Claude's =CLAUDE.md=, =settings.json=, =statusline.sh= or =commands/=, or Pi's =settings.json=, =prompts/= and =extensions/=.  Those are optional and by hand; see [[*Optional: instructions and settings][below]].
@@ -116,7 +116,7 @@ Add this to your init file.  The paths assume the clone from step 3.
 
 =rsr/agent-session-setup= starts the Emacs server if none is running; the hook scripts and the =bin/= commands need it.
 
-Check: restart Emacs, then =M-x rsr/agent-sessions-list=.  A side window opens on the left titled =*Agent Sessions*= (empty until a terminal exists).  =M-: (server-running-p)= returns =t=.
+Check: restart Emacs, then =M-x rsr/agent-sessions-list=.  A side window opens on the left titled =*Agent Sessions*= (it reads =No active sessions.= until a terminal exists).  =M-: (server-running-p)= returns =t=.
 
 ** 6. Wire the hooks
 
@@ -126,7 +126,7 @@ The agents report their status to the dashboard through hook scripts.  Wiring th
 M-x rsr/agent-sessions-install
 #+end_example
 
-It wires each agent whose home folder exists, and says which, for example =agent-sessions: wired Claude + Pi (server running)=:
+It wires each agent whose home folder exists, and says which (after step 4 that is Claude, Pi and =agy= whether or not you installed them), for example =agent-sessions: wired Claude + Pi (server running)=:
 
 | Agent  | Wired when  | File changed                                                           |
 |--------+-------------+------------------------------------------------------------------------|
@@ -139,12 +139,14 @@ It only touches its own entries (matched by the forwarder's file name), writes a
 
 Check: the =~/.claude/settings.json= hooks now name =agent-sessions-claude-hook.sh=.
 
+For Codex's =/orca= command, also run =M-x rsr/agent-orchestration-install-skill= once: it links =skills/orca= into =~/.codex/skills/= and its prompt into =~/.codex/prompts/orca.md=.  =install.sh= does not do this.
+
 ** 7. Open your first agent
 
-1. Open a file inside any git repository, so Emacs's current directory is in it.
+1. Open a file inside any git repository, so Emacs's current directory is in it.  If you closed the dashboard after step 5, =C-c i d= brings it back.
 2. =M-x rsr/agent-keel-claude= (or =C-c i i= with the keys above).
 
-You should see: a new terminal buffer running Claude Code in that directory, and Emacs asking =Folder for the new agent:=.  Pick =No folder=, or type a name to create a folder in that repository.  On the dashboard a row appears under the repository's heading.  Type a prompt: the row's glyph turns to running, and when Claude stops it shows that it needs you.
+You should see: a new terminal buffer running Claude Code in that directory, and Emacs asking =Folder for the new agent:=.  Pick =No folder=, or type a name to create a folder in that repository.  On the dashboard a row appears under the repository's heading.  A repository Claude has not run in asks first =Do you trust the contents of this folder?=: answer it in the terminal.  Then type a prompt: the row's glyph turns to running, and when Claude stops it shows that it needs you.
 
 If the row never changes status, the hooks did not reach Emacs: check step 6, and that =emacsclient= is on the =PATH= inside the terminal (=command -v emacsclient=).
 
@@ -155,14 +157,12 @@ The owner links these by hand, one hop deep (=ln -s=), so that each agent's home
 | Repository file                     | Linked as                         |
 |-------------------------------------+-----------------------------------|
 | =instructions/claude/CLAUDE.md=     | =~/.claude/CLAUDE.md=             |
-| =settings/claude/settings.json=     | =~/.claude/settings.json=         |
 | =settings/claude/statusline.sh=     | =~/.claude/statusline.sh=         |
 | =commands/claude/=                  | =~/.claude/commands=              |
 | =settings/pi/settings.json=         | =~/.pi/agent/settings.json=       |
 | =prompts/pi/=                       | =~/.pi/agent/prompts=             |
-| =extensions/pi/=                    | =~/.pi/agent/extensions=          |
 
-Linking =settings/claude/settings.json= replaces your own Claude settings, including the hooks step 6 added: run step 6 again after.
+Do not link =settings/claude/settings.json= as is: it is the owner's whole configuration (their model, plugins, hook commands with their absolute paths).  Step 6 writes the hooks you need into your own =~/.claude/settings.json=.  Do not link =extensions/pi/= either: =M-x rsr/agent-sessions-install= copies the Pi hook into =~/.pi/agent/extensions/=, and a link there would make it overwrite this repository's older copy (see LIMITATIONS).
 
 * Checking the whole repository
 

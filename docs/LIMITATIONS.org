@@ -36,11 +36,15 @@ What this repository does not do, what has not been checked, and what is tied to
 
 * Known defects and gaps
 
-- =M-n= / =M-p= do nothing on a not-running (=◌=) row.
+- On a not-running (=◌=) row, =R= and =k= work and =RET= prints a message; =M-n= and =M-p= do nothing.  Most other row keys (=SPC=, =t=, =u=, =m=, =e=, =b=, =B=, =D=, =c=, =y=, =a=, =O=) say =No session at point.= or the like, and =F= acts on the enclosing repository heading instead of the row.
 - Loading new code into a running Emacs can skip one-time database steps.  Restart Emacs after an update; that is the supported way.
-- Mail and spawning need Emacs running.  While it is down, =emacs-agent send= is held in the spool and delivered at the next start, but =spawn= and =ask= fail, and =agent-launch= (child sessions) exits 2 (AC18).
+- Mail and spawning need Emacs running.  While it is down, =emacs-agent send= and =done= are held in the spool and delivered at the next start, but =spawn=, =ask=, =send-and-wait=, =check=, =wait=, =list=, =worktrees= and =emacs-share= fail, and =agent-launch= (child sessions) exits 2 (AC18).
 - =rsr/agent-sessions-restore-previous= does nothing under keel but print a message; use =R=.
-- Mail reaches Pi and =agy= only when they are idle; only Claude and Codex take questions and reports mid-turn.
+- Mail reaches Pi and =agy= only when they sit at their prompt; only Claude and Codex take mail mid-turn (Claude: all of it, when its composer is safe; Codex: questions, answers, blocked and done).
+- Spawning pre-trusts the directory for Claude and Codex only; Pi and =agy= are not pre-trusted.
+- =install.sh= creates =~/.claude=, =~/.pi= and =~/.gemini= (and =~/.agents=) even for agents you do not have, so =M-x rsr/agent-sessions-install= then wires hooks and creates =~/.claude/settings.json=, =~/.pi/agent/extensions/agent-sessions-pi-hook.ts= and =~/.gemini/config/hooks.json= for them.  Harmless; delete what you do not want.  =C-u M-x rsr/agent-sessions-install= forces all four.
+- =extensions/pi/agent-sessions-pi-hook.ts= is an older copy of the Pi hook, without the held-events spool.  The current one is =emacs/agent-sessions/agent-sessions-pi-hook.ts=, installed by =M-x rsr/agent-sessions-install=.  Do not link =extensions/pi/= as =~/.pi/agent/extensions=: the installer would write through the link and change this repository's file.
+- Codex's =/orca= command needs =M-x rsr/agent-orchestration-install-skill=; =install.sh= does not do it.
 - Fork detection is a guess and works for Claude only; =B= sets a parent by hand.  =b= (branch) has no command for =agy=.
 - =emacs-agent help= prints its usage and then the first lines of a comment, cut off mid-sentence.
 - The design notes, =emacs/agent-sessions/CLAUDE.md=, are partly out of date: they still mention a dashboard key =f= (not bound), vterm/eat as the terminals, and a wiring file =../agent-session-config.el= that does not exist, and a Claude hook forwarder outside the repository (it is =agent-sessions-claude-hook.sh=, in it).  The code wins where they differ.
@@ -58,12 +62,27 @@ Things a stranger has to change.  "The owner's home" below is an absolute path u
 | =skills/carve-work/=                                    | writes to =~/Workspace/Brain/Areas/=                                                   | edit, or do not use it                                   |
 | =rsr/agent-sessions-linear-org-file=                    | defaults to =~/Workspace/Brain/output/linear.org=                                      | set it, or ignore Linear links                           |
 | =instructions/claude/CLAUDE.md=                         | one line importing =core.md= by an absolute path into the owner's checkout             | point it at your clone                                   |
-| =settings/claude/settings.json=                         | hook commands name the owner's checkout by absolute path, and Orca's =~/.orca/agent-hooks/claude-hook.sh= | do not link it as is; run =M-x rsr/agent-sessions-install= instead |
+| =settings/claude/settings.json=                         | the owner's whole Claude setup: model =opus[1m]=, plugins (=caveman=, =pyright-lsp=, =typescript-lsp=), a =rex= session-start hook, hook commands with absolute paths into the owner's checkout, and Orca's =~/.orca/agent-hooks/claude-hook.sh= | do not link it as is; run =M-x rsr/agent-sessions-install= instead |
+| =settings/pi/settings.json=                             | a hard-coded Plannotator path and a Pi =deviceId= (see the list below)                 | edit before linking                                      |
 | =instructions/shared/core.md=                           | the owner's personal rules (Bitwarden for secrets, installs under =/opt/=, Plans path) | read it before letting your agents load it               |
 | =commands/claude/profile.md=                            | calls a =profile= command that is not in this repository                               | drop it                                                  |
 | The owner's Emacs config, =~/.emacs.d/=                 | *not in this repository.*  It binds the =C-c i= keys, sets keel as the backend, and calls =rsr/agent-session-setup=.  INSTALL.org gives the equivalent lines. | use INSTALL.org's lines |
 | =emacs/test-bed/init.el=                                | loads =linear-emacs= from the owner's clone and a key from =~/.emacs.d/secrets.el.gpg= | remove the Linear part                                   |
 | =tests/=                                                | Emacs at =/Applications/Emacs.app=, packages in =~/.emacs.d/elpa=, the keel checkout at the owner's path (=KEEL_SRC=) | set =EMACS_BIN= and =KEEL_SRC= / =KEEL_BIN= |
 | Dashboard data                                          | =~/.emacs.d/agent-sessions.db= and =~/.emacs.d/agent-sessions-spool/= (under =user-emacs-directory=) | nothing; they follow your Emacs directory |
+
+Files that contain the owner's absolute home path (the =/Users/<owner>/= above); every other file here, and these four documents, use =~=-relative paths.  Edit these if you use them:
+
+- =emacs/agent-sessions/agent-workflow.el=
+- =extensions/pi/explore-session.ts=
+- =extensions/pi/requirements-plan/paths.ts=, =service.ts= and =docs/contract.org=
+- =instructions/claude/CLAUDE.md=
+- =instructions/shared/workflow-conventions.md=
+- =settings/claude/settings.json=, =settings/pi/settings.json=
+- =SKILL.md= of =clarify-requirements=, =review-requirements=, =plan-implementation=, =review-plan=, =implement-plan=, =review-implementation=, =issue-workflow=, =fix-bug= and =explore-session=
+- =skills/issue-workflow/references/artifacts.md=, =skills/explore-session/scripts/explore-dir.sh=
+- =tests/keel/acceptance.org=, =tests/keel/lib.sh=, =tests/skills/templates.sh=
+
+The Pi =deviceId= (a device UUID) is in =settings/pi/settings.json=, line 15.  =extensions/pi/requirements-plan/index.ts.disabled= is switched off.
 
 All Emacs names are prefixed =rsr/=, the owner's initials.  Nothing is packaged: there is no MELPA recipe and no =Package-Requires= header, so dependencies are not installed for you.
