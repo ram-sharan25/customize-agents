@@ -6506,7 +6506,8 @@ rows with a single timestamp, which is how the last batch is identified.
 Deliberately not bound to a key: it is a recovery command, wanted rarely and
 never by accident.  Sessions already open are skipped, as are worktrees that
 no longer exist, and what is left is shown for confirmation before anything
-is spawned."
+is spawned.  Under keel it only says so: the lost terminals are already
+not-running rows, and `R' restarts them."
   (interactive)
   (if (eq rsr/agent-sessions-terminal 'keel)
       ;; Under keel the lost terminals are already rows; R restarts them.

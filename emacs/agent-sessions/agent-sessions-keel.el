@@ -460,7 +460,7 @@ pane that was detached, or whose terminal ended, is left as it is."
 (defvar rsr/agent-keel--group-override nil "A group name bound by a caller that knows it.")
 (defvar rsr/agent-keel--seed nil
   "An old owner id whose file seeds the next terminal opened.
-Bound by `rsr/agent-keel-restore-previous' around each terminal it opens.")
+Bound by `rsr/agent-keel--restore-job' around each terminal it opens.")
 
 (defun rsr/agent-keel--group-of-session (session)
   "The group of SESSION's buffer when it is a pane, else nil."
