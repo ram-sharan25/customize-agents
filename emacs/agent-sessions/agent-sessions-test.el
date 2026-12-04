@@ -2409,9 +2409,37 @@ Each payload is camelCase with no event name, as agy sends it."
           (make-symbolic-link checkout
                               (expand-file-name ".customize-agents/repo" home))
           (should (equal (rsr/agent-sessions--claude-hook-command script)
-                         "$HOME/.customize-agents/repo/emacs/agent-sessions/hook.sh"))
+                         "\"$HOME/.customize-agents/repo/emacs/agent-sessions/hook.sh\""))
           (should (equal (rsr/agent-sessions--claude-hook-command "/elsewhere/hook.sh")
                          "/elsewhere/hook.sh")))
+      (delete-directory home t))))
+
+(ert-deftest rsr/agent-sessions-claude-hook-command-runs-from-a-home-with-a-space ()
+  "The written command runs in a shell when HOME and the checkout hold spaces."
+  (let* ((home (make-temp-file "ca home " t))
+         (checkout (expand-file-name "my checkout" home))
+         (script (expand-file-name "emacs/agent-sessions/hook.sh" checkout))
+         (mark (expand-file-name "ran" home))
+         (default-directory (file-name-as-directory home))
+         (process-environment (cons (concat "HOME=" home) process-environment)))
+    (unwind-protect
+        (progn
+          (make-directory (file-name-directory script) t)
+          (with-temp-file script
+            (insert "#!/bin/sh\ntouch \"$HOME/ran\"\n"))
+          (set-file-modes script #o755)
+          ;; No link: the script's own path, quoted.
+          (should (zerop (call-process "sh" nil nil nil "-c"
+                                       (rsr/agent-sessions--claude-hook-command script))))
+          (should (file-exists-p mark))
+          (delete-file mark)
+          ;; Through the link.
+          (make-directory (expand-file-name ".customize-agents" home) t)
+          (make-symbolic-link checkout
+                              (expand-file-name ".customize-agents/repo" home))
+          (should (zerop (call-process "sh" nil nil nil "-c"
+                                       (rsr/agent-sessions--claude-hook-command script))))
+          (should (file-exists-p mark)))
       (delete-directory home t))))
 
 (ert-deftest rsr/agent-sessions-wire-agy-keeps-other-tools-hooks ()

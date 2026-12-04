@@ -8570,16 +8570,17 @@ Returns t when anything was removed."
 (defun rsr/agent-sessions--claude-hook-command (script)
   "SCRIPT as Claude runs it: through the checkout link when that leads here.
 install.sh links ~/.customize-agents/repo to this checkout; naming
-SCRIPT through it as `$HOME/...' (Claude runs a hook command in a shell)
-keeps a home path out of a settings.json that is a tracked file, and keeps
-the hook valid when the checkout moves.  Otherwise SCRIPT itself."
+SCRIPT through it as `\"$HOME/...\"' (Claude runs a hook command in a
+shell) keeps a home path out of a settings.json that is a tracked file, and
+keeps the hook valid when the checkout moves.  The double quotes keep a
+home with a space in it one word.  Otherwise SCRIPT itself, shell-quoted."
   (let* ((link "~/.customize-agents/repo/")
          (root (and (file-directory-p link) (file-truename link)))
          (true (file-truename script)))
     (if (and root (string-prefix-p root true))
-        (concat "$HOME/.customize-agents/repo/"
-                (substring true (length root)))
-      script)))
+        (concat "\"$HOME/.customize-agents/repo/"
+                (substring true (length root)) "\"")
+      (shell-quote-argument script))))
 
 (defun rsr/agent-sessions--wire (file events script)
   "Add SCRIPT hook groups for EVENTS into FILE's `hooks' map, idempotently.
@@ -8701,7 +8702,8 @@ hooks need to reach us."
     (when (or force (file-directory-p
                      (file-name-directory rsr/agent-sessions-codex-hooks-file)))
       (rsr/agent-sessions--wire rsr/agent-sessions-codex-hooks-file
-                               rsr/agent-sessions-codex-hook-events codex-script)
+                               rsr/agent-sessions-codex-hook-events
+                               (shell-quote-argument codex-script))
       (push "Codex" done))
     (when (or force (file-directory-p "~/.pi"))
       (rsr/agent-sessions--wire-pi pi-script)
