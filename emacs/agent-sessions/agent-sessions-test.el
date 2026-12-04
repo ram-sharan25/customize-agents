@@ -1583,9 +1583,9 @@ must not see each other's files."
 
 (ert-deftest rsr/agent-sessions-linear-issue-id-reads-url ()
   (should (equal "EX-5" (rsr/agent-sessions--linear-issue-id
-                          "https://linear.app/example-team/issue/EX-5")))
+                         "https://linear.app/example-team/issue/EX-5")))
   (should (equal "EX-5" (rsr/agent-sessions--linear-issue-id
-                          "https://linear.app/issue/ex-5/some-title")))
+                         "https://linear.app/issue/ex-5/some-title")))
   (should-not (rsr/agent-sessions--linear-issue-id
                "https://linear.app/example-team/project/foo")))
 
