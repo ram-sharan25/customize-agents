@@ -1,0 +1,59 @@
+#+title: Requirements — Project Name
+#+status: DRAFT
+#+startup: overview
+#+issue: <full issue URL or ID>
+#+implementation-repository: /absolute/path/to/repository or N/A
+#+baseline: <sha>
+#+decisions: <plans>/<project>/<task>/decisions.org
+#+plan: <plans>/<project>/<task>/plan.org
+
+# One =#+implementation-repository:= / =#+baseline:= pair per repository when the task spans several.
+# Anything the agent filled in rather than the user said is marked "(agent's guess: <reason>)".
+# Requirements say what and why; how to build it belongs in plan.org.
+
+* Overview
+
+Briefly describe the problem and why this work is needed.
+
+* Goals
+
+- 
+
+* Non-goals
+
+- 
+- Anti-goal: <an outcome that counts as failure even if the work technically works>
+
+* Stakeholders and users
+
+- 
+
+* Requirements
+
+** Functional requirements
+
+- [ ] 
+
+** Operational and quality requirements
+
+- [ ] 
+
+* Constraints
+
+- 
+
+* Acceptance criteria
+
+- [ ] 
+
+* Assumptions
+
+- 
+
+* Open questions
+
+- [ ] 
+
+* Decisions
+
+See [[file:decisions.org]], the authoritative record of user decisions.

@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
-# Plans templates match workflow v2 (Plans/templates, outside this repo).
+# Plans templates match workflow v2: the seed in plans/templates, which
+# install.sh copies into the plans directory, or $PLANS_TEMPLATES.
 source "$(dirname "$0")/lib.sh"
-t="${PLANS_TEMPLATES:-/Users/me/Workspace/Agent_Stuffs/Plans/templates}"
+t="${PLANS_TEMPLATES:-$(cd "$(dirname "$0")/../.." && pwd)/plans/templates}"
 
 for f in requirements decisions plan; do
   require_text "$t/$f.org" "#+implementation-repository:"

@@ -27,6 +27,35 @@
 (require 'agent-sessions-keel)
 (require 'agent-sessions-keel-layout)
 
+;;; Personal values (~/.customize-agents/config)
+
+(defconst rsr/agent-sessions-config-file
+  "~/.customize-agents/config"
+  "The personal-values file install.sh writes: KEY=value lines.")
+
+(defconst rsr/agent-sessions--config-defaults
+  '(("PLANS_DIR" . "~/agent-plans")
+    ("NOTES_DIR" . "~/notes"))
+  "Values used when the config file does not set a key.
+The same table as scripts/ca-config and extensions/pi/lib/config.ts.")
+
+(defun rsr/agent-sessions-config (key)
+  "KEY's value in `rsr/agent-sessions-config-file', expanded, or its default.
+Nil for a key that is neither set nor defaulted.  Read on each call: it
+only feeds `defcustom' defaults, which are computed once."
+  (let ((value (cdr (assoc key rsr/agent-sessions--config-defaults)))
+        (file (expand-file-name rsr/agent-sessions-config-file)))
+    (when (file-readable-p file)
+      (with-temp-buffer
+        (insert-file-contents file)
+        (goto-char (point-min))
+        (while (re-search-forward
+                (concat "^[ \t]*" (regexp-quote key) "[ \t]*=[ \t]*\\(.*?\\)[ \t]*$")
+                nil t)
+          (unless (string-empty-p (match-string 1))
+            (setq value (match-string 1))))))
+    (and value (expand-file-name value))))
+
 ;;; Repository and window helpers
 
 (defun rsr/agent-sessions--safe-name (string)

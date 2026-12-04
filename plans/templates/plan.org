@@ -1,0 +1,109 @@
+#+title: Plan — Project Name
+#+status: DRAFT
+#+startup: overview
+#+todo: TODO NEXT BLOCKED | DONE DEFERRED
+#+planning-directory: <plans>/<project>/<task>/
+#+requirements: <plans>/<project>/<task>/requirements.org
+#+issue: <full issue URL or ID>
+#+implementation-repository: /absolute/path/to/repository or N/A
+#+baseline: <sha>
+#+decisions: <plans>/<project>/<task>/decisions.org
+
+# One =#+implementation-repository:= / =#+baseline:= pair per repository when the task spans several.
+# Mark every choice: *(user, "<decision title>")* when decided by the user, *(agent: <reason>)* when suggested by the agent.
+
+* Global constraints
+
+Rules that bind every task, copied word for word from =requirements.org= (Constraints, Operational and quality requirements).
+
+- 
+
+* Objective
+
+Summarize the outcome this plan is intended to achieve. Keep it aligned with =requirements.org=.
+
+* Current state
+
+Describe the relevant existing state. Distinguish verified facts and evidence from assumptions.
+
+* Proposed approach
+
+The selected approach, each choice marked *(user, …)* or *(agent: <reason>)*.
+
+* Review focus
+
+Up to five cases a real user would hit that no test checks yet, most likely first. Each gets a test in the task that owns the code; the implementation reviewer checks each one on purpose.
+
+1. 
+
+* File map
+
+Every file to be created or changed, one line each on what it is for.
+
+- 
+
+* Phases and tasks
+
+Every task follows the contract: Files (and the function or section — never line numbers), Test (written first), Run (fail) with the expected failure, Change (minimal), Run (pass) and the full suite, Stage (=git add= and a proposed commit message; the user commits).
+
+** TODO Phase 1 — Name
+
+*** TODO Task 1 — Name
+- Files: 
+- Test: 
+- Run (fail): 
+- Change: 
+- Run (pass): 
+- Stage: 
+
+# Added when the task is done:
+# **** Evidence
+# | Claim | Command | Output excerpt | Commit |
+# |-------+---------+----------------+--------|
+# | Fails first | … | … | — |
+# | Passes | … | … | — |
+# | Full suite | … | … | — |
+# | Staged | git add … | … | staged, not committed |
+# Proposed commit message: …
+
+* Self-review
+
+What the author checked and fixed before =READY-FOR-REVIEW=: requirements coverage, vague lines, cross-task name and type consistency, Review focus covered, proportion.
+
+- 
+
+* Dependencies
+
+List task ordering, external dependencies, and why each dependency matters.
+
+| Task(s) | Depends on | Reason |
+|---------+------------+--------|
+|         |            |        |
+
+* Risks and mitigations
+
+| Risk | Impact | Mitigation |
+|------+--------+------------|
+|      |        |            |
+
+* Validation
+
+Each acceptance criterion in =requirements.org= and the task that proves it.
+
+- [ ] 
+
+* Rollback or recovery
+
+Describe how to recover if execution causes an unacceptable result.
+
+* Open decisions
+
+- [ ] Record unresolved material decisions, owners, and blocking effects.
+
+* Implementation decisions
+
+Agent judgments made while implementing, one entry each: the choice, Why, and Cost if wrong. Binding user outcomes belong in =decisions.org=. Write =None= when there are none.
+
+* Progress notes
+
+Record task-state changes, validation results, significant execution updates, discoveries, and deviations from the plan.

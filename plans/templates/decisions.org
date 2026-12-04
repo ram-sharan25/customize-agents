@@ -1,0 +1,28 @@
+#+title: Decisions — Project Name
+#+status: DRAFT
+#+startup: overview
+#+issue: <full issue URL or ID>
+#+implementation-repository: /absolute/path/to/repository or N/A
+#+baseline: <sha>
+#+requirements: <plans>/<project>/<task>/requirements.org
+#+plan: <plans>/<project>/<task>/plan.org
+
+This file is the protected ledger of decisions explicitly made or confirmed by the user. An agent must consult the user before changing, weakening, or working around any current entry. Facts are not decisions: a disproven premise may be corrected while preserving the user's intended outcome.
+
+* <Decision title>
+
+<The decision, stated plainly.>
+
+Why: <the reason it was chosen; required for every entry.>
+
+<Who made it: the user, or an agent recommendation the user confirmed, with the date and the user's words when useful.>
+
+# Why-not: [[file:artifacts/<date>-why-not-<topic>/findings.md]]  ← added only when a why-not exploration exists and the user agreed to link it
+
+* Review record
+
+Non-decision corrections and clarifications from reviews, as short titled entries stating the user's request and its effect.
+
+* Superseded decisions
+
+Original text of decisions the user later changed, each naming its replacement when useful.
