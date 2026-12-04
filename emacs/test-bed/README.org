@@ -5,7 +5,7 @@ Isolated Emacs instance for trying bpanthi977's =agent-sessions= dashboard befor
 * Launch
 
 #+begin_src sh
-open -na Emacs --args --init-directory ~/Workspace/Development/customize-agents/emacs/test-bed
+open -na Emacs --args --init-directory ~/.customize-agents/repo/emacs/test-bed
 #+end_src
 
 - Server name is =agent-test=; the main Emacs (=server=) is untouched.
@@ -26,7 +26,7 @@ Dashboard keys: =t= cycle state, =e= note, =RET= open, =k= detach attachment, =u
 
 * Linear
 
-=linear-emacs= is cloned at =~/Workspace/Development/cloned-projects/linear-emacs= (not on MELPA). The API key is =my/linear-key= from =~/.emacs.d/secrets.el.gpg=, decrypted on the first Linear request. Issues sync to =linear.org= in this directory.
+=linear-emacs= is not on MELPA: clone it and set =LINEAR_EMACS_DIR= in =~/.customize-agents/config= to the clone; without it the Linear part of =init.el= is skipped. The API key is =my/linear-key= from =~/.emacs.d/secrets.el.gpg=, decrypted on the first Linear request. Issues sync to =linear.org= in this directory.
 
 - =M-x linear-emacs-test-connection= — check the key works
 - =M-x linear-emacs-list-issues= — pull issues into =linear.org=

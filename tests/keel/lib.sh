@@ -6,7 +6,8 @@
 
 KEEL_TESTS=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 KEEL_WORKTREE=$(cd "$KEEL_TESTS/../.." && pwd)
-KEEL_SRC=${KEEL_SRC:-/Users/me/Workspace/Development/keel}
+# The keel checkout: $KEEL_SRC, else KEEL_SRC in ~/.customize-agents/config.
+KEEL_SRC=${KEEL_SRC:-$("$KEEL_WORKTREE/scripts/ca-config" KEEL_SRC || true)}
 KEEL_BIN=${KEEL_BIN:-$KEEL_SRC/target/release/keel}
 EMACS_APP=/Applications/Emacs.app/Contents/MacOS
 # The one project directory every real agent of every run starts in.  Claude

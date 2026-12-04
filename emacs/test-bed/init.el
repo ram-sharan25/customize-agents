@@ -1,6 +1,6 @@
 ;;; init.el --- isolated test config for bp's agent-sessions -*- lexical-binding: t -*-
 ;;
-;; Launch:  open -na Emacs --args --init-directory ~/Workspace/Development/customize-agents/emacs/test-bed
+;; Launch:  open -na Emacs --args --init-directory ~/.customize-agents/repo/emacs/test-bed
 ;; (via launchd, so it doesn't inherit the launching shell's tmux/Claude env)
 ;;
 ;; Reuses the packages already installed in ~/.emacs.d/elpa (read-only), runs
@@ -79,25 +79,28 @@
 (rsr/agent-session-setup)
 
 ;; --- Linear -----------------------------------------------------------------
-;; linear-emacs is cloned, not on MELPA. Its deps (request, dash, s) come from
-;; ~/.emacs.d/elpa. Issues land in this directory, not in the Brain repo.
-(add-to-list 'load-path
-             (expand-file-name "~/Workspace/Development/cloned-projects/linear-emacs"))
-(require 'org)
-(require 'linear-emacs)
-(setq linear-emacs-org-file-path (expand-file-name "linear.org" user-emacs-directory))
+;; linear-emacs is cloned, not on MELPA: LINEAR_EMACS_DIR in
+;; ~/.customize-agents/config names the clone, and without it this part is
+;; skipped.  Its deps (request, dash, s) come from ~/.emacs.d/elpa.  Issues
+;; land in this directory, not in your notes.
+(let ((linear-dir (rsr/agent-sessions-config "LINEAR_EMACS_DIR")))
+  (when (and linear-dir (file-directory-p linear-dir))
+    (add-to-list 'load-path linear-dir)
+    (require 'org)
+    (require 'linear-emacs)
+    (setq linear-emacs-org-file-path (expand-file-name "linear.org" user-emacs-directory))
 
-;; The key lives in ~/.emacs.d/secrets.el.gpg as `my/linear-key'. Decrypt it on
-;; the first Linear request rather than at startup, so launching never prompts.
-(defun rsr/linear-load-key (&rest _)
-  (unless linear-emacs-api-key
-    (require 'epa-file)
-    (setq epg-pinentry-mode 'loopback)
-    (load "~/.emacs.d/secrets.el.gpg")
-    (setq linear-emacs-api-key (if (functionp 'my/linear-key)
-                                   (my/linear-key)
-                                 my/linear-key))))
-(advice-add 'linear-emacs--headers :before #'rsr/linear-load-key)
+    ;; The key lives in ~/.emacs.d/secrets.el.gpg as `my/linear-key'. Decrypt it on
+    ;; the first Linear request rather than at startup, so launching never prompts.
+    (defun rsr/linear-load-key (&rest _)
+      (unless linear-emacs-api-key
+        (require 'epa-file)
+        (setq epg-pinentry-mode 'loopback)
+        (load "~/.emacs.d/secrets.el.gpg")
+        (setq linear-emacs-api-key (if (functionp 'my/linear-key)
+                                       (my/linear-key)
+                                     my/linear-key))))
+    (advice-add 'linear-emacs--headers :before #'rsr/linear-load-key)))
 
 ;; Hook wiring into ~/.claude/settings.json, ~/.codex/hooks.json and
 ;; ~/.pi/agent/extensions is NOT run automatically. Do it once, explicitly:

@@ -181,7 +181,7 @@ Run with =KEEL_TEST_GUI=1 bash tests/keel/<name>.sh=: =lib.sh='s =emacs_start= p
 - Retired on 2026-12-03 with the tmux backend (branch =drop-tmux=): the move commands and the script are gone.
 
 * AC28. tmux removal prepared
-- Script: none; the dry run is the branch =keel-removal= in =/Users/me/Workspace/Development/customize-agents/keel-removal=, made from =keel= at e1dcdf5 and never merged. Its one commit, 1c6c4a0, applies "* The tmux removal, prepared" of the plan.
+- Script: none; the dry run is the branch =keel-removal= in =customize-agents/keel-removal= (a worktree beside the main checkout), made from =keel= at e1dcdf5 and never merged. Its one commit, 1c6c4a0, applies "* The tmux removal, prepared" of the plan.
 - Where: terminal Emacs in batch (the ERT suite) and shell tests; nothing is started.
 - Steps: on =keel-removal=, =bash tests/run.sh=, then from the worktree root =grep -rn tmux emacs/agent-sessions= (=bin= is inside it) and =grep -rn rsr/agent-tmux-socket emacs/agent-sessions tests=. Before the edits (on =keel=) the first grep finds 1315 lines and the second 10.
 - Result: PASS on 2026-12-03 (Task 32). =SUITE: PASS= with 246 tests (315 on =keel=; the 69 fewer are the tmux backend's own tests, the move tests and the dashboard tests that only exercised tmux). The first grep finds 3 lines, all in =emacs/agent-sessions/CLAUDE.md= and all history (the keel section saying what it replaced); none in =orchestration/*.md=. The second finds nothing. Also removed, beyond the plan's list: =agent-sessions-keel-move.el= and its tests, =tests/keel/ac26-coexistence.sh= and =ac27-move.sh= (they exercise tmux and the move); see =artifacts/implementation/task-32.md= for the other deviations.
