@@ -181,7 +181,7 @@ The keel acceptance scripts (=bash tests/keel/<name>.sh=) start their own keel o
 3. Restart Emacs.  Loading new code into a running Emacs can skip one-time database steps; a restart is the supported way.
 4. If the hook scripts or event lists changed: =M-x rsr/agent-sessions-install= again.
 
-Restarting Emacs does not end the terminals: they are picked up again (see [[file:USAGE.org::*Emacs restart, reboot, and R][USAGE]]).  Updating keel is different: restarting its owner ends every terminal (keel's =docs/INSTALL.md=, "Upgrading").
+Restarting Emacs does not end the terminals: they are picked up again (see [[file:USAGE.org::*Emacs restart, reboot, and =R=][USAGE]]).  Updating keel is different: restarting its owner ends every terminal (keel's =docs/INSTALL.md=, "Upgrading").
 
 * Uninstalling
 

@@ -21,7 +21,7 @@ You need macOS, Emacs 29 or later, the ghostel and magit packages, keel running,
    git clone https://github.com/ram-sharan25/customize-agents.git ~/customize-agents
    ~/customize-agents/install.sh
    #+end_src
-3. Add the [[file:docs/INSTALL.org::*Configure Emacs][Emacs lines]] to your init file and restart Emacs.
+3. Add the [[file:docs/INSTALL.org::*5. Configure Emacs][Emacs lines]] to your init file and restart Emacs.
 4. =M-x rsr/agent-sessions-install= once, to wire the hooks.
 5. =M-x rsr/agent-sessions-list= opens the dashboard; =M-x rsr/agent-keel-claude= opens Claude Code in a new terminal and adds its row.
 
@@ -45,6 +45,7 @@ You need macOS, Emacs 29 or later, the ghostel and magit packages, keel running,
 | =emacs/agent-sessions/orchestration/=  | Notes on how the Orca app does orchestration; background, not a description of this code. |
 | =emacs/test-bed/=                      | A separate Emacs for trying the dashboard (=--init-directory=); it uses ghostel, not keel. |
 | =skills/=                              | Agent skills, one folder each.  The workflow stages are =clarify-requirements=, =review-requirements=, =plan-implementation=, =review-plan=, =implement-plan=, =review-implementation=; =fix-bug= and =explore-session= open child sessions; =issue-workflow= runs the stages in one session; =orca= teaches an agent =emacs-agent=. |
+| =skills/carve-work/=                   | Breaks one piece of work into 90-minute sittings before any Org task exists, the user answering first; writes to the owner's notes only on the user's word. |
 | =instructions/shared/=                 | =core.md= (rules every agent loads) and =workflow-conventions.md= (rules the workflow stages share). |
 | =instructions/<agent>/=                | Global instructions per agent: Claude =CLAUDE.md=, Pi =AGENTS.md=.                    |
 | =settings/<agent>/=                    | Agent settings (=settings.json=; Claude's =statusline.sh=).                          |
