@@ -34,6 +34,8 @@ if [ -z "${PLANS_ROOT:-}" ]; then
   PLANS_ROOT=$("$here/../../../scripts/ca-config" PLANS_DIR) || die "cannot read PLANS_DIR"
 fi
 PLANS_ROOT=${PLANS_ROOT%/}
+# Physical, as --task-dir is below, so a symlinked home still matches.
+[ ! -d "$PLANS_ROOT" ] || PLANS_ROOT=$(cd -- "$PLANS_ROOT" && pwd -P)
 
 while [ $# -gt 0 ]; do
   case "$1" in
