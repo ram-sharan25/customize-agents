@@ -7,6 +7,9 @@ set -uo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"
 repo="$(dirname "$here")"
 . "$here/emacs.sh"
+# Run from a session terminal, these would send the scripts under test to the
+# live Emacs instead of the tests' stand-in emacsclient.
+unset EMACSCLIENT EMACS_SOCKET_NAME $(compgen -v EMACS_AGENT_)
 status=0
 
 for check in "$here"/skills/*.sh "$here"/shell/*.sh; do
