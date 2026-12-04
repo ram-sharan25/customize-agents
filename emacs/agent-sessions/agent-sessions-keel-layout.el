@@ -344,8 +344,10 @@ JOB is (agent ROW OLD) or (shell (:owner-id :cwd :group))."
 
 (defun rsr/agent-keel--set-forget-on-end ()
   "Take an ending pane's terminal out of its set, from `kill-buffer-hook'.
-A detach keeps the terminal running, so it keeps its set."
-  (when (and (rsr/agent-keel-pane-p) (not rsr/agent-keel--detach-only) rsr/agent-keel--id)
+A detach keeps the terminal running, so it keeps its set; so does a pane
+whose terminal went with the owner, which `rsr/agent-keel--on-kill' detaches."
+  (when (and (rsr/agent-keel-pane-p) rsr/agent-keel--id
+             (not (or rsr/agent-keel--detach-only (eq rsr/agent-keel--exit 'gone))))
     (ignore-errors (rsr/agent-keel--set-forget rsr/agent-keel--id))))
 
 ;; Global on purpose: `rsr/agent-keel--query-kill' has set `detach-only'

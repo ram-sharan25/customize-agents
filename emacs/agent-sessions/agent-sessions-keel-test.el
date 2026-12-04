@@ -2072,6 +2072,23 @@ log row closed by a crash.  The owner must have been listed already."
             (should (rsr/agent-keel--lost-for-owner oid))
             (should (member id (rsr/agent-keel-test--row-ids)))))))))
 
+(ert-deftest rsr/agent-keel-killing-a-gone-member-keeps-its-set ()
+  ;; `C-x k' on a dead member pane detaches it, so its set stays.
+  (rsr/agent-keel-test--with-ghostel
+    (rsr/agent-keel-test--with-fake-owner
+      (cl-letf (((symbol-function 'process-attributes) #'ignore))
+        (rsr/agent-keel-test--with-dashboard
+          (let ((a (rsr/agent-keel-test--open (rsr/agent-keel-test--repo dir))))
+            (rsr/agent-keel-test--shown-beside-scratch a)
+            (let* ((b (with-current-buffer a (rsr/agent-keel-split-right)))
+                   (bid (buffer-local-value 'rsr/agent-keel--id b))
+                   (set (rsr/agent-keel-set-of a)))
+              (should set)
+              (rsr/agent-keel-test--restart-owner)
+              (should (rsr/agent-keel--lost-for-owner bid))
+              (kill-buffer b)
+              (should (equal set (plist-get (rsr/agent-keel--recorded bid) :set-id))))))))))
+
 (ert-deftest rsr/agent-keel-not-running-rows-are-not-counted ()
   (rsr/agent-keel-test--with-ghostel
     (rsr/agent-keel-test--with-fake-owner
