@@ -515,7 +515,8 @@ never breaks a set: it closes a window, not a membership.
 
 A group is a label: the headings, the mode line, where a new shell starts, the
 reach of `C-b n` / `C-b p` (terminals of the repository, in the dashboard's row
-order) and the chooser. It owns no window, and nothing is saved per group.
+order) and the chooser (`C-b s`, which lists only the repositories and shows the
+terminal used last in one, with its split set). It owns no window, and nothing is saved per group.
 
 `window-combination-limit` is forced to `t` in the splits and the puts. A set
 put into a split in the same direction as its parent would otherwise be flattened

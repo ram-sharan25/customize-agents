@@ -102,7 +102,7 @@ Every keel terminal is shown in a buffer called a pane.  A pane is a real termin
 | =C-b c=   | A new shell of this pane's repository, in this window                           |
 | =C-b n=   | Next terminal of this repository, in the dashboard's order (wraps)             |
 | =C-b p=   | Previous terminal of this repository                                            |
-| =C-b s=   | Chooser: pick a repository (its terminal used last) or a terminal              |
+| =C-b s=   | Chooser: pick a repository, see its terminal used last                           |
 | =C-b f=   | Sessionizer: pick a repository or a project checkout (see below)               |
 | =C-b x=   | End this terminal and its program (asks once; =n= cancels).  The window closes only if another pane is on screen. |
 | =C-b C-b= | Send a literal =C-b= to the program                                             |
@@ -128,7 +128,7 @@ The arrangement is saved whenever every member is on screen, and survives an Ema
 * Switching repositories
 
 - =C-b n= / =C-b p= stay inside the current repository.
-- =C-b s= lists repositories that have a pane and every pane; a repository shows its terminal used last.
+- =C-b s= lists only the repositories that have a pane; the one you pick shows its terminal used last, or its split set when that terminal is in one.
 - =C-b f=, the sessionizer, lists repositories with a pane, then Magit's repositories (=magit-repository-directories=, scanned to their configured depth) and Projectile's known projects (only if Projectile is already loaded); it does not search the whole disk.  A project with no terminal gets a new shell there.
 - On the dashboard, =RET= on any row jumps there.
 

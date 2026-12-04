@@ -138,7 +138,7 @@ Run with =KEEL_TEST_GUI=1 bash tests/keel/<name>.sh=: =lib.sh='s =emacs_start= p
 * AC22. Keys
 - Script: =tests/keel/ac22-keys.sh=
 - Where: terminal Emacs (private tmux server =keel-test-tmux-<run>=), test owner, test Emacs =keel-test-<run>=.
-- Terminal Emacs. The eight =C-b= keys are looked up with =key-binding= in a pane; =C-b %= and =C-b "= each start a terminal in the pane's directory with a window and a dashboard row; =C-b s= lists the group and the terminals; =C-b f= lists groups and the projects under a scratch root, and picking a project with no group starts a shell there; =C-x 3=, =C-x 2=, =C-x 1= split and join the windows (the keys' bindings in a pane are the window commands); =C-b C-b= sends a literal =C-b= (=cat -v= shows =^Bxyz=); a binding added with =define-key= on =rsr/agent-keel-prefix-map= runs from =C-b z=. The keys are called, not typed: Task 31's graphical pass types them.
+- Terminal Emacs. The eight =C-b= keys are looked up with =key-binding= in a pane; =C-b %= and =C-b "= each start a terminal in the pane's directory with a window and a dashboard row; =C-b s= lists only the repositories; =C-b f= lists groups and the projects under a scratch root, and picking a project with no group starts a shell there; =C-x 3=, =C-x 2=, =C-x 1= split and join the windows (the keys' bindings in a pane are the window commands); =C-b C-b= sends a literal =C-b= (=cat -v= shows =^Bxyz=); a binding added with =define-key= on =rsr/agent-keel-prefix-map= runs from =C-b z=. The keys are called, not typed: Task 31's graphical pass types them.
 - Earlier result (before the fluid-panes work): PASS on 2026-12-03 (Task 29, owner at f1f3604).
 
 - Graphical: not run (Task 31's graphical pass stopped at AC3).
