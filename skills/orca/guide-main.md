@@ -111,7 +111,7 @@ so if it *does* own one, say that too.)
 ```
 repo: ~/dev/sample-service/
 2 agents  ~/dev/sample-service         sample-service (main)         dirty  claude(running) codex(idle)
-0 agents  ~/dev/sample-service_2       sample-service_2 (EX-14062)  dirty
+0 agents  ~/dev/sample-service_2       sample-service_2 (EX-14062)   dirty
 0 agents  ~/dev/sample-service_5       sample-service_5 (main)       clean
 ```
 
