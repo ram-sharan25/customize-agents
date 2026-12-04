@@ -19,7 +19,7 @@
 (require 'agent-sessions-keel)
 
 (declare-function rsr/agent-sessions--create-terminal "agent-sessions")
-(declare-function rsr/agent-tmux-checkout "agent-sessions-tmux")
+(declare-function rsr/agent-sessions--checkout "agent-sessions")
 (declare-function rsr/agent-sessions--terminal-send "agent-sessions")
 (declare-function rsr/agent-sessions--new-terminal-at-point "agent-sessions")
 (declare-function rsr/agent-sessions--ask-folder-for "agent-sessions")
@@ -36,7 +36,7 @@
 (defvar rsr/agent-sessions--tmux-window-options)
 (defvar rsr/agent-sessions-buffer-name)
 (defvar rsr/agent-session-id->buffer)
-(defvar rsr/agent-tmux-other-window-action)
+(defvar rsr/agent-sessions-other-window-action)
 
 ;;; Windows
 
@@ -170,8 +170,8 @@ DISPLAY as for `rsr/agent-keel-show'."
                        display-buffer-overriding-action
                      rsr/agent-keel--here-action)))
               (if display
-                  (display-buffer buf rsr/agent-tmux-other-window-action)
-                (pop-to-buffer buf rsr/agent-tmux-other-window-action))
+                  (display-buffer buf rsr/agent-sessions-other-window-action)
+                (pop-to-buffer buf rsr/agent-sessions-other-window-action))
               (get-buffer-window buf))))
     (unless w
       (user-error "keel: no window to show %s in" (buffer-name buf)))
@@ -233,7 +233,7 @@ with no row there follows, oldest first."
   (or (when-let* ((pane (seq-find (lambda (b) (equal (buffer-local-value 'rsr/agent-keel--group b)
                                                      group))
                                   (rsr/agent-keel--panes))))
-        (nth 3 (rsr/agent-tmux-checkout (buffer-local-value 'default-directory pane))))
+        (nth 3 (rsr/agent-sessions--checkout (buffer-local-value 'default-directory pane))))
       (caar (sqlite-select (rsr/agent-keel--db-ensure)
                            "SELECT cwd FROM keel_terminals WHERE group_name = ?
                               ORDER BY updated_at DESC LIMIT 1"
@@ -687,7 +687,7 @@ With PLAIN, open a plain ghostel shell instead."
   (interactive "P")
   (if plain
       (ghostel)
-    (let ((group (if (rsr/agent-tmux-checkout default-directory)
+    (let ((group (if (rsr/agent-sessions--checkout default-directory)
                      (rsr/agent-keel-group-of default-directory)
                    (completing-read "Repository: " (rsr/agent-keel--groups)))))
       (rsr/agent-keel--show-here (or (rsr/agent-keel--last-used-in group)

@@ -126,7 +126,7 @@ change or `show-terminal` asks afresh. One gap: switching windows from inside
 tmux (prefix n) changes no Emacs window, so the mark follows only at the next
 render.
 
-**Opening never splits behind your back.** `rsr/agent-tmux-other-window-action`
+**Opening never splits behind your back.** `rsr/agent-sessions-other-window-action`
 replaces the window beside the dashboard. Called from an ordinary window with
 no other beside it (a notification click, an Org link, a new terminal), its
 `inhibit-same-window` left nothing usable and Emacs split; the selected window
@@ -491,7 +491,7 @@ before the render-time adoption in `--adopt-tmux-entries` ever runs.
 `/` made `-`, beside the main checkout, then a folder of the same name and a
 tmux session running `claude`. The main checkout's folder is a branch name
 too, so the repo's name cannot come from a folder any more; migration records
-it as `agent-sessions.repo-name`, and `rsr/agent-tmux-recorded-repo-name`
+it as `agent-sessions.repo-name`, and `rsr/agent-sessions--recorded-repo-name`
 reads `.git/config` directly so the tmux path still runs no git. A repo not
 laid out so is offered a migration, which moves the checkout into
 REPO/<its branch>/. Moving a repo breaks everything that names its path. An

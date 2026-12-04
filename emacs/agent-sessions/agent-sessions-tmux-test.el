@@ -67,8 +67,8 @@ proxy BODY leaves behind."
 
 ;;; Naming and targets
 
-(ert-deftest rsr/agent-tmux-session-name-is-safe ()
-  (should (equal (rsr/agent-tmux-session-name "my repo.v2:x") "my-repo-v2-x")))
+(ert-deftest rsr/agent-sessions--safe-name-is-safe ()
+  (should (equal (rsr/agent-sessions--safe-name "my repo.v2:x") "my-repo-v2-x")))
 
 (ert-deftest rsr/agent-tmux-target-uses-repository-root ()
   (let* ((root (make-temp-file "tmux-test-repo-" t))
@@ -76,7 +76,7 @@ proxy BODY leaves behind."
     (make-directory (expand-file-name ".git" root))
     (make-directory sub t)
     (should (equal (rsr/agent-tmux-target sub)
-                   (cons (rsr/agent-tmux-session-name
+                   (cons (rsr/agent-sessions--safe-name
                           (file-name-nondirectory root))
                          (file-name-as-directory root))))))
 
@@ -105,7 +105,7 @@ proxy BODY leaves behind."
       (should (equal (rsr/agent-tmux-target (expand-file-name "src" main)) home))
       (should (equal (rsr/agent-tmux-target prefixed) home))
       (should (equal (rsr/agent-tmux-target plain) home))
-      (should (equal (seq-take (rsr/agent-tmux-checkout plain) 2)
+      (should (equal (seq-take (rsr/agent-sessions--checkout plain) 2)
                      '("proj" "scratch"))))))
 
 (ert-deftest rsr/agent-tmux-target-treats-other-git-files-as-own-checkout ()
@@ -113,7 +113,7 @@ proxy BODY leaves behind."
     (with-temp-file (expand-file-name ".git" dir)
       (insert "gitdir: ../.git/modules/lib\n"))
     (should (equal (car (rsr/agent-tmux-target dir))
-                   (rsr/agent-tmux-session-name (file-name-nondirectory dir))))))
+                   (rsr/agent-sessions--safe-name (file-name-nondirectory dir))))))
 
 (ert-deftest rsr/agent-tmux-target-matches-real-git-worktree ()
   (skip-unless (executable-find "git"))
@@ -1264,7 +1264,7 @@ folder as its default, and is still not nested under it."
               ;; Accepting the default keeps the derived session and root.
               (let ((target (rsr/agent-tmux-read-target)))
                 (should (equal (car target)
-                               (rsr/agent-tmux-session-name
+                               (rsr/agent-sessions--safe-name
                                 (file-name-nondirectory
                                  (directory-file-name root)))))
                 (should (equal root (cdr target))))

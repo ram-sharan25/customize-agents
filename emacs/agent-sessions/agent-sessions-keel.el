@@ -44,8 +44,8 @@
 (declare-function rsr/agent-keel--group-dir "agent-sessions-keel-layout")
 (declare-function rsr/agent-sessions--never-saved-p "agent-sessions")
 (declare-function rsr/agent-sessions--take-lost-place "agent-sessions")
-(declare-function rsr/agent-tmux-checkout "agent-sessions-tmux")
-(declare-function rsr/agent-tmux-session-name "agent-sessions-tmux")
+(declare-function rsr/agent-sessions--checkout "agent-sessions")
+(declare-function rsr/agent-sessions--safe-name "agent-sessions")
 (declare-function ghostel-window-size "ghostel")
 (declare-function ghostel-terminal-size "ghostel")
 (defvar ghostel--pty-out-function)
@@ -63,7 +63,6 @@
 (defvar rsr/agent-sessions--db)
 (defvar rsr/agent-sessions--tmux-window-options)
 (defvar rsr/agent-sessions--restore-prompt)
-(defvar rsr/agent-tmux-unset-environment)
 (defvar server-socket-dir)
 (defvar server-name)
 (defvar server-use-tcp)
@@ -473,8 +472,8 @@ Bound by `rsr/agent-keel--restore-job' around each terminal it opens.")
   "The dashboard group a terminal in DIR belongs to.
 The repository's name when DIR is in a checkout, else DIR's last component."
   (or rsr/agent-keel--group-override
-      (if-let* ((checkout (rsr/agent-tmux-checkout dir)))
-          (rsr/agent-tmux-session-name (car checkout))
+      (if-let* ((checkout (rsr/agent-sessions--checkout dir)))
+          (rsr/agent-sessions--safe-name (car checkout))
         (file-name-nondirectory (directory-file-name dir)))))
 
 (defconst rsr/agent-keel--dropped-env-prefixes
@@ -488,7 +487,6 @@ The repository's name when DIR is in a checkout, else DIR's last component."
 (defun rsr/agent-keel--env-dropped-p (name)
   "Non-nil when NAME must not be inherited by a terminal."
   (or (member name rsr/agent-keel--dropped-env-names)
-      (member name rsr/agent-tmux-unset-environment)
       (seq-some (lambda (prefix) (string-prefix-p prefix name))
                 rsr/agent-keel--dropped-env-prefixes)))
 

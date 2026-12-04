@@ -29,6 +29,91 @@
 (require 'agent-sessions-keel-layout)
 (require 'agent-sessions-keel-move)
 
+;;; Repository and window helpers
+
+(defun rsr/agent-sessions--safe-name (string)
+  "STRING made safe as a group name (`.', `:' and spaces become `-')."
+  (replace-regexp-in-string "[.: ]" "-" string))
+
+(defun rsr/agent-sessions--recorded-repo-name (main)
+  "The repo name recorded in the git config of the main checkout MAIN, or nil.
+A repo laid out as REPO/<branch>/ has its main checkout named after a branch,
+so its name is kept as `agent-sessions.repo-name' rather than read from a
+folder.  Reads `.git/config' rather than running git."
+  (with-temp-buffer
+    (ignore-errors
+      (insert-file-contents (expand-file-name ".git/config" main)))
+    (let ((case-fold-search t))
+      (and (re-search-forward "^\\[agent-sessions\\][ \t]*$" nil t)
+           (let ((end (save-excursion
+                        (if (re-search-forward "^\\[" nil t)
+                            (match-beginning 0)
+                          (point-max)))))
+             (and (re-search-forward
+                   "^[ \t]*repo-name[ \t]*=[ \t]*\\(.*?\\)[ \t]*$" end t)
+                  (match-string-no-properties 1)))))))
+
+(defun rsr/agent-sessions--checkout (dir)
+  "For DIR inside a git checkout, return (REPO WORKTREE ROOT MAIN), else nil.
+REPO is the repository's name, WORKTREE nil for the main checkout and the
+linked worktree's name otherwise, ROOT the checkout's top directory and MAIN
+the main checkout's, which is ROOT outside a linked worktree.  Reads
+the `.git' file of a linked worktree (\"gitdir: <main>/.git/worktrees/X\")
+rather than running git.  A worktree folder named REPO-X is called X.  REPO
+is the name recorded by `rsr/agent-sessions--recorded-repo-name' when there is one."
+  (when-let ((root (locate-dominating-file dir ".git")))
+    (let* ((root (file-name-as-directory (expand-file-name root)))
+           (dotgit (expand-file-name ".git" root))
+           (folder (file-name-nondirectory (directory-file-name root))))
+      (if (file-directory-p dotgit)
+          (list (or (rsr/agent-sessions--recorded-repo-name root) folder) nil root root)
+        (let* ((gitdir (with-temp-buffer
+                         (ignore-errors (insert-file-contents dotgit))
+                         (and (re-search-forward "^gitdir: *\\(.+\\)$" nil t)
+                              (expand-file-name (match-string 1) root))))
+               (main (and gitdir
+                          (string-match "\\`\\(.*\\)/\\.git/worktrees/[^/]+/?\\'" gitdir)
+                          (match-string 1 gitdir))))
+          (if (not main)
+              ;; A submodule or other `.git' file: a checkout of its own.
+              (list folder nil root root)
+            (let ((repo (or (rsr/agent-sessions--recorded-repo-name main)
+                            (file-name-nondirectory (directory-file-name main)))))
+              (list repo
+                    (if (and (string-prefix-p (concat repo "-") folder)
+                             (> (length folder) (1+ (length repo))))
+                        (substring folder (1+ (length repo)))
+                      folder)
+                    root
+                    (file-name-as-directory main)))))))))
+
+(defconst rsr/agent-sessions-other-window-action
+  '((display-buffer-reuse-window
+     rsr/agent-sessions--display-buffer-in-selected-window
+     display-buffer-use-some-window)
+    (inhibit-same-window . t)
+    (some-window . mru))
+  "How a session, its file or its link is shown from the dashboard.
+Reuse a window already showing the buffer, else replace the most recently used
+other window; never split.  The dashboard sits in a side window, which
+`display-buffer' will not reuse, so its default action split the frame anew
+on every open.  From an ordinary window with no other beside it (a
+notification click, an Org link, a new terminal), there is no other window,
+so the selected one is used rather than split.")
+
+(defun rsr/agent-sessions--display-buffer-in-selected-window (buffer alist)
+  "`display-buffer' action: the selected window, when nothing else will do.
+That is when it already shows BUFFER, or is the only ordinary window in the
+frame.  `inhibit-same-window' would otherwise put a second copy of BUFFER
+beside it, or split it.  The dashboard's side window is never used."
+  (let ((window (selected-window)))
+    (when (and (not (window-parameter window 'window-side))
+               (not (window-dedicated-p window))
+               (not (window-minibuffer-p window))
+               (or (eq (window-buffer window) buffer)
+                   (not (get-mru-window nil nil t))))
+      (window--display-buffer buffer window 'reuse alist))))
+
 (defconst rsr/agent-sessions--dir
   (file-name-directory (or load-file-name buffer-file-name
                            (locate-library "agent-sessions") default-directory))
@@ -329,7 +414,7 @@ See `rsr/agent-sessions-worktree-label'."
   "The display name of the repo whose main checkout is ROOT.
 The name recorded in its git config when it is laid out as REPO/<branch>/
 \(see `rsr/agent-sessions-new-worktree'), else ROOT's folder name."
-  (or (rsr/agent-tmux-recorded-repo-name root)
+  (or (rsr/agent-sessions--recorded-repo-name root)
       (file-name-nondirectory (directory-file-name root))))
 
 (defun rsr/agent-session--repo-info (dir)
@@ -3829,7 +3914,7 @@ Git repository or has no committed history, leave its unread state unchanged."
          (user-error "File has no committed diff"))
        ;; Magit shows a diff with `display-buffer''s default, which splits
        ;; the window beside the side-window dashboard; replace it instead.
-       (let ((display-buffer-overriding-action rsr/agent-tmux-other-window-action))
+       (let ((display-buffer-overriding-action rsr/agent-sessions-other-window-action))
          (magit-show-commit commit (car (magit-show-commit--arguments))
                             (list relative)))
        (when (rsr/agent-sessions--set-visited
@@ -3873,7 +3958,7 @@ produced."
              (when (rsr/agent-sessions--set-visited
                     (lambda (file) (equal (plist-get file :path) path)) t)
                (rsr/agent-sessions--refresh-if-visible))
-             (pop-to-buffer buffer rsr/agent-tmux-other-window-action))))))
+             (pop-to-buffer buffer rsr/agent-sessions-other-window-action))))))
     (_ (message "No shared file at point."))))
 
 (defface rsr/agent-session-file-unvisited
@@ -4035,7 +4120,7 @@ name this one; the repo's own name does."
          (home (and tmux (rsr/agent-sessions--tmux-session-home tmux))))
     (cond
      ((and tmux root (equal (plist-get home :repo-root) root))
-      (if (and repo (equal tmux (rsr/agent-tmux-session-name repo))) repo tmux))
+      (if (and repo (equal tmux (rsr/agent-sessions--safe-name repo))) repo tmux))
      (repo)
      (tmux)
      (t "?"))))
@@ -4545,10 +4630,10 @@ external links open in the browser."
      (lambda (url)
        (rsr/agent-sessions--show-linear-heading
         url
-        (lambda (buf) (display-buffer buf rsr/agent-tmux-other-window-action))))))
+        (lambda (buf) (display-buffer buf rsr/agent-sessions-other-window-action))))))
    ((rsr/agent-sessions--file-at-point)
     (rsr/agent-sessions--open-file-at-point
-     (lambda (buf) (display-buffer buf rsr/agent-tmux-other-window-action))))
+     (lambda (buf) (display-buffer buf rsr/agent-sessions-other-window-action))))
    (t
     (let* ((session (rsr/agent-sessions--session-at-point))
            (buf (and session (plist-get session :buffer))))
@@ -4572,7 +4657,7 @@ on-screen mark is moved here as well."
         (rsr/agent-session--clear-attention buf))
        (t
         (if display
-            (display-buffer buf rsr/agent-tmux-other-window-action)
+            (display-buffer buf rsr/agent-sessions-other-window-action)
           (rsr/agent-sessions--pop-to-other-window buf))))
     (rsr/agent-sessions--mark-on-screen-soon)))
 
@@ -4610,8 +4695,8 @@ see `rsr/agent-sessions--display-buffer-here'."
 
 (defun rsr/agent-sessions--pop-to-other-window (buf)
   "Select BUF in another window, reusing one rather than splitting.
-See `rsr/agent-tmux-other-window-action'."
-  (pop-to-buffer buf rsr/agent-tmux-other-window-action))
+See `rsr/agent-sessions-other-window-action'."
+  (pop-to-buffer buf rsr/agent-sessions-other-window-action))
 
 (declare-function aw-select "ace-window")
 (declare-function aw-window-list "ace-window")
@@ -5283,7 +5368,7 @@ BUFNAME is the desired buffer name.  Loads the backend package lazily."
               ;; arg non-nil, non-number => eat--1 uses `generate-new-buffer'.
               (eat-other-window nil t)))
       ('ghostel (require 'ghostel)
-                (ghostel-create bufname rsr/agent-tmux-other-window-action))
+                (ghostel-create bufname rsr/agent-sessions-other-window-action))
       ('tmux (rsr/agent-sessions--tmux-open default-directory bufname))
       ('keel (rsr/agent-keel-open default-directory bufname))
       (_ (error "Unknown `rsr/agent-sessions-terminal': %S"
@@ -5299,7 +5384,7 @@ outlive the worktree."
   (pcase-let* ((`(,session . ,_root) (rsr/agent-tmux-target dir))
                (options rsr/agent-sessions--tmux-window-options)
                (id (format "%d-%d" (emacs-pid) (cl-incf rsr/agent-session-counter)))
-               (home (or (nth 3 (rsr/agent-tmux-checkout dir)) dir))
+               (home (or (nth 3 (rsr/agent-sessions--checkout dir)) dir))
                (created (rsr/agent-tmux-ensure-session session home))
                (window (and created
                             (rsr/agent-tmux-new-window
@@ -6252,7 +6337,7 @@ A resumed session is given `rsr/agent-sessions--restore-prompt' when set."
       ;; name is the row's label (see `rsr/agent-sessions--buffer-repo-info'),
       ;; so resume into it rather than asking.
       (let ((rsr/agent-tmux--target
-             (and (not (rsr/agent-tmux-checkout wt))
+             (and (not (rsr/agent-sessions--checkout wt))
                   (plist-get row :label)
                   (cons (plist-get row :label) wt))))
         (rsr/agent-sessions--restore-title
@@ -8223,7 +8308,7 @@ out one that is already taken — or hide one that just became available."
 ;; repo, next to the main checkout: REPO/<branch>/ beside REPO/<main's branch>/.
 ;; A repo not yet laid out so is offered a migration first.  The repo's name
 ;; is recorded in its git config, because its main checkout's folder is now
-;; a branch name (see `rsr/agent-tmux-recorded-repo-name').
+;; a branch name (see `rsr/agent-sessions--recorded-repo-name').
 
 (defcustom rsr/agent-sessions-worktree-agent nil
   "Optional command override for `Z', including any command-line flags.
@@ -8707,7 +8792,7 @@ An explicit `rsr/agent-sessions-worktree-agent' overrides the normal command."
                    (user-error "No repo at point")))
          (root (file-name-as-directory (expand-file-name root)))
          (main (let ((default-directory root))
-                 (cond ((rsr/agent-tmux-recorded-repo-name root) root)
+                 (cond ((rsr/agent-sessions--recorded-repo-name root) root)
                        ((and (magit-get-current-branch)
                              (equal (file-name-nondirectory (directory-file-name root))
                                     (rsr/agent-sessions--worktree-folder-name
@@ -8738,7 +8823,7 @@ An explicit `rsr/agent-sessions-worktree-agent' overrides the normal command."
 beside the side-window dashboard; replace it instead, as opening a session
 does.  `q' in the help puts the window's previous buffer back."
   (interactive)
-  (let ((display-buffer-overriding-action rsr/agent-tmux-other-window-action))
+  (let ((display-buffer-overriding-action rsr/agent-sessions-other-window-action))
     (describe-mode)))
 
 (define-key rsr/agent-sessions-mode-map (kbd "RET") #'rsr/agent-sessions-jump)

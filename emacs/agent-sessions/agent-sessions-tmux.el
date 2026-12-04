@@ -27,6 +27,10 @@
 (require 'seq)
 (require 'subr-x)
 
+(declare-function rsr/agent-sessions--checkout "agent-sessions")
+(declare-function rsr/agent-sessions--safe-name "agent-sessions")
+(defvar rsr/agent-sessions-other-window-action)
+
 (defgroup rsr/agent-tmux nil
   "tmux backend for agent-sessions."
   :group 'tools)
@@ -100,10 +104,6 @@ Return (STATUS . OUTPUT); STATUS is -1 when tmux could not be run."
 
 ;;; Sessions
 
-(defun rsr/agent-tmux-session-name (string)
-  "STRING made safe as a tmux session name (`.', `:' and spaces become `-')."
-  (replace-regexp-in-string "[.: ]" "-" string))
-
 (defun rsr/agent-tmux-sessions ()
   "Names of the running tmux sessions, views left out."
   (when-let ((out (rsr/agent-tmux--output "list-sessions" "-F" "#{session_name}")))
@@ -111,7 +111,7 @@ Return (STATUS . OUTPUT); STATUS is -1 when tmux could not be run."
 
 (defun rsr/agent-tmux-view-session (session window)
   "The name of the view of SESSION that `rsr/agent-tmux-show-view' keeps on WINDOW.
-`~' never occurs in a name from `rsr/agent-tmux-session-name'."
+`~' never occurs in a name from `rsr/agent-sessions--safe-name'."
   (concat session "~view-" (string-remove-prefix "@" window)))
 
 (defun rsr/agent-tmux-view-session-p (name)
@@ -122,58 +122,6 @@ Return (STATUS . OUTPUT); STATUS is -1 when tmux could not be run."
   "When non-nil, a (SESSION . DIRECTORY) that `rsr/agent-tmux-target' returns.
 Bound by commands that already resolved the target, so it is asked for once.")
 
-(defun rsr/agent-tmux-recorded-repo-name (main)
-  "The repo name recorded in the git config of the main checkout MAIN, or nil.
-A repo laid out as REPO/<branch>/ has its main checkout named after a branch,
-so its name is kept as `agent-sessions.repo-name' rather than read from a
-folder.  Reads `.git/config' rather than running git."
-  (with-temp-buffer
-    (ignore-errors
-      (insert-file-contents (expand-file-name ".git/config" main)))
-    (let ((case-fold-search t))
-      (and (re-search-forward "^\\[agent-sessions\\][ \t]*$" nil t)
-           (let ((end (save-excursion
-                        (if (re-search-forward "^\\[" nil t)
-                            (match-beginning 0)
-                          (point-max)))))
-             (and (re-search-forward
-                   "^[ \t]*repo-name[ \t]*=[ \t]*\\(.*?\\)[ \t]*$" end t)
-                  (match-string-no-properties 1)))))))
-
-(defun rsr/agent-tmux-checkout (dir)
-  "For DIR inside a git checkout, return (REPO WORKTREE ROOT MAIN), else nil.
-REPO is the repository's name, WORKTREE nil for the main checkout and the
-linked worktree's name otherwise, ROOT the checkout's top directory and MAIN
-the main checkout's, which is ROOT outside a linked worktree.  Reads
-the `.git' file of a linked worktree (\"gitdir: <main>/.git/worktrees/X\")
-rather than running git.  A worktree folder named REPO-X is called X.  REPO
-is the name recorded by `rsr/agent-tmux-recorded-repo-name' when there is one."
-  (when-let ((root (locate-dominating-file dir ".git")))
-    (let* ((root (file-name-as-directory (expand-file-name root)))
-           (dotgit (expand-file-name ".git" root))
-           (folder (file-name-nondirectory (directory-file-name root))))
-      (if (file-directory-p dotgit)
-          (list (or (rsr/agent-tmux-recorded-repo-name root) folder) nil root root)
-        (let* ((gitdir (with-temp-buffer
-                         (ignore-errors (insert-file-contents dotgit))
-                         (and (re-search-forward "^gitdir: *\\(.+\\)$" nil t)
-                              (expand-file-name (match-string 1) root))))
-               (main (and gitdir
-                          (string-match "\\`\\(.*\\)/\\.git/worktrees/[^/]+/?\\'" gitdir)
-                          (match-string 1 gitdir))))
-          (if (not main)
-              ;; A submodule or other `.git' file: a checkout of its own.
-              (list folder nil root root)
-            (let ((repo (or (rsr/agent-tmux-recorded-repo-name main)
-                            (file-name-nondirectory (directory-file-name main)))))
-              (list repo
-                    (if (and (string-prefix-p (concat repo "-") folder)
-                             (> (length folder) (1+ (length repo))))
-                        (substring folder (1+ (length repo)))
-                      folder)
-                    root
-                    (file-name-as-directory main)))))))))
-
 (defun rsr/agent-tmux-target (&optional dir)
   "Return (SESSION . DIRECTORY) for DIR (default `default-directory').
 Inside a repository: the repository's name and its main checkout's root, from
@@ -183,14 +131,14 @@ per worktree outlived the worktree.  Elsewhere: a session name read from the
 user, and DIR."
   (let ((dir (expand-file-name (or dir default-directory))))
     (or rsr/agent-tmux--target
-        (pcase (rsr/agent-tmux-checkout dir)
+        (pcase (rsr/agent-sessions--checkout dir)
           (`(,repo ,_worktree ,_root ,main)
-           (cons (rsr/agent-tmux-session-name repo) main))
+           (cons (rsr/agent-sessions--safe-name repo) main))
           (_
            (let ((name (string-trim (completing-read "tmux session: "
                                                      (rsr/agent-tmux-sessions)))))
              (when (string-empty-p name) (user-error "No session name given"))
-             (cons (rsr/agent-tmux-session-name name) dir)))))))
+             (cons (rsr/agent-sessions--safe-name name) dir)))))))
 
 (defun rsr/agent-tmux-read-target (&optional dir)
   "Ask for the tmux session to open in; return (SESSION . DIRECTORY).
@@ -200,16 +148,16 @@ is the session of the current tmux buffer, else the one
 in DIR's checkout root, so an agent asked for from a worktree works there;
 another existing session in its own start directory; a new one in DIR."
   (let* ((dir (expand-file-name (or dir default-directory)))
-         (derived (pcase (rsr/agent-tmux-checkout dir)
+         (derived (pcase (rsr/agent-sessions--checkout dir)
                     (`(,repo ,_worktree ,root ,_main)
-                     (cons (rsr/agent-tmux-session-name repo) root))))
+                     (cons (rsr/agent-sessions--safe-name repo) root))))
          (default (or rsr/agent-tmux-session (car derived)))
          (name (string-trim
                 (completing-read (format-prompt "tmux session" default)
                                  (rsr/agent-tmux-sessions)
                                  nil nil nil nil default))))
     (when (string-empty-p name) (user-error "No session name given"))
-    (let ((session (rsr/agent-tmux-session-name name)))
+    (let ((session (rsr/agent-sessions--safe-name name)))
       (cons session
             (or (and (equal session (car derived)) (cdr derived))
                 (rsr/agent-tmux-session-path session)
@@ -249,33 +197,6 @@ leaving a stray shell to keep it alive."
 (defvar ghostel--process)
 (defvar ghostel--pid)
 
-(defconst rsr/agent-tmux-other-window-action
-  '((display-buffer-reuse-window
-     rsr/agent-tmux--display-buffer-in-selected-window
-     display-buffer-use-some-window)
-    (inhibit-same-window . t)
-    (some-window . mru))
-  "How a session, its file or its link is shown from the dashboard.
-Reuse a window already showing the buffer, else replace the most recently used
-other window; never split.  The dashboard sits in a side window, which
-`display-buffer' will not reuse, so its default action split the frame anew
-on every open.  From an ordinary window with no other beside it (a
-notification click, an Org link, a new terminal), there is no other window,
-so the selected one is used rather than split.")
-
-(defun rsr/agent-tmux--display-buffer-in-selected-window (buffer alist)
-  "`display-buffer' action: the selected window, when nothing else will do.
-That is when it already shows BUFFER, or is the only ordinary window in the
-frame.  `inhibit-same-window' would otherwise put a second copy of BUFFER
-beside it, or split it.  The dashboard's side window is never used."
-  (let ((window (selected-window)))
-    (when (and (not (window-parameter window 'window-side))
-               (not (window-dedicated-p window))
-               (not (window-minibuffer-p window))
-               (or (eq (window-buffer window) buffer)
-                   (not (get-mru-window nil nil t))))
-      (window--display-buffer buffer window 'reuse alist))))
-
 (defun rsr/agent-tmux--show-terminal (name session dir display attach)
   "Show ghostel buffer NAME attached to tmux SESSION, running tmux ATTACH if not.
 ATTACH is the tmux argument list that attaches a client.  A buffer whose
@@ -284,8 +205,8 @@ DISPLAY non-nil, display it without selecting it.  Return the buffer."
   (require 'ghostel)
   (let ((buffer (get-buffer-create name)))
     (if display
-        (display-buffer buffer rsr/agent-tmux-other-window-action)
-      (pop-to-buffer buffer rsr/agent-tmux-other-window-action))
+        (display-buffer buffer rsr/agent-sessions-other-window-action)
+      (pop-to-buffer buffer rsr/agent-sessions-other-window-action))
     (with-current-buffer buffer
       (unless (process-live-p ghostel--process)
         (setq default-directory (file-name-as-directory dir))
@@ -729,8 +650,8 @@ A terminal already on screen showing the window is used as it is, so a view
       (cond
        (here
         (if display
-            (display-buffer here rsr/agent-tmux-other-window-action)
-          (pop-to-buffer here rsr/agent-tmux-other-window-action))
+            (display-buffer here rsr/agent-sessions-other-window-action)
+          (pop-to-buffer here rsr/agent-sessions-other-window-action))
         here)
        ((and rsr/agent-tmux-own-view main (get-buffer-window main))
         (rsr/agent-tmux-show-view session window dir display))
