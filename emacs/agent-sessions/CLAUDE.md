@@ -303,13 +303,13 @@ belongs on that list, not on a second lookup.
 The dashboard re-renders on *every* hook event, so ordering by `:updated-at`
 made two concurrently busy sessions swap places several times a second — the
 row you were aiming at moved out from under point. The default order therefore
-uses only keys that are stable under activity: a coarse attention bucket
-(error → needs-attention → running → rest), then buffer creation time, then
-buffer name as a deterministic final tie-break (hash iteration order must never
-leak into the layout). A row *does* move when its status changes — that's a
-rare, meaningful event, unlike a tool call. `S`
-(`rsr/agent-sessions-sort-by-attention`) drops the attention bucket for anyone
-who would rather rows never move at all; then only creation order remains.
+uses only keys that never change: buffer creation time, then buffer name as a
+deterministic final tie-break (hash iteration order must never leak into the
+layout), so a row never moves on its own. `S`
+(`rsr/agent-sessions-sort-by-attention`) puts a coarse attention bucket
+(error → needs-attention → running → rest) in front of those for anyone who
+wants waiting rows lifted to the top; a row then moves when its status
+changes. That was the default until the user asked for rows that stay put.
 Repos and worktrees are alphabetical.
 A row reads status glyph, title, agent (`claude`, `pi`), then the workflow
 state last, so it reads "claude is planning" and a row with no state spends no

@@ -323,16 +323,16 @@ not on every hook event, so a session that stays waiting is announced once."
   "When non-nil, sort repos and sessions by most recent activity.
 Off by default because `:updated-at' changes on every hook event, so two
 sessions running at once continually swap places in the dashboard.  The
-default is a stable alphabetical repo order with attention sorted sessions.
+default is a stable alphabetical repo order with sessions in creation order.
 Toggle with `s' \(`rsr/agent-sessions-toggle-sort').")
 
-(defcustom rsr/agent-sessions-sort-by-attention t
+(defcustom rsr/agent-sessions-sort-by-attention nil
   "When non-nil, the stable order lifts rows that need you to the top.
 Within a worktree or folder, rows then sort error, needs-attention, running,
 rest, and only then by age, so a row moves when its status changes.  When nil,
-rows keep their creation order and never move on their own.  Toggle with `S'
-\(`rsr/agent-sessions-toggle-attention-sort').  Has no effect while `s'
-\(activity order) is on."
+the default, rows keep their creation order and never move on their own.
+Toggle with `S' \(`rsr/agent-sessions-toggle-attention-sort').  Has no effect
+while `s' \(activity order) is on."
   :type 'boolean)
 
 (defcustom rsr/agent-sessions-icons t
