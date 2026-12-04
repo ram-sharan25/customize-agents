@@ -33,19 +33,19 @@ Dashboard keys: =t= cycle state, =e= note, =RET= open, =k= detach attachment, =u
 - =M-x linear-emacs-new-issue= — create an issue
 - =M-x linear-emacs-enable-org-sync= (in =linear.org=) — push TODO state changes back to Linear
 
-* One-time hook wiring (not done yet)
+* One-time hook wiring
 
-Run inside the test Emacs:
+Run inside the test Emacs, unless the hooks are already installed:
 
 : M-x rsr/agent-sessions-install
 
-It adds hook groups to =~/.claude/settings.json= and =~/.codex/hooks.json= (a =.bak= is written first, other hooks are untouched) and copies =agent-sessions-pi-hook.ts= into =~/.pi/agent/extensions/=. =M-x rsr/agent-sessions-uninstall= reverses it. Until this runs, =claude=/=codex=/=pi= sessions will not report status; =emacs-share= already works.
+It adds hook groups to =~/.claude/settings.json= and =~/.codex/hooks.json= (a =.bak= is written first, other hooks are untouched) and copies =agent-sessions-pi-hook.ts= into =~/.pi/agent/extensions/=. =M-x rsr/agent-sessions-uninstall= reverses it. Until the hooks are installed, =claude=/=codex=/=pi= sessions will not report status; =emacs-share= already works.
 
-* Verified on 2026-10-27
+* Checking it works
 
-- 52/52 ERT tests pass in batch with Emacs 29.4 and the installed magit/eat.
-- Eat shell carries =EMACS_AGENT_SESSION_ID=, =EMACS_SOCKET_NAME=agent-test=, and =emacs-share= on PATH.
-- =emacs-share link linear|pr=, =emacs-share state=, =emacs-share file= and the Claude forwarder script all reach the test instance and render on the dashboard.
+- =bash tests/run.sh= from the repository root runs the ERT suites in batch; it does not use this instance.
+- A ghostel shell in the test Emacs carries =EMACS_AGENT_SESSION_ID=, =EMACS_SOCKET_NAME=agent-test=, and =emacs-share= on PATH.
+- =emacs-share link linear|pr=, =emacs-share state=, =emacs-share file= and the Claude forwarder script reach the test instance and render on the dashboard.
 
 * In the main Emacs
 
