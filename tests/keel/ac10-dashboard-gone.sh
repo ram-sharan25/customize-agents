@@ -7,7 +7,6 @@
 . "$(dirname "$0")/lib.sh"
 keel_dir >/dev/null
 echo "AC10: dir $keel_dir"
-tmux_snapshot_start
 ac10_cleanup() {
   for id in $(keel_ids 2>/dev/null); do keel kill --forget "$id" >/dev/null 2>&1; done
   bash "$KEEL_SRC/scripts/test-owner.sh" stop --launchd "$keel_dir" >/dev/null 2>&1
@@ -50,5 +49,5 @@ echo "$new" | grep -q 'keel restarted: 2 terminal(s) gone' || ac10_fail "no 'kee
 trap - EXIT
 ac10_cleanup
 claude_config_check AC10
-echo "AC10: PASS (user tmux not compared: the run starts nothing on it)"
+echo "AC10: PASS"
 case $keel_dir in */kt.*) rm -rf -- "$keel_dir" ;; esac

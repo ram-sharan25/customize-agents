@@ -171,18 +171,21 @@ Run with =KEEL_TEST_GUI=1 bash tests/keel/<name>.sh=: =lib.sh='s =emacs_start= p
 - Where: terminal Emacs (private tmux server =keel-test-tmux-<run>=), test owner, test Emacs =keel-test-<run>=. A real Claude in the tmux terminal, in =$KEEL_PROJECT=.
 - Terminal Emacs. A tmux-backend terminal (backend bound for one call) runs Claude: its row goes stopped, running, then needs-attention from its hooks. =+= on that row opens a keel pane. RET on the tmux row shows =*tmux: project*=. =emacs-agent send= typed in the keel pane reaches the tmux agent. Emacs is stopped (the harness's marker that stops the private tmux server is removed first, so the server outlives Emacs) and started again: =rsr/agent-sessions-tmux-reattach= returns 1 proxy, the tmux proxy is back, the keel pane is back on its own. Both are ended, the private server is killed, and the user's tmux session names are compared before and after.
 - Result: PASS on 2026-12-03 (Task 30, owner binary at d1636a2).
+- Retired on 2026-12-03 with the tmux backend (branch =drop-tmux=): the script is gone, there is no second backend to coexist with.
 
 * AC27. Moving one
 - Script: =tests/keel/ac27-move.sh=
 - Where: terminal Emacs (private tmux server =keel-test-tmux-<run>=), test owner, test Emacs =keel-test-<run>=. A real Claude, in =$KEEL_PROJECT=, first in a tmux window of the private server.
 - Terminal Emacs. Claude in tmux is told to remember a word; its row gets a title, a note and a mail. =rsr/agent-keel-move-from-tmux= with point on its dashboard row (=y-or-n-p= answered yes): the tmux window is gone, a keel pane holds the same agent session id, keeps the title, the note and the mail (hydrated into its inbox, then read so it does not start a turn of its own), and answers "what word" with the word spelled backwards (=NACILEP=), so the conversation was resumed. =rsr/agent-keel-move-to-tmux= then ends and forgets the keel terminal and resumes the same conversation in a new tmux window, with the title and note. The agent is ended and the private server killed. The resumed Claude is sent a focus-in (=ESC [ I=) before the question, and Enter again if the first is lost: the test Emacs's tty frame has no focus, so ghostel reports focus-out, and an unfocused resumed Claude took Enter as a newline.
 - Result: PASS on 2026-12-03 (Task 31, owner binary at d1636a2).
+- Retired on 2026-12-03 with the tmux backend (branch =drop-tmux=): the move commands and the script are gone.
 
 * AC28. tmux removal prepared
 - Script: none; the dry run is the branch =keel-removal= in =/Users/me/Workspace/Development/customize-agents/keel-removal=, made from =keel= at e1dcdf5 and never merged. Its one commit, 1c6c4a0, applies "* The tmux removal, prepared" of the plan.
 - Where: terminal Emacs in batch (the ERT suite) and shell tests; nothing is started.
 - Steps: on =keel-removal=, =bash tests/run.sh=, then from the worktree root =grep -rn tmux emacs/agent-sessions= (=bin= is inside it) and =grep -rn rsr/agent-tmux-socket emacs/agent-sessions tests=. Before the edits (on =keel=) the first grep finds 1315 lines and the second 10.
 - Result: PASS on 2026-12-03 (Task 32). =SUITE: PASS= with 246 tests (315 on =keel=; the 69 fewer are the tmux backend's own tests, the move tests and the dashboard tests that only exercised tmux). The first grep finds 3 lines, all in =emacs/agent-sessions/CLAUDE.md= and all history (the keel section saying what it replaced); none in =orchestration/*.md=. The second finds nothing. Also removed, beyond the plan's list: =agent-sessions-keel-move.el= and its tests, =tests/keel/ac26-coexistence.sh= and =ac27-move.sh= (they exercise tmux and the move); see =artifacts/implementation/task-32.md= for the other deviations.
+- The removal itself was made on the branch =drop-tmux=, from =main= at 59fce59; its record is =Plans/agent-sessions-without-tmux/artifacts/2026-12-03-drop-tmux/record.md=.
 
 * AC29. Leanness reported
 - Script: =tests/keel/leanness.sh= (reads files and git; starts nothing).

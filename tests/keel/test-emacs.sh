@@ -39,7 +39,7 @@ case $cmd in
       open -g -n -a "$(dirname "$(dirname "$EMACS_APP")")" "${genv[@]}" \
         --stdout "$DIR/emacs.log" --stderr "$DIR/emacs.log" \
         --args --init-directory "$DIR/emacs" -l "$KEEL_WORKTREE/tests/keel/init.el" || exit 1
-      # A tmux server a script makes for the tmux backend goes at `stop' too.
+      # A private tmux server a script makes goes at `stop' too.
       touch "$DIR/tmux-started-here"
     else
       scrub tmux -L "$KEEL_TMUX_SOCKET" -f /dev/null new-session -d -s e -x 160 -y 50 \

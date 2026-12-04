@@ -1,6 +1,8 @@
 # Shared by the keel acceptance scripts: source it.  Everything it starts runs
 # through `scrub`, with its own socket and state directory; it never addresses
 # the user's Emacs, the user's tmux server or the owner that holds their terminals.
+# The test Emacs runs in a terminal inside a private tmux server
+# (test-emacs.sh): tmux is the harness's screen there, not a backend.
 
 KEEL_TESTS=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 KEEL_WORKTREE=$(cd "$KEEL_TESTS/../.." && pwd)
@@ -29,7 +31,7 @@ scrub() {
     -u EMACS_SOCKET_NAME -u CLAUDECODE -u CLAUDE_CODE_ENTRYPOINT \
     -u CLAUDE_CODE_CHILD_SESSION -u CLAUDE_CODE_SESSION_ID -u CLAUDE_PID \
     -u PI_CODING_AGENT_DIR -u PI_CODING_AGENT -u PI_SESSION_ID -u PI_SESSION_FILE \
-    -u EXPLORE_SLUG -u EXPLORE_DIR -u EXPLORE_PARENT_AGENT -u EXPLORE_PARENT_TMUX \
+    -u EXPLORE_SLUG -u EXPLORE_DIR -u EXPLORE_PARENT_AGENT \
     -u EXPLORE_PARENT_PID -u EXPLORE_PARENT_SESSION_ID -u EXPLORE_PARENT_NAME \
     -u LAUNCH_SKILL -u LAUNCH_TASK "$@"
 }
@@ -128,16 +130,6 @@ wait_for() {
   done
 }
 
-tmux_user_snapshot() {
-  # Read-only, on the user's default server.
-  scrub tmux list-windows -a -F '#{session_name}:#{window_id}' 2>/dev/null | sort || true
-  return 0
-}
-tmux_snapshot_start() {
-  snap_before=$(tmux_user_snapshot)
-  [ -n "$snap_before" ] || snap_before="no server"
-}
-
 keel_cleanup() {
   emacs_stop >/dev/null 2>&1 || true
   owner_stop >/dev/null 2>&1 || true
@@ -150,31 +142,14 @@ fail() {
   exit 1
 }
 
-# pass NAME: clean up, compare the user's tmux snapshot, then print PASS.
-# The user's tmux is busy with other agents' windows coming and going, so a bare
-# difference is not proof of a leak from this run: it is a FAIL when a window
-# that appeared there belongs to this run (its path or command names the scratch
-# directory or the private tmux socket); other changes are printed as a NOTE.
+# pass NAME: clean up, check ~/.claude.json, then print PASS.
 pass() {
   keel_cleanup
-  local after; after=$(tmux_user_snapshot); [ -n "$after" ] || after="no server"
-  if [ "$after" != "$snap_before" ]; then
-    local added mine
-    added=$(diff <(echo "$snap_before") <(echo "$after") | sed -n 's/^> //p')
-    mine=$(scrub tmux list-windows -a -F '#{session_name}:#{window_id} #{pane_current_path} #{pane_start_command}' 2>/dev/null \
-             | grep -F -f <(echo "$added") | grep -F -e "$keel_dir" -e "$KEEL_TMUX_SOCKET" -e "$KEEL_PROJECT" || true)
-    if [ -n "$mine" ]; then
-      echo "$1: FAIL a window of this run appeared on the user's tmux: $mine"
-      exit 1
-    fi
-    echo "$1: NOTE the user's tmux windows changed during the run, none of them this run's:"
-    diff <(echo "$snap_before") <(echo "$after") | head -6
-  fi
   # An agent ended by the clean-up still sends its last hook into the spool
   # (Emacs is gone) and writes ~/.claude.json as it exits: give it a moment.
   sleep 3
   claude_config_check "$1"
-  echo "$1: PASS (user tmux snapshot and ~/.claude.json compared)"
+  echo "$1: PASS (~/.claude.json checked)"
   # A scratch directory this run made goes with it; a given KEEL_TEST_DIR stays.
   if [ -n "${keel_dir_made:-}" ]; then
     case $keel_dir in */kt.*) rm -rf -- "$keel_dir" ;; esac
@@ -204,7 +179,6 @@ make_repo() {
 keel_begin() {
   keel_dir >/dev/null
   echo "$1: dir $keel_dir"
-  tmux_snapshot_start
   trap 'keel_cleanup' EXIT
   owner_start || fail "$1" "owner did not start"
   make_repo "$keel_dir/repo"
@@ -330,34 +304,6 @@ pane_all() {
     | LC_ALL=C sed -e 's/\\n/\
 /g' -e 's/\\"/"/g' -e 's/^"//' -e 's/"$//'
 }
-
-# --- helpers added with the Task 30 script (a tmux backend beside keel) -------
-
-# tmux_p ARGS: tmux against this run's private server only, never the user's.
-tmux_p() { scrub tmux -L "$KEEL_TMUX_SOCKET" -f /dev/null "$@"; }
-
-# tmux_user_sessions: the user's default server's session names, read only.
-tmux_user_sessions() { scrub tmux list-sessions -F '#{session_name}' 2>/dev/null | sort || true; return 0; }
-
-# tmux_open_terminal DIR: a tmux-backend terminal in DIR, made in the test
-# Emacs by binding the backend for the one call; sets $tbuf, $tsid, $twin.
-tmux_open_terminal() {
-  # A tmux window gets the tmux server's environment, not Emacs's: hand it the
-  # test Emacs's socket and spool so its hooks reach this Emacs and no other.
-  tbuf=$(ev "(buffer-name (let ((rsr/agent-sessions-terminal (quote tmux))
-                                (rsr/agent-sessions--extra-terminal-env
-                                 (list (format \"EMACS_SOCKET_NAME=%s\" (expand-file-name server-name server-socket-dir))
-                                       (format \"EMACS_AGENT_SPOOL=%s\" (getenv \"EMACS_AGENT_SPOOL\"))
-                                       (format \"KEEL_SOCKET=%s\" (getenv \"KEEL_SOCKET\")))))
-                            (rsr/agent-sessions--create-terminal \"$1\")))" | tr -d '"')
-  [ -n "$tbuf" ] && [ "$tbuf" != nil ] || return 1
-  tsid=$(ev "(buffer-local-value 'rsr/agent-session-id (get-buffer \"$tbuf\"))" | tr -d '"')
-  twin=$(ev "(buffer-local-value 'rsr/agent-tmux-window (get-buffer \"$tbuf\"))" | tr -d '"')
-  [ -n "$tsid" ] && [ -n "$twin" ]
-}
-
-# tmux_text WINDOW: the visible text of a tmux window on the private server.
-tmux_text() { tmux_p capture-pane -p -J -t "$1"; }
 
 # --- helpers added with the fluid-panes scripts -------------------------------
 

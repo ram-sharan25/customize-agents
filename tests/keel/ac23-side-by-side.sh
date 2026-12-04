@@ -1,7 +1,7 @@
 #!/bin/bash
 # AC23: side by side.  Two terminals of two groups on screen together through
-# `rsr/agent-sessions-jump-other-window' (ace pick stubbed); no helper tmux
-# session; copying in one pane takes only that pane's text.  Then `o' on a
+# `rsr/agent-sessions-jump-other-window' (ace pick stubbed); no helper
+# session on the harness's tmux; copying in one pane takes only that pane's text.  Then `o' on a
 # member of a set: the whole set appears in the new space beside the shown pane.  The mouse
 # selection is checked in Task 31's graphical pass.
 . "$(dirname "$0")/lib.sh"
@@ -27,11 +27,10 @@ ev_with "(with-current-buffer $DASH (rsr/agent-sessions--goto-session-id \"@S@\"
   || { ev '(mapcar (lambda (w) (buffer-name (window-buffer w))) (window-list))' >&2; fail AC23 "the two panes are not both in windows"; }
 echo "AC23: windows: $(ev '(mapcar (lambda (w) (buffer-name (window-buffer w))) (window-list))')"
 
-# No helper session on any tmux: the private server holds only the test Emacs's own session "e";
-# the user's server is only listed (read-only) for a ~view- session.
+# No helper session: the harness's private tmux server holds only the test
+# Emacs's own session "e".
 sess=$(scrub tmux -L "$KEEL_TMUX_SOCKET" list-sessions -F '#{session_name}' | tr '\n' ' ')
 [ "$sess" = "e " ] || fail AC23 "tmux sessions on the test server: $sess"
-scrub tmux list-sessions -F '#{session_name}' 2>/dev/null | grep -q '^~view-' && fail AC23 "a ~view- session exists on the user's tmux"
 
 # Copy in one pane: the text of that pane's buffer only.
 copied=$(ev_with "(with-current-buffer \"@A@\" (rsr/agent-keel-sync-screen (current-buffer)) (kill-new \"\") (kill-ring-save (point-min) (point-max)) (car kill-ring))" A "$ba")

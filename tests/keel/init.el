@@ -15,8 +15,6 @@
       rsr/agent-sessions-default-agent 'claude
       ;; Both named per run by test-emacs.sh.
       server-name (getenv "KEEL_EMACS_SERVER"))
-;; Even a stray tmux call from this Emacs goes to the private server.
-(setq rsr/agent-tmux-socket (getenv "KEEL_TMUX_SOCKET"))
 (server-start)
 (rsr/agent-session-setup)
 (rsr/agent-sessions-list)
