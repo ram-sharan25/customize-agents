@@ -296,23 +296,16 @@
       (cl-letf (((symbol-function 'completing-read)
                  (lambda (_p coll &rest _)
                    (setq cands (all-completions "" coll))
-                   "repository g1")))
+                   "g1")))
         (rsr/agent-keel-choose))
       (should (eq (window-buffer right) b))
-      (should (equal (sort (copy-sequence cands) #'string<)
-                     (sort (list "repository g1"
-                                 (format "terminal %s [g1]"
-                                         (or (buffer-local-value 'rsr/agent-session-title a)
-                                             (buffer-name a)))
-                                 (format "terminal %s [g1]"
-                                         (or (buffer-local-value 'rsr/agent-session-title b)
-                                             (buffer-name b))))
-                           #'string<)))
+      ;; Only the repositories: no terminal entry, and g9 has no pane.
+      (should (equal cands '("g1")))
       (clrhash rsr/agent-keel--last-used)
       (set-window-buffer right "*scratch*")
       (set-window-buffer left "*Messages*")
       (select-window right)
-      (cl-letf (((symbol-function 'completing-read) (lambda (&rest _) "repository g1")))
+      (cl-letf (((symbol-function 'completing-read) (lambda (&rest _) "g1")))
         (rsr/agent-keel-choose))
       (should (eq (window-buffer right) (car (rsr/agent-keel--repo-terminals "g1")))))))
 
@@ -336,10 +329,9 @@
       (should (string-search "No other terminal" said))
       (should (eq (window-buffer (selected-window)) a))
       (cl-letf (((symbol-function 'completing-read)
-                 (lambda (_p coll &rest _) (setq cands (all-completions "" coll)) "repository g1")))
+                 (lambda (_p coll &rest _) (setq cands (all-completions "" coll)) "g1")))
         (rsr/agent-keel-choose))
-      (should (equal 2 (length cands)))
-      (should-not (seq-find (lambda (c) (string-search "[g9]" c)) cands)))))
+      (should (equal '("g1") cands)))))
 
 (ert-deftest rsr/agent-keel-terminal-shows-the-last-used-or-opens-a-shell ()
   (rsr/agent-keel-layout-test--with

@@ -1,7 +1,7 @@
 #!/bin/bash
 # AC22: the keys.  C-b % and C-b " split and open a new terminal in the same
 # directory, each with a dashboard row; C-b c, n and p make and cycle the
-# terminals of one repository; C-b s the chooser (repositories and terminals);
+# terminals of one repository; C-b s the chooser (repositories only);
 # C-b f the sessionizer, from Magit's repositories and Projectile's known
 # projects, never a disk search (AC9); C-x 2, 3, 1; C-b C-b sends a literal
 # C-b; a user binding added to the prefix map works.  The keys are called through `key-binding' with the pane current,
@@ -104,9 +104,9 @@ ev '(progn (delete-other-windows) t)' >/dev/null; [ "$(ev '(length (window-list)
 
 # C-b s: the chooser, with completing-read bound to take a terminal.
 cands=$(ev_with "(progn (switch-to-buffer \"@B@\") (let (seen) (cl-letf (((symbol-function (quote completing-read)) (lambda (_p coll &rest _) (setq seen (all-completions \"\" coll)) (car (last seen))))) (call-interactively (key-binding (kbd \"C-b s\")))) (format \"%S\" seen)))" B "$b1")
-echo "$cands" | grep -q 'repository alpha' || fail AC22 "the chooser lacks repository alpha: $cands"
-echo "$cands" | grep -q 'repository beta' || fail AC22 "the chooser lacks repository beta: $cands"
-echo "$cands" | grep -q 'terminal ' || fail AC22 "the chooser lists no terminal: $cands"
+echo "$cands" | grep -q 'alpha' || fail AC22 "the chooser lacks repository alpha: $cands"
+echo "$cands" | grep -q 'beta' || fail AC22 "the chooser lacks repository beta: $cands"
+echo "$cands" | grep -q 'terminal ' && fail AC22 "the chooser lists a terminal: $cands"
 echo "$cands" | grep -q 'group' && fail AC22 "the chooser still lists a group: $cands"
 
 # --- AC9: C-b f, from Magit's and Projectile's lists --------------------------
@@ -124,7 +124,7 @@ ev "(progn (setq magit-repository-directories (quote ((\"$keel_dir/roots\" . 1))
 before=$(keel_ids | wc -l | tr -d ' ')
 ev "(with-current-buffer \"*Messages*\" (goto-char (point-max)) (point))" >/dev/null
 cands=$(sess_cands "NOMATCH-AT-ALL")
-echo "$cands" | grep -q 'repository alpha' || fail AC22 "C-b f lacks repository alpha: $cands"
+echo "$cands" | grep -q 'alpha' || fail AC22 "C-b f lacks repository alpha: $cands"
 echo "$cands" | grep -q 'project .*roots/newproj' || fail AC22 "C-b f lacks the project newproj: $cands"
 [ "$(ev "(with-current-buffer \"*Messages*\" (and (string-match-p \"error\" (buffer-string)) t))")" = nil ] || fail AC22 "an error is in *Messages* after C-b f"
 echo "AC22: C-b f lists alpha and newproj with Projectile not loaded"

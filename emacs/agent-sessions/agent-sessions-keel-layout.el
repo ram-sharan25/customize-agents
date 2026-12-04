@@ -640,24 +640,12 @@ repository, or a new shell in DIR."
                                           (rsr/agent-keel--open-shell dir group)))))))
 
 (defun rsr/agent-keel-choose ()
-  "Pick a repository or a terminal and show it in this window.
-A repository shows the terminal of it used last."
+  "Pick a repository and show its terminal used last in this window.
+A terminal in a split set brings the set."
   (interactive)
-  (let* ((terminals (mapcar (lambda (b)
-                              (cons (format "terminal %s [%s]"
-                                            (or (buffer-local-value 'rsr/agent-session-title b)
-                                                (buffer-name b))
-                                            (buffer-local-value 'rsr/agent-keel--group b))
-                                    b))
-                            (rsr/agent-keel--live-panes)))
-         (pick (completing-read "Repository or terminal: "
-                                (append (mapcar (lambda (g) (concat "repository " g))
-                                                (rsr/agent-keel--groups))
-                                        (mapcar #'car terminals))
-                                nil t)))
-    (if-let* ((buf (cdr (assoc pick terminals))))
-        (rsr/agent-keel--show-here buf)
-      (rsr/agent-keel--show-pick pick))))
+  (let ((group (completing-read "Repository: " (rsr/agent-keel--groups) nil t)))
+    (when-let* ((buf (rsr/agent-keel--last-used-in group)))
+      (rsr/agent-keel--show-here buf))))
 
 (defun rsr/agent-keel--known-projects ()
   "Magit's repositories, then the projects Projectile already knows, abbreviated.
