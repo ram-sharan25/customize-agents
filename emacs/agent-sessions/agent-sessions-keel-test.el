@@ -1628,32 +1628,6 @@ backend, and tears everything down (panes, server, directory, database)."
       (should-not (sqlite-select
                    db "SELECT 1 FROM sqlite_master WHERE name = 'keel_layouts'")))))
 
-(ert-deftest rsr/agent-keel-set-members-move-onto-the-records ()
-  (rsr/agent-keel-test--with-fake-owner
-    (let ((db (rsr/agent-sessions--db)))
-      (sqlite-execute db "CREATE TABLE keel_terminals (
-  owner_id TEXT PRIMARY KEY, id TEXT NOT NULL, group_name TEXT, cwd TEXT,
-  title TEXT, status TEXT, last_event TEXT, updated_at INTEGER NOT NULL)")
-      (sqlite-execute db "CREATE TABLE keel_set_members (
-  owner_id TEXT PRIMARY KEY, set_id TEXT NOT NULL)")
-      (dolist (id '("o1" "o2" "o3"))
-        (sqlite-execute db "INSERT INTO keel_terminals (owner_id, id, updated_at)
-                            VALUES (?1, ?1, 1)"
-                        (list id)))
-      (sqlite-execute db "INSERT INTO keel_set_members VALUES ('o1', 's1'), ('o2', 's1')")
-      (setq rsr/agent-keel--db-ensured nil)
-      (rsr/agent-keel--db-ensure)
-      (should (equal "s1" (plist-get (rsr/agent-keel--recorded "o1") :set-id)))
-      (should (equal "s1" (plist-get (rsr/agent-keel--recorded "o2") :set-id)))
-      (should-not (plist-get (rsr/agent-keel--recorded "o3") :set-id))
-      (should (equal '("o1" "o2") (rsr/agent-keel--set-members "s1")))
-      (should-not (sqlite-select
-                   db "SELECT 1 FROM sqlite_master WHERE name = 'keel_set_members'"))
-      ;; Once only: a second Emacs finds nothing left to move.
-      (setq rsr/agent-keel--db-ensured nil)
-      (rsr/agent-keel--db-ensure)
-      (should (equal '("o1" "o2") (rsr/agent-keel--set-members "s1"))))))
-
 (ert-deftest rsr/agent-keel-record-writes-the-instance ()
   (rsr/agent-keel-test--with-ghostel
     (rsr/agent-keel-test--with-fake-owner

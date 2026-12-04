@@ -691,11 +691,6 @@ Return the database."
                                      (car col) (cdr col)))))
       (sqlite-execute db "CREATE TABLE IF NOT EXISTS keel_sets (
   set_id TEXT PRIMARY KEY, state TEXT NOT NULL, updated_at INTEGER NOT NULL)")
-      (when (sqlite-select db "SELECT 1 FROM sqlite_master WHERE name = 'keel_set_members'")
-        ;; Sets had a table of their own; their ids move onto the records.
-        (sqlite-execute db "UPDATE keel_terminals SET set_id = (SELECT set_id
-                              FROM keel_set_members m WHERE m.owner_id = keel_terminals.owner_id)")
-        (sqlite-execute db "DROP TABLE keel_set_members"))
       (sqlite-execute db "DROP TABLE IF EXISTS keel_layouts")
       (setq rsr/agent-keel--db-ensured db))
     db))
