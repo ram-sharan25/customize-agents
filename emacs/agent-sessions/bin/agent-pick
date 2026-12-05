@@ -23,8 +23,9 @@ On a pick it prints agent-launch's flags on stdout, e.g.
 and the reason on stderr.  It never falls back silently:
 
   exit 3  nothing fits; the reasons are on stderr, the user decides
-  exit 5  no fresh quota reading for a family that could be picked
-          (CodexBar not running, its snapshot old, or a window missing)
+  exit 5  no fresh quota reading for a family that could be picked, even
+          after asking the CodexBar CLI (not installed, failing, too slow,
+          or a window missing)
   exit 2  bad arguments or catalog
 
 The choice is the cheapest option (price x effort_cost) that is strong
@@ -33,10 +34,11 @@ quota provider has at least min_left_percent of its session and week left.
 Ties go to the stronger option, then to catalog order, so the same inputs
 give the same answer.
 
-Quota is read from the CodexBar app's widget snapshot, which the app
-refreshes on its own; nothing here calls a provider.  Only the providers of
-options that could win are read, so a family that is filtered out or too
-weak never blocks a pick.  The catalog is --catalog, or $AGENT_MODELS, or
+Quota is read from the CodexBar app's widget snapshot. Missing or unusable
+readings (including one older than max_age_minutes) are refreshed through
+the CodexBar CLI, up to 30 seconds in all; when that fails too the pick
+refuses with exit 5.  Only the providers of options that could win are
+read, so a family that is filtered out or too weak never blocks a pick.  The catalog is --catalog, or $AGENT_MODELS, or
 ~/.customize-agents/agent-models.json (install.sh copies the example); only
 when that file is absent altogether is the repository's example used.
 """
@@ -45,7 +47,9 @@ import argparse
 import datetime as dt
 import json
 import os
+import subprocess
 import sys
+import time
 
 TRAITS = ("coding", "reasoning", "low-hallucination", "long-context")
 SNAPSHOT = os.path.expanduser(
@@ -56,6 +60,8 @@ EXAMPLE = os.path.join(os.path.dirname(HERE), "agent-models.example.json")
 # that was wrong when CodexBar wrote it, and its age cannot be trusted.
 FUTURE_SKEW_MINUTES = 5
 NO_READING = 5
+# Total seconds for all CodexBar CLI refreshes in one run (tests shorten it).
+REFRESH_TIMEOUT = float(os.environ.get("AGENT_PICK_REFRESH_TIMEOUT", "30"))
 
 
 def die(msg, code=2):
@@ -134,6 +140,12 @@ def week_used(entry):
         if (isinstance(row, dict) and "weekly" in str(row.get("id", ""))
                 and isinstance(row.get("percentLeft"), (int, float))):
             return 100 - row["percentLeft"]
+    for row in entry.get("extraRateWindows") or []:
+        if isinstance(row, dict):
+            window = row.get("window")
+            if (isinstance(window, dict) and window.get("windowMinutes") == 10080
+                    and isinstance(window.get("usedPercent"), (int, float))):
+                return window["usedPercent"]
     return None
 
 
@@ -169,6 +181,33 @@ def readings(snapshot, wanted, max_age, now):
         if isinstance(e, dict) and e.get("provider") in wanted:
             out[e["provider"]] = reading(e, max_age, now)
     return out
+
+
+def refresh(provider, max_age, deadline):
+    """Read CLI JSON directly; it does not update the widget snapshot."""
+    remaining = deadline - time.monotonic()
+    if remaining <= 0:
+        return "CodexBar refresh timed out"
+    try:
+        result = subprocess.run(
+            ["codexbar", "usage", "--provider", provider, "--format", "json"],
+            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=remaining)
+    except FileNotFoundError:
+        return "CodexBar CLI not found on PATH"
+    except subprocess.TimeoutExpired:
+        return "CodexBar refresh timed out"
+    except OSError:
+        return "could not start CodexBar CLI"
+    if result.returncode:
+        return f"CodexBar CLI failed (exit {result.returncode})"
+    try:
+        data = json.loads(result.stdout)
+        matches = [x for x in data if isinstance(x, dict) and x.get("provider") == provider]
+        if len(matches) != 1 or not isinstance(matches[0].get("usage"), dict):
+            return "CodexBar CLI returned no usable provider reading"
+        return reading(matches[0]["usage"], max_age, dt.datetime.now(dt.timezone.utc))
+    except (ValueError, TypeError):
+        return "CodexBar CLI returned invalid JSON"
 
 
 def main():
@@ -236,18 +275,17 @@ def main():
         try:
             with open(os.environ.get("CODEXBAR_SNAPSHOT", SNAPSHOT)) as f:
                 snapshot = json.load(f)
-        except FileNotFoundError:
-            die("no CodexBar snapshot; is the CodexBar app installed and running?", NO_READING)
-        except (OSError, ValueError) as e:
-            die(f"cannot read the CodexBar snapshot: {e}", NO_READING)
+        except (OSError, ValueError):
+            snapshot = {}
         quota = readings(snapshot, wanted, max_age, dt.datetime.now(dt.timezone.utc))
-        unusable = {q: quota.get(q, "no reading for this provider")
-                    for q in sorted(wanted) if not isinstance(quota.get(q), tuple)}
-        if unusable:
-            for q, why in unusable.items():
-                print(f"agent-pick: {q}: {why}", file=sys.stderr)
-            die("quota unknown for a family that could be picked; is CodexBar running?",
-                NO_READING)
+        deadline = time.monotonic() + REFRESH_TIMEOUT
+        for q in sorted(wanted):
+            if not isinstance(quota.get(q), tuple):
+                why = quota.get(q, "no reading for this provider")
+                fresh = refresh(q, max_age, deadline)
+                if not isinstance(fresh, tuple):
+                    die(f"{q}: {why}; refresh failed: {fresh}", NO_READING)
+                quota[q] = fresh
 
     fits = []
     for i, (m, eff, strength, cost, why) in enumerate(verdicts):

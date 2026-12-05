@@ -91,8 +91,11 @@ lacks "command:" "strength refusal"
 picker "$launch" --dry-run --top --strength 5 --agent claude --only pi --skill review-plan --task "$task" --cwd "$tmp"
 [ $? -eq 3 ] || fail "named agent vs --only: expected exit 3: $(cat "$out")"
 lacks "command:" "named agent vs --only"
-# No reading is 5, distinct from the launcher's own 2 and 4.
-run env CODEXBAR_SNAPSHOT="$tmp/none.json" AGENT_MODELS="$tmp/models.json" \
+# No reading and a failed refresh is 5, distinct from launcher's 2 and 4.
+mkdir -p "$tmp/fake-bin"
+printf '#!/bin/sh\nexit 42\n' > "$tmp/fake-bin/codexbar"
+chmod +x "$tmp/fake-bin/codexbar"
+run env PATH="$tmp/fake-bin:$PATH" CODEXBAR_SNAPSHOT="$tmp/none.json" AGENT_MODELS="$tmp/models.json" \
   "$launch" --dry-run --top --strength 5 --skill review-plan --task "$task" --cwd "$tmp"
 [ $? -eq 5 ] || fail "no reading: expected exit 5: $(cat "$out")"
 # Filters without --strength, an empty strength, a bare option: refused.

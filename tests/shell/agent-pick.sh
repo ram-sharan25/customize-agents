@@ -7,6 +7,23 @@ source "$(dirname "$0")/../skills/lib.sh"
 pick="$repo/emacs/agent-sessions/bin/agent-pick"
 tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
 out="$tmp/out"; err="$tmp/err"
+mkdir -p "$tmp/bin"
+cat > "$tmp/bin/codexbar" <<'SH'
+#!/bin/sh
+printf '%s\n' "$3" >> "$CALLS"
+[ "${REFRESH_SLOW:-0}" = 1 ] && sleep 5
+[ "${REFRESH_OK:-0}" = 1 ] || exit 42
+python3 - "$3" <<'PY'
+import datetime as dt, json, sys
+provider = sys.argv[1]
+usage = {"updatedAt": dt.datetime.now(dt.timezone.utc).isoformat(),
+         "primary": {"usedPercent": 99 if provider == "codex" else 10},
+         "secondary": {"usedPercent": 10}}
+print(json.dumps([{"provider": provider, "usage": usage}]))
+PY
+SH
+chmod +x "$tmp/bin/codexbar"
+export PATH="$tmp/bin:$PATH" CALLS="$tmp/calls"
 
 cat > "$tmp/catalog.json" <<'JSON'
 { "max_age_minutes": 15,
@@ -67,6 +84,7 @@ refuses() { # refuses CODE LABEL ARGS...
 said() { grep -qF -- "$1" "$err" || fail "$2: expected '$1' in: $(cat "$err")"; }
 
 snapshot 10 10 90
+rm -f "$CALLS"
 picks "--agent claude --model cheap-c --effort low" "cheapest" --strength 1
 picks "--agent pi --model terra --effort medium" "strength 3" --strength 3
 picks "--agent agy --model gem-high --effort high" "strength 4" --strength 4
@@ -76,6 +94,23 @@ picks "--agent claude --model big-c --effort medium" "trait" --strength 1 --trai
 picks "--agent claude --model big-c --effort medium" "named agent" --strength 3 --agent claude
 run --strength 3
 said "agent-pick: pi terra medium: strength 3 (needed 3), cost 3.75, codex 90% session / 95% week left" "reason line"
+[ ! -e "$CALLS" ] || fail "fresh readings must not invoke CLI"
+
+# Only the stale provider is fetched, and its new number changes the pick.
+snapshot 10 10 90
+patch 'by["codex"]["updatedAt"] = "2020-01-01T00:00:00Z"'
+REFRESH_OK=1 picks "--agent agy --model gem-high --effort high" "refresh changes pick" --strength 3
+[ "$(cat "$CALLS")" = codex ] || fail "refresh called wrong providers"
+snapshot 10 10 90 30
+refuses 5 "refresh failure" --strength 1 --only pi
+said "CodexBar CLI failed (exit 42)" "refresh failure reason"
+# A CLI that outlives the budget is cut off and the pick refuses.
+REFRESH_SLOW=1 REFRESH_OK=1 AGENT_PICK_REFRESH_TIMEOUT=1 refuses 5 "refresh timeout" --strength 1 --only pi
+said "CodexBar refresh timed out" "refresh timeout reason"
+# CodexBar not installed at all: same refusal, saying so.
+PATH="/usr/bin:/bin" refuses 5 "no CLI" --strength 1 --only pi
+said "CodexBar CLI not found on PATH" "no CLI reason"
+snapshot 10 10 90
 
 # Ties: equal cost goes to the stronger option, then to catalog order.
 cat > "$tmp/ties.json" <<'JSON'

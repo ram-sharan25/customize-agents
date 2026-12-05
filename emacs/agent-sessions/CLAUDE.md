@@ -572,6 +572,18 @@ session, no `env` for PATH, no resurrect hook).
 
 ## Orchestration — an agent spawning and talking to other agents
 
+`agent-pick` reads quota from CodexBar's widget snapshot. The app refreshes the
+snapshot only now and then, so a reading older than `max_age_minutes` (or a
+missing or unusable one) is not a reason to refuse: for each provider that could
+win, `agent-pick` runs `codexbar usage --provider P --format json` and uses that
+reading instead. All such calls share one 30-second budget
+(`AGENT_PICK_REFRESH_TIMEOUT` shortens it for tests). The CLI does not update
+the snapshot, so the next run asks again. A CLI that is missing, fails, times
+out or returns no window for the provider refuses the pick (exit 5) with the
+snapshot's reason and the CLI's; nothing is guessed. The week window comes from
+`secondary`, from a `weekly` row in `usageRows`, or from the 10080-minute entry
+of `extraRateWindows`, which is where the CLI puts it for antigravity.
+
 `bin/emacs-agent` lets an agent start another agent in another worktree and
 block until it reports. Its verbs are spawn, send, send-and-wait, done, ask,
 check, wait, list, and worktrees. It reaches Emacs the way `emacs-share`
