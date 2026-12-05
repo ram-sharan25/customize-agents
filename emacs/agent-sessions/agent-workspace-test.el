@@ -377,6 +377,58 @@
               (should (rsr/agent-workspace--alerts-p "unknown"))))
         (kill-buffer term)))))
 
+(defmacro rsr/agent-workspace-test--with-hook-terminal (spec &rest body)
+  "Run BODY with a terminal buffer and the hook tables bound for a test.
+SPEC is (BUFFER TID EVENT): BUFFER is bound to the terminal, TID to its id,
+and (EVENT SID NAME) sends the terminal's hook NAME for agent session SID."
+  (declare (indent 1))
+  (pcase-let ((`(,term ,tid ,event) spec))
+    `(let* ((,term (generate-new-buffer " *hook-terminal*"))
+            (,tid "hook-terminal")
+            (rsr/agent-sessions (make-hash-table :test 'equal))
+            (rsr/agent-session-id->buffer (make-hash-table :test 'equal))
+            (rsr/agent-session-notify-on-attention nil))
+       (unwind-protect
+           (cl-letf (((symbol-function 'rsr/agent-orchestration-deliver) #'ignore))
+             (with-current-buffer ,term (setq-local rsr/agent-session-id ,tid))
+             (puthash ,tid ,term rsr/agent-session-id->buffer)
+             (cl-flet ((,event (sid name)
+                         (let ((file (make-temp-file "workspace-event-")))
+                           (with-temp-file file
+                             (insert (json-serialize `((hook_event_name . ,name)
+                                                       (session_id . ,sid)))))
+                           (rsr/agent-hook-notify ,tid "claude" file))))
+               ,@body))
+         (kill-buffer ,term)))))
+
+(ert-deftest rsr/agent-workspace-takeover-new-agent-keeps-the-terminals-place ()
+  "A new agent in a terminal whose agent ended is filed where the old one was."
+  (rsr/agent-workspace-test--with-db
+    (rsr/agent-workspace-test--with-hook-terminal (term tid event)
+      (let* ((a (rsr/agent-workspace--create "A"))
+             (b (rsr/agent-workspace--create "B"))
+             (folder (plist-get (rsr/agent-sessions--folder-create "F" a) :id)))
+        (rsr/agent-workspace--member-set tid a folder)
+        (rsr/agent-workspace--working-view-set a t)
+        (rsr/agent-workspace--set-current b)
+        (event "sid-1" "SessionStart")
+        (should (equal (list :key "sid-1" :workspace-id a :folder-id folder)
+                       (rsr/agent-workspace--member "sid-1")))
+        (rsr/agent-attachments--attach (rsr/agent-attachments--owner 'session "sid-1")
+                                       'file "file:/tmp/kept" "kept")
+        (event "sid-1" "SessionEnd")
+        (event "sid-2" "SessionStart")
+        (should-not (rsr/agent-workspace--member "sid-1"))
+        (should (equal (list :key "sid-2" :workspace-id a :folder-id folder)
+                       (rsr/agent-workspace--member "sid-2")))
+        (should (= 1 (rsr/agent-workspace--member-count a)))
+        (should (eql folder (buffer-local-value 'rsr/agent-session--folder-id term)))
+        (should (equal '("kept")
+                       (mapcar (lambda (row) (plist-get row :label))
+                               (rsr/agent-attachments--rows
+                                (list (rsr/agent-attachments--owner 'session "sid-2"))))))
+        (should (eql b rsr/agent-workspace-current))))))
+
 ;;;; The schema and the changeover from schema 3
 
 (ert-deftest rsr/agent-workspace-store-schema-is-version-4 ()

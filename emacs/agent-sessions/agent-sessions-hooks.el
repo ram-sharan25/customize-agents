@@ -213,7 +213,8 @@ to the terminal that actually owns the event."
          (event-name (or (and payload (gethash "hook_event_name" payload))
                          (and payload (gethash "type" payload))
                          "unknown"))
-         (existing (let ((old (gethash session-id rsr/agent-sessions))
+         (previous (gethash session-id rsr/agent-sessions))
+         (existing (let ((old previous)
                          (sid (and payload
                                    (or (gethash "session_id" payload)
                                        (gethash "conversation_id" payload)
@@ -306,6 +307,11 @@ to the terminal that actually owns the event."
                  rsr/agent-sessions)
         (when (and agent-session-id
                    (not (equal agent-session-id (plist-get existing :agent-session-id))))
+          ;; A new agent in the terminal the old one left takes the old one's
+          ;; place, with its things; its key was the old agent's id.
+          (when (and previous (not existing))
+            (rsr/agent-sessions--rekey-session
+             (plist-get previous :agent-session-id) agent-session-id))
           (rsr/agent-sessions--adopt-agent-id (gethash session-id rsr/agent-sessions)))
         ;; A hook never reads point.  Reuse the terminal's stored placement,
         ;; or file one started outside our launchers by the background rule.
