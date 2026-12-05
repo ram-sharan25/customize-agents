@@ -683,7 +683,20 @@ folder (sessions in no folder) gets no heading and is skipped when empty."
           (insert "No workspace in the working view; W on a workspace adds it\n"))
          (t
           (dolist (node visible)
-            (rsr/agent-sessions--insert-workspace node))))))
+            (rsr/agent-sessions--insert-workspace node))))
+        ;; A terminal with no member row in a live workspace is not drawn
+        ;; (rendering never writes a member); say so rather than hide it.
+        (unless working-p
+          (let ((placed (mapcar (lambda (e) (plist-get e :id))
+                                (mapcan (lambda (node) (copy-sequence (plist-get node :entries)))
+                                        nodes))))
+            (when-let ((strays (seq-remove (lambda (e) (member (plist-get e :id) placed))
+                                           entries)))
+              (insert (propertize
+                       (format "no workspace: %s\n"
+                               (mapconcat (lambda (e) (or (plist-get e :title) "terminal"))
+                                          strays ", "))
+                       'font-lock-face 'warning)))))))
     (setq rsr/agent-sessions--row-status (nreverse rsr/agent-sessions--row-status))
     ;; Freshly inserted sections carry the visibility magit cached for them
     ;; (e.g. a note folded with TAB) in their `hidden' slot, but nothing has

@@ -550,6 +550,32 @@ it groups by its keel group."
                   (should (eq 'shadow (get-text-property (match-beginning 0) 'font-lock-face)))))))
         (kill-buffer dashboard)))))
 
+(ert-deftest rsr/agent-sessions-tree-says-when-a-terminal-has-no-workspace ()
+  "A live terminal with no member row is named in the buffer, and no row is written."
+  (rsr/agent-sessions-test--with-temp-db
+    (let* ((w (rsr/agent-workspace--create "PlacedWS"))
+           (buf (generate-new-buffer " *tree-unplaced*"))
+           (dashboard (generate-new-buffer " *tree-unplaced-dash*"))
+           (rsr/agent-sessions-icons nil))
+      (unwind-protect
+          (progn
+            (rsr/agent-workspace--member-set "sid-placed" w)
+            (let ((entries (list (list :id "tp" :title "Placed"
+                                       :session (list :buffer buf :agent-session-id "sid-placed"
+                                                      :agent-type "claude" :status 'stopped))
+                                 (list :id "tu" :title "Stray"
+                                       :session (list :buffer buf :agent-session-id "sid-stray"
+                                                      :agent-type "claude" :status 'stopped)))))
+              (with-current-buffer dashboard
+                (rsr/agent-sessions-mode)
+                (cl-letf (((symbol-function 'rsr/agent-sessions--live-entries)
+                           (lambda () entries)))
+                  (rsr/agent-sessions--refresh))
+                (should (string-match-p "no workspace: Stray" (buffer-string)))
+                (should-not (string-match-p "no workspace:.*Placed" (buffer-string))))
+              (should-not (rsr/agent-workspace--member "sid-stray"))))
+        (mapc #'kill-buffer (list buf dashboard))))))
+
 (ert-deftest rsr/agent-sessions-tree-working-view-and-attention ()
   "A workspace in the working view shows [view] and attention shows !."
   (rsr/agent-sessions-test--with-temp-db
