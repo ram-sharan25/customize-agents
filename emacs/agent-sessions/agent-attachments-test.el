@@ -705,6 +705,50 @@ Return (MAIN . WORKTREE), canonical directory names."
             (should (equal '(resumed) calls)))
         (kill-buffer pane)))))
 
+(ert-deftest rsr/agent-attachments-open-leaves-the-dashboards-side-window ()
+  "A note or a folder is opened from the window beside the dashboard's side window."
+  (rsr/agent-attachments-test--with-db
+    (rsr/agent-attachments-test--with-dirs (base)
+      (let ((file (expand-file-name "n.txt" base)) calls)
+        (write-region "x" nil file)
+        (cl-letf (((symbol-function 'rsr/agent-workspace--before-jump) #'ignore)
+                  ((symbol-function 'rsr/agent-workflow--select-main-window)
+                   (lambda () (push 'select calls)))
+                  ((symbol-function 'org-link-open-from-string)
+                   (lambda (&rest _) (push 'open calls)))
+                  ((symbol-function 'rsr/agent-workflow--open-dir)
+                   (lambda (&rest args) (push args calls))))
+          (rsr/agent-attachments--open (list :kind 'note :target (concat "file:" file)))
+          (should (equal '(open select) calls))
+          (setq calls nil)
+          (rsr/agent-attachments--open (list :kind 'plan :target (concat "file:" base)))
+          (should (equal (list (list "plans" base)) calls)))))))
+
+(ert-deftest rsr/agent-attachments-open-honours-the-other-window-prefix ()
+  "C-x 4 4 before an open shows the file in another window; otherwise this one."
+  (rsr/agent-attachments-test--with-db
+    (rsr/agent-attachments-test--with-dirs (base)
+      (let ((file (expand-file-name "n.txt" base))
+            (row nil))
+        (write-region "x" nil file)
+        (setq row (list :kind 'file :target (concat "file:" file)))
+        (cl-letf (((symbol-function 'rsr/agent-workspace--before-jump) #'ignore))
+          (unwind-protect
+              (save-window-excursion
+                (delete-other-windows)
+                (let ((window (selected-window)))
+                  (rsr/agent-attachments--open row)
+                  (should (eq window (selected-window)))
+                  (should (equal file (buffer-file-name (window-buffer window))))
+                  (switch-to-buffer (get-buffer-create "*att-scratch*"))
+                  (delete-other-windows)
+                  (other-window-prefix)
+                  (rsr/agent-attachments--open row)
+                  (should-not (eq window (selected-window)))
+                  (should (= 2 (length (window-list))))))
+            (when (get-file-buffer file) (kill-buffer (get-file-buffer file)))
+            (when (get-buffer "*att-scratch*") (kill-buffer "*att-scratch*"))))))))
+
 (ert-deftest rsr/agent-attachments-kind-missing-opens-nothing ()
   (rsr/agent-attachments-test--with-db
     (let ((id (plist-get (rsr/agent-attachments--attach s 'file "file:/nonexistent/zzz.txt") :id)))
@@ -1361,6 +1405,36 @@ agent A2 (\"sid2\") in F; `f' is F's owner, `a1' and `a2' the agents' owners."
           (should (equal ws (buffer-local-value 'rsr/agent-attachments--owner
                                                 (get-buffer "*attachments*"))))
           (should (oref section hidden)))))))
+
+(ert-deftest rsr/agent-attachments-list-stamps-nothing ()
+  (rsr/agent-attachments-test--with-tree
+    (let* ((id (plist-get (rsr/agent-attachments--attach
+                           a1 'other "https://example.invalid/s" "Sent" 'inbox "sid2")
+                          :id))
+           (plain (plist-get (rsr/agent-attachments--attach a1 'other "https://example.invalid/p") :id))
+           (before (mapcar #'rsr/agent-attachments--row (list id plain))))
+      (rsr/agent-attachments-list (rsr/agent-attachments--owner 'workspace w))
+      (rsr/agent-attachments-test--press "G")
+      (rsr/agent-attachments-list a1 'other)
+      (should (equal before (mapcar #'rsr/agent-attachments--row (list id plain))))
+      (should-not (plist-get (rsr/agent-attachments--row id) :read-at))
+      (should-not (plist-get (rsr/agent-attachments--row plain) :visited-at)))))
+
+(ert-deftest rsr/agent-attachments-list-relabel-and-rekind-keep-the-visit ()
+  (rsr/agent-attachments-test--with-tree
+    (let ((id (plist-get (rsr/agent-attachments--attach a1 'other "https://example.invalid/v" "Seen") :id)))
+      (rsr/agent-attachments--set id 'visited_at 7)
+      (rsr/agent-attachments-list a1)
+      (rsr/agent-attachments-test--list-goto "Seen")
+      (cl-letf (((symbol-function 'read-string) (lambda (&rest _) "Renamed"))
+                ((symbol-function 'completing-read) (lambda (&rest _) "note")))
+        (rsr/agent-attachments-test--press "l")
+        (rsr/agent-attachments-test--list-goto "Renamed")
+        (rsr/agent-attachments-test--press "K"))
+      (let ((row (rsr/agent-attachments--row id)))
+        (should (equal "Renamed" (plist-get row :label)))
+        (should (eq 'note (plist-get row :kind)))
+        (should (equal "7" (format "%s" (plist-get row :visited-at))))))))
 
 (ert-deftest rsr/agent-attachments-list-plus-attaches-to-the-buffers-owner ()
   (rsr/agent-attachments-test--with-tree
