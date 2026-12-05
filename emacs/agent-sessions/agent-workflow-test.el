@@ -139,6 +139,16 @@ plan folder attached by hand: it keeps its label, and the list edits it."
   (should (eq (lookup-key rsr/agent-sessions-mode-map (kbd "W"))
               #'rsr/agent-sessions-toggle-working-view)))
 
+(ert-deftest rsr/agent-workflow-reload-clears-the-retired-O ()
+  "Loading agent-workflow.el over an Emacs that still has `O' bound unbinds it."
+  (let ((file (locate-library "agent-workflow.el")))
+    (unwind-protect
+        (progn
+          (define-key rsr/agent-sessions-mode-map (kbd "O") #'ignore)
+          (let ((inhibit-message t)) (load-file file))
+          (should-not (lookup-key rsr/agent-sessions-mode-map (kbd "O"))))
+      (define-key rsr/agent-sessions-mode-map (kbd "O") nil))))
+
 (ert-deftest rsr/agent-sessions-y-brings-an-inbox-item-in ()
   "`y' on a session row sends the read line and turns the inbox row into an attachment."
   (rsr/agent-workflow-test--with-db

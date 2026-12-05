@@ -1078,7 +1078,7 @@ while `y` (`rsr/agent-sessions-bring-in`, in `agent-sessions-commands.el`) is
 bound in both the dashboard and `agent-workflow-map`. On a folder heading `y`
 offers the inbox of the folder and its members, on a workspace heading everything
 in it (the set the heading's `✉N` counts), each choice named by its owner. The dashboard's old
-menu of attach keys was retired in favor of the workspace jump (`C-c s`). It is a separate file because it only *uses*
+menu of attach keys was retired in favor of the workspace jump (`C-c s`). Both `agent-sessions.el` and `agent-workflow.el` clear the old `O` binding when loaded, because loading over an older copy keeps its key bindings. It is a separate file because it only *uses*
 the dashboard: everything it needs from `agent-sessions.el` is a public
 entry point or a small helper, and keeping it out stops the 6,800-line
 dashboard file from absorbing a workflow that may change on its own schedule.

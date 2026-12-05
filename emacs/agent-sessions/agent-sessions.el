@@ -74,6 +74,9 @@ They are loaded again only when they were loaded before.")
 (require 'agent-sessions-keel)
 (require 'agent-sessions-keel-layout)
 
+;; Loading this file over an older one keeps the old bindings; the `O' menu
+;; left in the workspaces release, so a reload must clear it.
+(define-key rsr/agent-sessions-mode-map (kbd "O") nil)
 (define-key rsr/agent-sessions-mode-map (kbd "RET") #'rsr/agent-sessions-jump)
 (define-key rsr/agent-sessions-mode-map (kbd "?") #'rsr/agent-sessions-describe-mode)
 (define-key rsr/agent-sessions-mode-map (kbd "h") #'rsr/agent-sessions-describe-mode)

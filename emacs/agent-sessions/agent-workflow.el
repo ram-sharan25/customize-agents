@@ -531,6 +531,8 @@ on its own default."
   (transient-setup 'rsr/agent-workflow-menu nil nil :value '("--child")))
 
 (define-key rsr/agent-sessions-mode-map (kbd "c") #'rsr/agent-workflow-child-menu)
+;; This file bound the retired `O' menu; reloading it over the old one must clear it.
+(define-key rsr/agent-sessions-mode-map (kbd "O") nil)
 
 (provide 'agent-workflow)
 ;;; agent-workflow.el ends here
