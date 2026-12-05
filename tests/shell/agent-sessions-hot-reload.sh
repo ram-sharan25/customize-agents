@@ -56,4 +56,61 @@ else
     grep -qxF -- "$line" <<<"$out" || fail "hot reload: expected '$line'; got: $(tail -n 8 <<<"$out")"
   done
 fi
+
+# The release a running Emacs is most likely on is main's (e8fe991): its init
+# has called `rsr/agent-session-setup', and no reload command exists there.
+# Loading this checkout's entry over it must leave a working dashboard: the
+# workspace state, hooks, mode line and Org link installed by the load itself,
+# not by a later setup call, and a second load must not install anything twice.
+main_release=e8fe991
+if ! git -C "$repo" cat-file -e "$main_release^{commit}" 2>/dev/null; then
+  fail "hot reload: release $main_release is not in this repository's history"
+elif ! test_emacs_check magit; then
+  fail 'hot reload: batch Emacs prerequisites missing'
+else
+  rm -rf "$tmp/main" && mkdir "$tmp/main"
+  git -C "$repo" archive "$main_release" emacs/agent-sessions | tar -x -C "$tmp/main"
+  out=$(cd "$tmp/main" && HOT_RELOAD_NEW="$repo/emacs/agent-sessions" "$EMACS_BIN" -Q --batch \
+    --eval "$TEST_EMACS_ISOLATE" \
+    --eval '(progn (setq package-user-dir (getenv "EMACS_PACKAGE_DIR")) (package-initialize))' \
+    -L "$tmp/main/emacs/agent-sessions" -l agent-sessions \
+    --eval '(progn
+  (require (quote ol))
+  (fset (quote server-start) (function ignore))
+  (fset (quote rsr/agent-keel-group-of) (lambda (&rest _) "g"))
+  (setq rsr/agent-sessions-terminal (quote native))
+  (rsr/agent-session-setup)
+  ;; The pull: the files of this checkout replace those of main on the load-path.
+  (call-process "cp" nil nil nil "-R" (concat (getenv "HOT_RELOAD_NEW") "/.")
+                (file-name-directory (locate-library "agent-sessions")))
+  (let ((inhibit-message t))
+    (load-file (locate-library "agent-sessions.el")))
+  (let ((count (lambda (hook fn) (length (seq-filter (lambda (f) (eq f fn)) (symbol-value hook))))))
+    (princ (format "startup %s\n" rsr/agent-workspace--startup-state))
+    (princ (format "mode-line %s\n"
+                   (length (seq-filter (lambda (e) (equal e (quote (:eval (rsr/agent-workspace-mode-line)))))
+                                       global-mode-string))))
+    (princ (format "track %s\n" (funcall count (quote window-configuration-change-hook)
+                                          (quote rsr/agent-workspace--track))))
+    (princ (format "on-window %s\n" (funcall count (quote window-selection-change-functions)
+                                              (quote rsr/agent-workspace--on-window-change))))
+    (princ (format "save-on-exit %s\n" (funcall count (quote kill-emacs-hook)
+                                                 (quote rsr/agent-workspace--save-on-exit))))
+    (princ (format "terminal-link %s\n" (and (org-link-get-parameter "agent-terminal" :follow) t)))
+    (princ (format "heartbeat timers %s\n"
+                   (length (seq-filter (lambda (tm) (eq (timer--function tm) (quote rsr/agent-sessions--db-heartbeat)))
+                                       timer-list)))))
+  (let ((inhibit-message t))
+    (load-file (locate-library "agent-sessions.el")))
+  (princ (format "second load mode-line %s\n"
+                 (length (seq-filter (lambda (e) (equal e (quote (:eval (rsr/agent-workspace-mode-line)))))
+                                     global-mode-string))))
+  (princ (format "second load track %s\n"
+                 (length (seq-filter (lambda (f) (eq f (quote rsr/agent-workspace--track)))
+                                     window-configuration-change-hook)))))' 2>&1)
+  for line in 'startup waiting' 'mode-line 1' 'track 1' 'on-window 1' 'save-on-exit 1' \
+              'terminal-link t' 'heartbeat timers 1' 'second load mode-line 1' 'second load track 1'; do
+    grep -qxF -- "$line" <<<"$out" || fail "hot reload over main: expected '$line'; got: $(tail -n 12 <<<"$out")"
+  done
+fi
 finish

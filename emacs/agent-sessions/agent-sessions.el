@@ -203,6 +203,15 @@ the keel adoption at startup, and starting the Emacs server
                               (file-name-directory load-file-name))
             nil t))))
 
+;; A running Emacs that called `rsr/agent-session-setup' before this load (the
+;; heartbeat timer is the setup's own mark) has the old release's side effects
+;; only: the workspace hooks, mode line, startup and Org link would stay
+;; uninstalled, and a release with no reload command, main's, has no other way
+;; to get them.  The setup is idempotent, so the load runs it again.  A first
+;; load, as in a fresh Emacs, leaves the call to the user's init.
+(when (and load-file-name rsr/agent-sessions--heartbeat-timer)
+  (rsr/agent-session-setup))
+
 (defun rsr/agent-sessions-reload ()
   "Load this file again, which loads every module again, in order.
 Loading this file does that itself; this is the command to run for it."

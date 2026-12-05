@@ -22,6 +22,8 @@ forbid_text "$u" "Switching repositories"
 require_text "$w" "rsr/agent-sessions-reload"
 require_text "$w" "emacs-share attach"
 require_text "$w" ".v3-"
+require_text "$w" "Upgrading a running Emacs from =main="
+require_text "$w" "misc-info"
 forbid_text "$w" "TODO(verify"
 
 require_text "$core" "C-c s c"
