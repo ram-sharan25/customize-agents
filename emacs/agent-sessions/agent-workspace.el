@@ -375,7 +375,7 @@ Deferred window hooks must not treat that selection as a direct landing.")
   "Seconds startup may keep the workspace screen waiting for keel's terminals.
 After that, tracking and landing resume without restoring the saved screen."
   :type 'number
-  :group 'agent-sessions)
+  :group 'rsr/agent-sessions)
 
 (defvar rsr/agent-workspace--startup-timer nil
   "The timer that ends a startup that never finishes.")
