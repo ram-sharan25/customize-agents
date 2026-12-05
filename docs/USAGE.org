@@ -119,6 +119,8 @@ target that is gone is dimmed and marked "(missing)"; an inbox item shows
 
 Asking for a kind with nothing of it at any level offers to attach one.
 
+In this buffer the kind letters take =n= and =p=, and =^= replaces Magit's up: to move between sections use =C-n= / =C-p= or =M-n= / =M-p= (Magit's next and previous sibling), and =>= or =RET= to go down.
+
 * Workspace history
 
 A workspace that ends keeps its folders and everything attached in it as the history of its name; a new workspace of that name starts empty.  =C-c s h= (=rsr/agent-attachments-history=) lists the history of the current workspace's name in =*attachments: history*=: one section per ended workspace, newest first ("ended 2026-12-05 14:02"), inside by owner and kind, with the workspace's folders even when empty.  It is the attachments list over the past: =RET= opens a row, =a= attaches it to the current workspace again (the history keeps it), =D= clears the history of the name (asks first; live workspaces are untouched), =b= and the kind letters narrow, and the keys that edit or move (=k l K m + ^ >= and =y=) say "Not in history".  An agent can read the same text with =emacs-share history=.
