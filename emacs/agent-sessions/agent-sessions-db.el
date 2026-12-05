@@ -302,8 +302,11 @@ The steps to schema 3 always run.  The changeover to schema 4
 ;;     "from TITLE".  Sent files are inbox items that keep their read state
 ;;     and point at their saved versions.  Rows that are one thing on one
 ;;     owner merge, keeping the newest label.
-;;   - Two homes with one name: the live one, else the one used last, keeps
-;;     it; the other is "NAME (PARENT)".  A message lists every rename.
+;;   - Two homes with one name: the one used last keeps it, live or not
+;;     (R2), as history goes by name; the other is "NAME (PARENT)".  A
+;;     workspace without a home never takes a home's name: it is "NAME
+;;     (FOLDER)", FOLDER the one its terminal ran in, or "NAME (no home)".
+;;     A message lists every rename.
 
 (defvar rsr/agent-sessions--db-failed nil
   "Why the database could not be brought up to date, or nil.
@@ -433,20 +436,22 @@ open log rows of a running Emacs that keel does not own."
                             (rsr/agent-keel--owner-key owner)))
                      (checkout (and cwd (not (file-remote-p cwd))
                                     (rsr/agent-sessions--checkout cwd)))
-                     (repo (rsr/agent-sessions--cv-repo repo)))
+                     (repo (rsr/agent-sessions--cv-repo repo))
+                     (dir (and cwd (not (string-empty-p cwd)) cwd)))
           ;; Its repository; else the one its directory is in; else, outside
           ;; git, its keel group, which is what the dashboard showed.  Never
           ;; the directory itself, or every such terminal would make a
           ;; workspace of wherever it happens to be.
           (when (rsr/agent-sessions--cv-pane-dir-p repo)
             (puthash repo (rsr/agent-sessions--cv-group group) (gethash 'pane-dirs cv))
-            (setq repo nil))
-          (rsr/agent-sessions--cv-add-member
-           cv key
-           (or repo
-               (rsr/agent-sessions--cv-repo (nth 3 checkout))
-               (rsr/agent-sessions--cv-group group))
-           (max (or updated 0) (or opened 0)))
+            (setq dir repo repo nil))
+          (let ((home (or repo
+                          (rsr/agent-sessions--cv-repo (nth 3 checkout))
+                          (rsr/agent-sessions--cv-group group))))
+            ;; A group's workspace is told apart by the folder it ran in.
+            (when (and (consp home) dir (not (gethash home (gethash 'group-dirs cv))))
+              (puthash home dir (gethash 'group-dirs cv)))
+            (rsr/agent-sessions--cv-add-member cv key home (max (or updated 0) (or opened 0))))
           (puthash id key aliases))))
     (pcase-dolist (`(,emacs-sid ,sid ,repo ,opened)
                    (sqlite-select db "SELECT emacs_sid, agent_sid, repo, opened_at
@@ -652,13 +657,13 @@ every repository of the log, of a member, of a folder and of CANDIDATES."
          repos groups names)
     (maphash (lambda (repo _) (unless (eq repo 'unsorted) (push repo repos)))
              (gethash 'needed cv))
-    ;; The live one first, then the one used last, keeps a shared name.
+    ;; Of two homes with one name, the one used last keeps it, live or not
+    ;; (R2): history goes by name.  Homes are named first: a workspace without
+    ;; one (a keel group outside git) never takes a home's name.
     (setq repos (sort repos (lambda (a b)
-                              (let ((la (rsr/agent-sessions--cv-live-p cv a))
-                                    (lb (rsr/agent-sessions--cv-live-p cv b)))
-                                (if (eq (not la) (not lb))
-                                    (rsr/agent-sessions--cv-later-repo-p cv a b)
-                                  la)))))
+                              (if (eq (consp a) (consp b))
+                                  (rsr/agent-sessions--cv-later-repo-p cv a b)
+                                (stringp a)))))
     (dolist (repo repos)
       (let* ((base (cond ((consp repo) (cdr repo))
                          ((file-remote-p repo) (file-name-nondirectory (directory-file-name repo)))
@@ -670,17 +675,21 @@ every repository of the log, of a member, of a folder and of CANDIDATES."
                                         db "SELECT name FROM workspaces
                                              WHERE home = ? AND ended_at IS NULL"
                                         (list repo)))))
+             ;; "NAME (PARENT)" for a home; for a group, the folder its
+             ;; terminal ran in, or "(no home)" when keel recorded none.
+             (variant (if (consp repo)
+                          (format "%s (%s)" base
+                                  (if-let ((dir (gethash repo (gethash 'group-dirs cv))))
+                                      (file-name-nondirectory (directory-file-name dir))
+                                    "no home"))
+                        (rsr/agent-sessions--workspace-name-variant base repo)))
              (name (cond (existing existing)
-                         ((consp repo) base)
-                         ((or (member base names) (and live (member base taken)))
-                          (rsr/agent-sessions--workspace-name-variant base repo))
+                         ((or (member base names) (and live (member base taken))) variant)
                          (t base)))
              (n 1))
         (unless existing
           (while (or (member name names) (and live (member name taken)))
-            (setq name (format "%s %d" (if (consp repo) base
-                                         (rsr/agent-sessions--workspace-name-variant base repo))
-                               (cl-incf n))))
+            (setq name (format "%s %d" variant (cl-incf n))))
           (unless (equal name base)
             (push (cons (rsr/agent-sessions--cv-key-name repo) name) (gethash 'renames cv))))
         (push name names)
@@ -983,7 +992,7 @@ Runs inside the caller's transaction, on DB only; see the commentary above."
     (puthash 'db db cv)
     (puthash 'now (rsr/agent-sessions--now) cv)
     (dolist (table '(alive members aliases repos needed ws folder-map folder-ws old-folders
-                     placed written pane-dirs))
+                     placed written pane-dirs group-dirs))
       (puthash table (make-hash-table :test 'equal) cv))
     (puthash 'ledger (make-hash-table :test 'equal) cv)
     (rsr/agent-sessions--cv-normalize db)

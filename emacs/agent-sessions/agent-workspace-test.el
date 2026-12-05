@@ -964,7 +964,7 @@ workspace of its keel group, without a home, one per group."
                       opened_at, closed_at, close_reason) VALUES
   ('old-n1', 'claude', 'sid-n1', '@ELSEWHERE@', NULL, NULL, 'No repo', 40, 45, 'killed'),
   ('old-n2', 'claude', 'sid-n2', '@ELSEWHERE@', '', NULL, 'Empty repo', 41, 46, 'killed'),
-  ('@PID@-8', NULL, NULL, '@ELSEWHERE@', '@ELSEWHERE@', 'grp-c', NULL, 160, NULL, NULL);
+  ('@PID@-8', NULL, NULL, '@ELSEWHERE@', '@ELSEWHERE@', 'repo', NULL, 160, NULL, NULL);
 INSERT INTO shared_links VALUES
   ('session', 'sid-n1', 'weird', 'https://example.com/n1', NULL, 42, 42, NULL),
   ('session', 'sid-n2', 'pr', 'https://example.com/n2', NULL, 43, 43, NULL),
@@ -972,7 +972,7 @@ INSERT INTO shared_links VALUES
 INSERT INTO keel_terminals (owner_id, id, group_name, cwd, updated_at, ended) VALUES
   ('own-na', 'gone-1', 'grp-a', NULL, 150, 0),
   ('own-nb', 'gone-2', 'grp-b', NULL, 151, 0),
-  ('own-nc', '@PID@-8', 'grp-c', '@ELSEWHERE@', 160, 0);
+  ('own-nc', '@PID@-8', 'repo', '@ELSEWHERE@', 160, 0);
 "
     (let* ((db (rsr/agent-sessions--db))
            (elsewhere (rsr/agent-workspace-test--place "@ELSEWHERE@" places))
@@ -991,9 +991,10 @@ INSERT INTO keel_terminals (owner_id, id, group_name, cwd, updated_at, ended) VA
             (should (equal "(unsorted)" (plist-get unsorted :name)))
             (should (plist-get unsorted :ended-at)))))
       (should (equal "other" (nth 2 (funcall owner-of "https://example.com/n1"))))
-      ;; Each group its own live workspace, without a home.
+      ;; Each group its own live workspace, without a home; one named like a
+      ;; repository is told apart by the folder its terminal is in.
       (pcase-dolist (`(,key ,name) '(("keel:own-na" "grp-a") ("keel:own-nb" "grp-b")
-                                     ("keel:own-nc" "grp-c")))
+                                     ("keel:own-nc" "repo (elsewhere)")))
         (let ((w (funcall ws-of key)))
           (should (equal name (plist-get w :name)))
           (should-not (plist-get w :home))
@@ -1057,6 +1058,33 @@ INSERT INTO keel_terminals (owner_id, id, group_name, cwd, updated_at, ended)
                        (sqlite-select db "SELECT w.name, w.home FROM members m
                                             JOIN workspaces w ON w.id = m.workspace_id
                                            WHERE m.key = 'keel:own-r'")))))))
+
+(ert-deftest rsr/agent-workspace-changeover-names-go-by-recency ()
+  "Two homes with one name: the one used last keeps it, live or not (R2).
+A workspace without a home never takes a name from one."
+  (rsr/agent-workspace-test--with-v3
+      "INSERT INTO sessions (emacs_sid, agent_type, agent_sid, worktree, repo, label, title,
+                      opened_at, closed_at, close_reason)
+  VALUES ('old-o', 'claude', 'sid-o', '@OTHER@', '@OTHER@', 'repo', 'Other one', 900, 905, 'killed');
+INSERT INTO keel_terminals (owner_id, id, group_name, cwd, updated_at, ended)
+  VALUES ('own-g', 'gone-g', 'repo', NULL, 950, 0);
+"
+    (let* ((root (rsr/agent-workspace-test--place "@ROOT@" places))
+           (other (rsr/agent-workspace-test--place "@OTHER@" places))
+           (live (rsr/agent-workspace--by-home root))
+           (variant (rsr/agent-sessions--workspace-name-variant "repo" root)))
+      (rsr/agent-sessions--db)
+      (should (equal variant (plist-get live :name)))
+      (should-not (plist-get live :ended-at))
+      (should (equal '(("repo" 1))
+                     (sqlite-select rsr/agent-sessions--db
+                                    "SELECT name, ended_at IS NOT NULL FROM workspaces
+                                      WHERE home = ?" (list other))))
+      (should (equal "repo (no home)"
+                     (plist-get (rsr/agent-workspace--get
+                                 (plist-get (rsr/agent-workspace--member "keel:own-g") :workspace-id))
+                                :name)))
+      (should (seq-find (lambda (m) (string-search variant m)) messages)))))
 
 (ert-deftest rsr/agent-workspace-changeover-counts-each-old-row ()
   "Two ledger entries for one old row do not hide another row's loss."

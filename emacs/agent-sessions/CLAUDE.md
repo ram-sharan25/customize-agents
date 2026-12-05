@@ -1335,8 +1335,11 @@ attachment; one unaccounted for undoes the lot. What becomes what:
   agent's are: to its folder, else its repository's workspace, else an ended
   `(unsorted)`, labelled "from TITLE". Two spellings of one target on one
   owner merge, keeping the newest label.
-- Two homes with one name: the live one, else the one used last, keeps it;
-  the other is "NAME (PARENT)", and a message lists every rename. The live
+- Two homes with one name: the one used last keeps it, live or not (R2:
+  history goes by name, so liveness must not decide it); the other is
+  "NAME (PARENT)", and a message lists every rename. A workspace without a
+  home never takes a home's name: it is "NAME (FOLDER)", FOLDER the one its
+  terminal ran in, or "NAME (no home)". The live
   workspace used last is current, and every live one is in the working view,
   so no alert goes quiet until the user takes one out.
 
