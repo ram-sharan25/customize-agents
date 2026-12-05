@@ -31,7 +31,9 @@ the views of shared files, links and registered folders it draws are cached."
 
 (defun rsr/agent-attachments--owner (kind id-or-key)
   "Return the owner cons of KIND and ID-OR-KEY, with a string key."
-  (cons kind (if (integerp id-or-key) (number-to-string id-or-key) id-or-key)))
+  (cons kind (cl-etypecase id-or-key
+               (integer (number-to-string id-or-key))
+               (string id-or-key))))
 
 (defun rsr/agent-attachments--owner-id (owner)
   "Return the integer key of workspace or folder OWNER, or nil."
@@ -98,6 +100,7 @@ the views of shared files, links and registered folders it draws are cached."
 (defun rsr/agent-attachments--attach (owner kind target &optional label category from-key)
   "Attach canonical TARGET of KIND to OWNER; return (:id ID :result RESULT).
 CATEGORY defaults to `attachment'.  Re-sending an inbox row makes it unread."
+  (cl-check-type category (member nil attachment inbox))
   (prog1 (rsr/agent-attachments--attach-1 owner kind target label category from-key)
     (rsr/agent-attachments--changed)))
 
@@ -210,8 +213,9 @@ CATEGORY defaults to `attachment'.  Re-sending an inbox row makes it unread."
   staying)
 
 (defun rsr/agent-attachments--relocate (db row owner workspace)
-  "Move ROW to OWNER in WORKSPACE, merging collisions in DB.  Return the surviving id.
-The caller owns the transaction.  ROW already has its destination category."
+  "Move ROW to OWNER in WORKSPACE and return the surviving id.
+Merge any collision in DB.  The caller owns the transaction, and ROW already
+has its destination category."
   (let* ((category (plist-get row :category))
          (id (plist-get row :id))
          (other (rsr/agent-attachments--find db owner (plist-get row :target) category))
@@ -315,24 +319,30 @@ workspace, in that order.  A failed send leaves the item in the inbox."
     (unless (eq (plist-get row :category) 'inbox) (user-error "No inbox item: %s" id))
     (let* ((entry (rsr/agent-attachments--bring-in-recipient row agent-key))
            (owner (rsr/agent-attachments--owner 'session (rsr/agent-attachments--entry-key entry)))
+           (workspace (plist-get row :workspace-id))
            (target (plist-get row :target))
            (path (car (rsr/agent-attachments--file-parts target)))
            (label (plist-get row :label))
            (prompt (concat (if path (concat "Read " path) (concat "Open and read " target))
                            (when label (format " (%s)" label)))))
-      ;; Choosing in the minibuffer may have given the agent time to exit.
+      ;; While choosing a recipient, the item may have changed or the agent
+      ;; may have exited or moved to another workspace.
+      (unless (and (equal row (rsr/agent-attachments--row-on-db db id))
+                   (eql workspace (rsr/agent-attachments--owner-workspace owner)))
+        (user-error "The inbox item or recipient changed; try again"))
       (unless (rsr/agent-sessions--prompt-agent-p entry)
         (user-error "%s is not running; start it, or dismiss" (or (plist-get entry :title) (cdr owner))))
       (rsr/agent-sessions--terminal-send (plist-get (plist-get entry :session) :buffer)
                                         (replace-regexp-in-string "[[:cntrl:]]+" " " prompt))
       (with-sqlite-transaction db
-        ;; Sending may wait for keel; do not overwrite a concurrent edit or
-        ;; turn another item into an attachment if this id was reused.
-        (unless (equal row (rsr/agent-attachments--row-on-db db id))
-          (user-error "Read instruction sent, but the inbox item changed before it could be attached"))
+        ;; Sending may wait for keel; do not overwrite an edit or attach to
+        ;; a recipient that moved while the prompt was being delivered.
+        (unless (and (equal row (rsr/agent-attachments--row-on-db db id))
+                     (eql workspace (rsr/agent-attachments--owner-workspace owner)))
+          (user-error "Read instruction sent, but the inbox item or recipient changed"))
         (plist-put row :category 'attachment)
         (plist-put row :read-at (number-to-string (rsr/agent-sessions--now)))
-        (rsr/agent-attachments--relocate db row owner (rsr/agent-attachments--require-workspace owner)))
+        (rsr/agent-attachments--relocate db row owner workspace))
       (rsr/agent-attachments--changed))))
 
 (provide 'agent-attachments)
