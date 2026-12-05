@@ -721,6 +721,19 @@ pane's durable key; a pane's is its owner's id, which a reattach keeps."
 (defvar rsr/agent-keel--db-ensured nil
   "The database handle `keel_terminals' was last made sure of in.")
 
+(defun rsr/agent-keel--db-columns (db)
+  "Give DB's `keel_terminals' the columns later records added, if it lacks them.
+A record from before them is a terminal not ended.  The changeover to schema 4
+calls this too, on the handle it is given, before it reads the records."
+  (dolist (col '(("ended" . "INTEGER NOT NULL DEFAULT 0")
+                 ("instance" . "TEXT")
+                 ("set_id" . "TEXT")))
+    (unless (sqlite-select
+             db "SELECT 1 FROM pragma_table_info('keel_terminals') WHERE name = ?"
+             (list (car col)))
+      (sqlite-execute db (format "ALTER TABLE keel_terminals ADD COLUMN %s %s"
+                                 (car col) (cdr col))))))
+
 (defun rsr/agent-keel--db-ensure ()
   "Make sure `keel_terminals' and `keel_sets' are current, the old tables gone.
 Return the database."
@@ -731,14 +744,7 @@ Return the database."
   title TEXT, status TEXT, last_event TEXT, updated_at INTEGER NOT NULL)")
       (sqlite-execute db "CREATE INDEX IF NOT EXISTS keel_terminals_id
   ON keel_terminals (id)")
-      (dolist (col '(("ended" . "INTEGER NOT NULL DEFAULT 0")
-                     ("instance" . "TEXT")
-                     ("set_id" . "TEXT")))
-        (unless (sqlite-select
-                 db "SELECT 1 FROM pragma_table_info('keel_terminals') WHERE name = ?"
-                 (list (car col)))
-          (sqlite-execute db (format "ALTER TABLE keel_terminals ADD COLUMN %s %s"
-                                     (car col) (cdr col)))))
+      (rsr/agent-keel--db-columns db)
       (sqlite-execute db "CREATE TABLE IF NOT EXISTS keel_sets (
   set_id TEXT PRIMARY KEY, state TEXT NOT NULL, updated_at INTEGER NOT NULL)")
       (sqlite-execute db "DROP TABLE IF EXISTS keel_layouts")

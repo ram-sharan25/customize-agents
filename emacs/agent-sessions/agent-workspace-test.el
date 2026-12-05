@@ -855,6 +855,56 @@ INSERT INTO attachments (owner_kind, owner_key, workspace_id, kind, target, labe
                                                snapshot_path
                                           FROM attachments WHERE category = 'inbox'"))))))
 
+(defun rsr/agent-workspace-test--members (db)
+  (mapcar #'car (sqlite-select db "SELECT key FROM members ORDER BY key")))
+
+(ert-deftest rsr/agent-workspace-changeover-takes-the-first-v3-release ()
+  "The first schema-3 release had no `registered_folders': nothing to convert."
+  (rsr/agent-workspace-test--with-v3 "DROP TABLE registered_folders;"
+    (let ((db (rsr/agent-sessions--db)))
+      (should (equal "4" (rsr/agent-sessions--meta-get db "schema_version")))
+      (should (equal '("keel:own-sh" "sid-a1" "sid-a2" "sid-stop")
+                     (rsr/agent-workspace-test--members db)))
+      (should (equal '((5)) (sqlite-select db "SELECT COUNT(*) FROM attachments")))
+      (should-not (rsr/agent-sessions--db-table-p db "registered_folders")))))
+
+(ert-deftest rsr/agent-workspace-changeover-takes-keel-records-before-ended ()
+  "Keel's record had no `ended', `instance' or `set_id' at first: every row
+is a terminal the owner may still hold, as keel's own installer reads it."
+  (rsr/agent-workspace-test--with-v3
+      "CREATE TABLE keel_old AS SELECT owner_id, id, group_name, cwd, title, status,
+                                 last_event, updated_at
+                            FROM keel_terminals WHERE ended = 0;
+DROP TABLE keel_terminals;
+ALTER TABLE keel_old RENAME TO keel_terminals;
+"
+    (let ((db (rsr/agent-sessions--db)))
+      (should (equal "4" (rsr/agent-sessions--meta-get db "schema_version")))
+      (should (equal '("keel:own-sh" "sid-a1" "sid-a2" "sid-stop")
+                     (rsr/agent-workspace-test--members db)))
+      (should (equal '(("ended") ("instance") ("set_id"))
+                     (sqlite-select db "SELECT name FROM pragma_table_info('keel_terminals')
+                                         WHERE name IN ('ended', 'instance', 'set_id')
+                                         ORDER BY name"))))))
+
+(ert-deftest rsr/agent-workspace-changeover-refuses-a-shape-no-release-wrote ()
+  "An old table missing a column every release had is not converted."
+  (rsr/agent-workspace-test--with-v3
+      "CREATE TABLE files_old AS SELECT kind, key, path, label, shared_at, updated_at
+                             FROM shared_files;
+DROP TABLE shared_files;
+ALTER TABLE files_old RENAME TO shared_files;
+"
+    (let (warnings)
+      (cl-letf (((symbol-function 'display-warning)
+                 (lambda (_type text &rest _) (push text warnings))))
+        (ignore-errors (rsr/agent-sessions--db)))
+      (should (string-match-p "shared_files.*visited_at" (car warnings)))
+      (let ((db (rsr/agent-workspace-test--open-read-only rsr/agent-sessions-db-file)))
+        (unwind-protect
+            (should (equal "3" (rsr/agent-sessions--meta-get db "schema_version")))
+          (sqlite-close db))))))
+
 (ert-deftest rsr/agent-workspace-changeover-counts-each-old-row ()
   "Two ledger entries for one old row do not hide another row's loss."
   (rsr/agent-workspace-test--with-v3 nil

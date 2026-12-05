@@ -313,6 +313,45 @@ Set inside the transaction, shown once it has committed.")
   (sqlite-select db "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?"
                  (list table)))
 
+(defconst rsr/agent-sessions--v3-tables
+  '(("sessions" "emacs_sid" "agent_sid" "worktree" "repo" "label" "title"
+     "opened_at" "closed_at" "close_reason")
+    ("folders" "id" "repo" "name")
+    ("session_folders" "agent_sid" "folder_id")
+    ("shared_links" "owner_kind" "owner_key" "link_kind" "url" "label"
+     "shared_at" "updated_at" "visited_at")
+    ("registered_folders" "owner_kind" "owner_key" "folder_kind" "path" "shared_at")
+    ("shared_files" "kind" "key" "path" "label" "shared_at" "updated_at" "visited_at")
+    ("shared_file_snapshots" "kind" "key" "path" "previous_path" "current_path"
+     "updated_at")
+    ("keel_terminals" "owner_id" "id" "group_name" "cwd" "updated_at" "ended"))
+  "The tables and columns the changeover reads, as every schema-3 release left
+them once `rsr/agent-sessions--cv-normalize' has filled in what early ones lacked.")
+
+(defun rsr/agent-sessions--cv-normalize (db)
+  "Bring the schema-3 shapes of every release to the latest one, in DB.
+The first release had no `registered_folders' (none to convert), and keel's
+record no `ended', `instance' or `set_id' before it gained them (keel's own
+installer adds them; a record without `ended' is a terminal not ended).
+Without keel there is no record at all.  Anything else missing is not a
+database agent-sessions wrote: signal, and the change is undone."
+  (unless (rsr/agent-sessions--db-table-p db "registered_folders")
+    (sqlite-execute db "CREATE TABLE registered_folders (
+       owner_kind TEXT NOT NULL, owner_key TEXT NOT NULL, folder_kind TEXT NOT NULL,
+       path TEXT NOT NULL, shared_at INTEGER NOT NULL,
+       PRIMARY KEY (owner_kind, owner_key, folder_kind, path))"))
+  (when (rsr/agent-sessions--db-table-p db "keel_terminals")
+    (rsr/agent-keel--db-columns db))
+  (pcase-dolist (`(,table . ,columns) rsr/agent-sessions--v3-tables)
+    (unless (and (equal table "keel_terminals")
+                 (not (rsr/agent-sessions--db-table-p db table)))
+      (let ((have (mapcar #'cadr (sqlite-select db (format "PRAGMA table_info(%s)" table)))))
+        (unless have
+          (error "Changeover: not a schema-3 database: no table %s" table))
+        (when-let ((missing (seq-difference columns have)))
+          (error "Changeover: not a schema-3 database: %s has no %s"
+                 table (string-join missing ", ")))))))
+
 (defun rsr/agent-sessions--cv-repo (path)
   "PATH as a repository key: canonical, or nil for nil or empty."
   (and path (not (string-empty-p path)) (rsr/agent-sessions--canonical-path path)))
@@ -888,6 +927,7 @@ Runs inside the caller's transaction, on DB only; see the commentary above."
                      placed written))
       (puthash table (make-hash-table :test 'equal) cv))
     (puthash 'ledger (make-hash-table :test 'equal) cv)
+    (rsr/agent-sessions--cv-normalize db)
     (rsr/agent-sessions--cv-live-terminals cv)
     (rsr/agent-sessions--cv-repo-activity cv)
     ;; A folder of no repository (left by schema 3 for a session it could
