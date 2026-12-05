@@ -19,7 +19,6 @@
           (rsr/agent-sessions--db-failed nil)
           (rsr/agent-sessions--shared-files nil)
           (rsr/agent-sessions--shared-paths nil)
-          (rsr/agent-sessions--shared-links nil)
           (rsr/agent-sessions--registered-folders nil)
           (rsr/agent-sessions--folders-loaded-p nil)
           (rsr/agent-sessions--folders-cache-version nil)
@@ -1370,58 +1369,6 @@ drops, so the list is rebuilt here from `aw-ignored-p' alone."
       (should (= (nth 2 invocation)
                  rsr/agent-orchestration--native-queue-timeout)))))
 
-(ert-deftest rsr/agent-sessions-show-file-diff-opens-latest-commit-then-reads ()
-  (let ((path "/repo/docs/plan.md")
-        events)
-    (cl-letf (((symbol-function 'rsr/agent-sessions--file-at-point)
-               (lambda () (list 'session path (list :path path))))
-              ((symbol-function 'magit-toplevel)
-               (lambda (_) "/repo/"))
-              ((symbol-function 'magit-git-string)
-               (lambda (&rest args)
-                 (push (list 'git default-directory args) events)
-                 "abc123"))
-              ((symbol-function 'magit-show-commit--arguments)
-               (lambda () '(("--stat") nil)))
-              ((symbol-function 'magit-show-commit)
-               (lambda (commit args files &optional _module)
-                 (push (list 'show default-directory commit args files) events)))
-              ((symbol-function 'rsr/agent-sessions--set-visited)
-               (lambda (match-fn visitedp)
-                 (push (list 'visited
-                             (funcall match-fn (list :path path))
-                             visitedp)
-                       events)
-                 t))
-              ((symbol-function 'rsr/agent-sessions--refresh-if-visible)
-               (lambda () (push '(refresh) events))))
-      (rsr/agent-sessions-show-file-diff)
-      (should
-       (equal (nreverse events)
-              '((git "/repo/"
-                     ("log" "-1" "--format=%H" "--follow" "--"
-                      "docs/plan.md"))
-                (show "/repo/" "abc123" ("--stat") ("docs/plan.md"))
-                (visited t t)
-                (refresh)))))))
-
-(ert-deftest rsr/agent-sessions-show-file-diff-keeps-uncommitted-file-unread ()
-  (let ((path "/repo/docs/plan.md")
-        shown visited)
-    (cl-letf (((symbol-function 'rsr/agent-sessions--file-at-point)
-               (lambda () (list 'session path (list :path path))))
-              ((symbol-function 'magit-toplevel)
-               (lambda (_) "/repo/"))
-              ((symbol-function 'magit-git-string)
-               (lambda (&rest _) nil))
-              ((symbol-function 'magit-show-commit)
-               (lambda (&rest _) (setq shown t)))
-              ((symbol-function 'rsr/agent-sessions--set-visited)
-               (lambda (&rest _) (setq visited t))))
-      (should-error (rsr/agent-sessions-show-file-diff) :type 'user-error)
-      (should-not shown)
-      (should-not visited))))
-
 (defun rsr/agent-sessions-test--write-file (path contents)
   "Replace PATH with CONTENTS for a shared-file test."
   (with-temp-file path
@@ -1581,43 +1528,6 @@ The row moves to the durable id and keeps pointing at them."
 
 ;; Through the attachments store: a sent file is an inbox row of the session.
 
-(ert-deftest rsr/agent-sessions-k-on-a-file-row-detaches-its-inbox-row ()
-  "`k' on a sent file's row removes its inbox row and leaves the file."
-  (rsr/agent-sessions-test--with-temp-db
-    (let ((source (file-truename (make-temp-file "agent-detach-" nil ".md")))
-          (terminal (generate-new-buffer " *detach-terminal*"))
-          (dashboard (generate-new-buffer " *detach-dashboard*")))
-      (unwind-protect
-          (let ((session (list :buffer terminal :agent-session-id "thread-9"
-                               :agent-type "claude" :status 'stopped)))
-            (with-current-buffer terminal (setq-local rsr/agent-session-id "t-9"))
-            (puthash "t-9" session rsr/agent-sessions)
-            (rsr/agent-sessions--share-file session source "review")
-            (should (equal '((1)) (sqlite-select (rsr/agent-sessions--db)
-                                                 "SELECT COUNT(*) FROM attachments
-                                                   WHERE category = 'inbox'")))
-            (with-current-buffer dashboard
-              (rsr/agent-sessions-mode)
-              (let ((inhibit-read-only t))
-                (erase-buffer)
-                (magit-insert-section (rsr/agent-sessions-root)
-                  (magit-insert-section (rsr/agent-session-row "t-9")
-                    (magit-insert-heading "T\n")
-                    (magit-insert-section (rsr/agent-session-file source t)
-                      (magit-insert-heading (concat (file-name-nondirectory source) "\n"))))))
-              (goto-char (point-min))
-              (search-forward (file-name-nondirectory source))
-              (cl-letf (((symbol-function 'message) #'ignore))
-                (rsr/agent-sessions-kill)))
-            (should (equal '((0)) (sqlite-select (rsr/agent-sessions--db)
-                                                 "SELECT COUNT(*) FROM attachments")))
-            (should-not (rsr/agent-sessions--session-files session))
-            (should (file-exists-p source)))
-        (remhash "t-9" rsr/agent-sessions)
-        (kill-buffer terminal)
-        (kill-buffer dashboard)
-        (delete-file source)))))
-
 ;; Briefs piled up under a reused buffer name
 
 (ert-deftest rsr/agent-sessions-files-stay-with-their-terminal-not-its-name ()
@@ -1655,7 +1565,7 @@ must not see each other's files."
                 (durable '("session" "uuid-1")))
             (with-current-buffer buffer (setq-local rsr/agent-session-id "t-1"))
             (rsr/agent-sessions--share-file bare source "brief")
-            (rsr/agent-sessions-test--share-link bare "url" "https://example.com" "pr")
+            (rsr/agent-sessions--attach-to bare 'pr "https://example.com/pull/1" "pr" nil)
             (rsr/agent-sessions--note-set
              (rsr/agent-sessions--session-note-keys bare) "a note")
             (rsr/agent-sessions--state-set
@@ -1666,7 +1576,8 @@ must not see each other's files."
                            (mapcar (lambda (f) (plist-get f :path))
                                    (gethash durable
                                             (rsr/agent-sessions--shared-files-table)))))
-            (should (gethash durable (rsr/agent-sessions--shared-links-table)))
+            (should (rsr/agent-attachments--rows
+                    (list (rsr/agent-attachments--owner 'session "uuid-1")) nil 'attachment))
             (should (equal "a note"
                            (gethash durable (rsr/agent-sessions--notes-table))))
             (should (equal "IMPLEMENTING"
@@ -1681,160 +1592,6 @@ must not see each other's files."
                           + (SELECT COUNT(*) FROM members WHERE key = 't-1')")))))
         (kill-buffer buffer)
         (delete-file source)))))
-
-(ert-deftest rsr/agent-sessions-show-submission-diff-compares-cache-then-reads ()
-  (let* ((path "/outside-git/plan.md")
-         (previous (make-temp-file "previous--plan-"))
-         (current (make-temp-file "current--plan-"))
-         (session (list :agent-session-id "thread-1"))
-         (buffer (get-buffer-create "*Agent submission diff: plan.md*"))
-         events)
-    (unwind-protect
-        (cl-letf (((symbol-function 'rsr/agent-sessions--file-at-point)
-                   (lambda () (list session path (list :path path))))
-                  ((symbol-function 'rsr/agent-sessions--file-snapshot-row)
-                   (lambda (keys candidate)
-                     (push (list 'snapshot keys candidate) events)
-                     (list :previous-path previous :current-path current)))
-                  ((symbol-function 'diff-no-select)
-                   (lambda (old new switches no-async destination)
-                     (push (list 'diff old new switches no-async destination)
-                           events)
-                     buffer))
-                  ((symbol-function 'rsr/agent-sessions--set-visited)
-                   (lambda (match-fn visitedp)
-                     (push (list 'visited
-                                 (funcall match-fn (list :path path))
-                                 visitedp)
-                           events)
-                     t))
-                  ((symbol-function 'rsr/agent-sessions--refresh-if-visible)
-                   (lambda () (push '(refresh) events)))
-                  ((symbol-function 'pop-to-buffer)
-                   (lambda (shown &rest _) (push (list 'pop shown) events))))
-          (rsr/agent-sessions-show-file-submission-diff)
-          (should
-           (equal
-            (nreverse events)
-            `((snapshot (("session" "thread-1")) ,path)
-              (diff ,previous ,current "-u" t ,buffer)
-              (visited t t)
-              (refresh)
-              (pop ,buffer)))))
-      (kill-buffer buffer)
-      (delete-file previous)
-      (delete-file current))))
-
-(ert-deftest rsr/agent-sessions-show-submission-diff-needs-two-versions ()
-  (let ((path "/outside-git/plan.md")
-        visited)
-    (cl-letf (((symbol-function 'rsr/agent-sessions--file-at-point)
-               (lambda ()
-                 (list (list :agent-session-id "thread-1") path
-                       (list :path path))))
-              ((symbol-function 'rsr/agent-sessions--file-snapshot-row)
-               (lambda (&rest _)
-                 (list :current-path "/cache/current--plan.md")))
-              ((symbol-function 'rsr/agent-sessions--set-visited)
-               (lambda (&rest _) (setq visited t))))
-      (should-error (rsr/agent-sessions-show-file-submission-diff)
-                    :type 'user-error)
-      (should-not visited))))
-
-(ert-deftest rsr/agent-sessions-capital-d-initializes-missing-snapshot ()
-  (rsr/agent-sessions-test--with-temp-db
-    (let* ((path (make-temp-file "agent-shared-file-"))
-           (session (list :agent-session-id "thread-1"))
-           (key '("session" "thread-1"))
-           visited message-text)
-      (unwind-protect
-          (progn
-            (rsr/agent-sessions-test--write-file path "current contents\n")
-            (cl-letf (((symbol-function 'rsr/agent-sessions--file-at-point)
-                       (lambda () (list session path (list :path path))))
-                      ((symbol-function 'rsr/agent-sessions--set-visited)
-                       (lambda (&rest _) (setq visited t)))
-                      ((symbol-function 'message)
-                       (lambda (format-string &rest args)
-                         (setq message-text
-                               (apply #'format format-string args)))))
-              (rsr/agent-sessions-show-file-submission-diff))
-            (let ((snapshot (rsr/agent-sessions--file-snapshot-row
-                             (list key) path)))
-              (should snapshot)
-              (should-not (plist-get snapshot :previous-path))
-              (should
-               (equal "current contents\n"
-                      (with-temp-buffer
-                        (insert-file-contents
-                         (plist-get snapshot :current-path))
-                        (buffer-string)))))
-            (should (equal message-text
-                           "Saved current file as its first submitted snapshot"))
-            (should-not visited))
-        (delete-file path)))))
-
-(ert-deftest rsr/agent-sessions-capital-d-is-contextual ()
-  (let (action file-at-point)
-    (cl-letf (((symbol-function 'rsr/agent-sessions--file-at-point)
-               (lambda () file-at-point))
-              ((symbol-function 'rsr/agent-sessions-show-file-submission-diff)
-               (lambda () (setq action 'diff)))
-              ((symbol-function 'rsr/agent-sessions-detach-parent)
-               (lambda () (setq action 'detach))))
-      (setq file-at-point '(session path file))
-      (rsr/agent-sessions-submission-diff-or-detach-parent)
-      (should (eq action 'diff))
-      (setq action nil file-at-point nil)
-      (rsr/agent-sessions-submission-diff-or-detach-parent)
-      (should (eq action 'detach)))))
-
-(defun rsr/agent-sessions-test--share-link (session kind url label)
-  "Attach URL of KIND (\"linear\", \"pr\" …) to SESSION as `emacs-share link'
-does, and return its row's plist from the links table."
-  (let ((id (rsr/agent-sessions--attach-to
-             session (if (equal kind "linear") 'issue (intern kind)) url label nil)))
-    (seq-find (lambda (link) (eql id (plist-get link :id)))
-              (gethash (list "session" (rsr/agent-workspace--session-key session))
-                       (rsr/agent-sessions--shared-links-table)))))
-
-(ert-deftest rsr/agent-sessions-shared-links-allow-multiple-per-kind ()
-  (rsr/agent-sessions-test--with-temp-db
-    (let* ((session (list :agent-session-id "thread-1"))
-           (first (rsr/agent-sessions-test--share-link
-                   session "linear" "https://linear.app/issue/EX-1" "EX-1"))
-           (shared-at (plist-get first :shared-at)))
-      (should-not (plist-get first :visited-at))
-      (should (rsr/agent-sessions--set-link-visited
-               (lambda (link) (equal (plist-get link :url)
-                                     "https://linear.app/issue/EX-1")) t))
-      (let ((same (rsr/agent-sessions-test--share-link
-                   session "linear" "https://linear.app/issue/EX-1" "EX-1")))
-        (should (plist-get same :visited-at))
-        (should (= shared-at (plist-get same :shared-at))))
-      (let ((second (rsr/agent-sessions-test--share-link
-                     session "linear" "https://linear.app/issue/EX-2" "EX-2")))
-        (should-not (plist-get second :visited-at)))
-      (rsr/agent-sessions-test--share-link
-       session "pr" "https://github.com/org/repo/pull/1" "PR 1")
-      (rsr/agent-sessions-test--share-link
-       session "pr" "https://github.com/org/repo/pull/2" "PR 2")
-      (should (= 4 (length (rsr/agent-sessions--session-links session))))
-      (should (equal '("EX-1" "EX-2" "PR 1" "PR 2")
-                     (mapcar (lambda (link) (plist-get link :label))
-                             (rsr/agent-sessions--session-links session))))
-      (should (equal '((2))
-                     (sqlite-select
-                      (rsr/agent-sessions--db)
-                      "SELECT COUNT(*) FROM attachments
-                        WHERE owner_kind = 'session'
-                          AND owner_key = 'thread-1'
-                          AND kind = 'issue'")))
-      (should (rsr/agent-sessions--detach-link
-               session "https://linear.app/issue/EX-2"))
-      (should (= 3 (length (rsr/agent-sessions--session-links session))))
-      (should (plist-get (car (rsr/agent-sessions--session-links session))
-                         :visited-at)))))
 
 (ert-deftest rsr/agent-sessions-shared-links-migrate-old-key ()
   "Schema 2 made links one row per URL, keeping each one's visit.
@@ -1905,39 +1662,6 @@ The step runs on a schema-1 database without the changeover to 4, which is
                                           FROM sessions WHERE emacs_sid = ?"
                                     (list dead)))))))
 
-(ert-deftest rsr/agent-sessions-mark-read-advances-within-session ()
-  (with-temp-buffer
-    (rsr/agent-sessions-mode)
-    (let ((inhibit-read-only t)
-          (file (list :path "/tmp/agent-file-1" :visited-at nil)))
-      (magit-insert-section (rsr/agent-sessions-root)
-        (magit-insert-section (rsr/agent-session-row "session-1")
-          (magit-insert-heading "session 1\n")
-          (magit-insert-section (rsr/agent-session-file "/tmp/agent-file-1")
-            (magit-insert-heading "file 1\n"))
-          (magit-insert-section (rsr/agent-session-file "/tmp/agent-file-2")
-            (magit-insert-heading "file 2\n")))
-        (magit-insert-section (rsr/agent-session-row "session-2")
-          (magit-insert-heading "session 2\n")
-          (magit-insert-section (rsr/agent-session-file "/tmp/agent-file-3")
-            (magit-insert-heading "file 3\n"))))
-      (goto-char (point-min))
-      (search-forward "file 1")
-      (cl-letf (((symbol-function 'rsr/agent-sessions--file-at-point)
-                 (lambda () (list 'session "/tmp/agent-file-1" file)))
-                ((symbol-function 'rsr/agent-sessions--set-visited)
-                 (lambda (_match visited)
-                   (plist-put file :visited-at (and visited 1))
-                   t))
-                ((symbol-function 'rsr/agent-sessions--refresh) #'ignore))
-        (rsr/agent-sessions-mark-unread)
-        (should (equal "/tmp/agent-file-2"
-                       (oref (magit-current-section) value)))
-        (should (plist-get file :visited-at))
-        (should-not (rsr/agent-sessions--next-file-ident-at-point)))
-      (should (eq (lookup-key rsr/agent-sessions-mode-map (kbd "m"))
-                  (lookup-key rsr/agent-sessions-mode-map (kbd "u")))))))
-
 (ert-deftest rsr/agent-sessions-share-link-validates-kind-and-url ()
   (let ((session (list :agent-session-id "thread-1"))
         refreshed)
@@ -1954,26 +1678,6 @@ The step runs on a schema-1 database without the changeover to 4, which is
                (rsr/agent-sessions-share-link
                 "terminal" "linear" "file:///tmp/issue")))
       (should-not refreshed))))
-
-(ert-deftest rsr/agent-sessions-open-link-marks-read-before-browsing ()
-  (let* ((link (list :kind "pr" :url "https://github.com/org/repo/pull/1"))
-         events)
-    (cl-letf (((symbol-function 'rsr/agent-sessions--link-at-point)
-               (lambda () (list 'session "pr" link)))
-              ((symbol-function 'rsr/agent-sessions--set-link-visited)
-               (lambda (match-fn visitedp)
-                 (push (list 'visited (funcall match-fn link) visitedp) events)
-                 t))
-              ((symbol-function 'rsr/agent-sessions--refresh-if-visible)
-               (lambda () (push '(refresh) events)))
-              ((symbol-function 'browse-url)
-               (lambda (url) (push (list 'browse url) events))))
-      (rsr/agent-sessions--open-link-at-point)
-      (should
-       (equal (nreverse events)
-              '((visited t t)
-                (refresh)
-                (browse "https://github.com/org/repo/pull/1")))))))
 
 (ert-deftest rsr/agent-sessions-linear-issue-id-reads-url ()
   (should (equal "EX-5" (rsr/agent-sessions--linear-issue-id
@@ -2022,82 +1726,6 @@ The step runs on a schema-1 database without the changeover to 4, which is
   (let ((rsr/agent-sessions-linear-org-file "/nonexistent/linear.org"))
     (should-not (rsr/agent-sessions--linear-heading
                  "https://linear.app/example-team/issue/EX-5"))))
-
-(ert-deftest rsr/agent-sessions-linear-keys-route-links ()
-  (rsr/agent-sessions-test--with-linear-org
-    (let* ((link (list :kind "linear" :url ""))
-           (pr (list :kind "pr" :url "https://github.com/org/repo/pull/1"))
-           (current link)
-           (rsr/agent-sessions-linear-app nil)
-           events)
-      (cl-letf (((symbol-function 'rsr/agent-sessions--link-at-point)
-                 (lambda () (list 'session (plist-get current :url) current)))
-                ((symbol-function 'rsr/agent-sessions--set-link-visited)
-                 (lambda (&rest _) nil))
-                ((symbol-function 'browse-url)
-                 (lambda (url) (push (list 'browse url) events)))
-                ((symbol-function 'call-process)
-                 (lambda (&rest args) (push (cons 'process args) events))))
-        (save-window-excursion
-          ;; RET on a ticket in the file lands on its heading.
-          (plist-put link :url "https://linear.app/example-team/issue/EX-7")
-          (rsr/agent-sessions-jump)
-          (should (equal "Second" (org-get-heading t t t t)))
-          (should-not events))
-        ;; RET on a ticket not in the file: the app, or the browser without it.
-        (plist-put link :url "https://linear.app/example-team/issue/EX-9")
-        (rsr/agent-sessions-jump)
-        (should (equal (pop events)
-                       '(browse "https://linear.app/example-team/issue/EX-9")))
-        (let ((rsr/agent-sessions-linear-app temporary-file-directory)
-              (system-type 'darwin))
-          (rsr/agent-sessions-jump)
-          (should (equal (pop events)
-                         (list 'process "open" nil 0 nil "-a"
-                               temporary-file-directory
-                               "https://linear.app/example-team/issue/EX-9")))
-          ;; V skips the Org file even when the ticket is in it.
-          (plist-put link :url "https://linear.app/example-team/issue/EX-5")
-          (rsr/agent-sessions-display-or-browse)
-          (should (equal (pop events)
-                         (list 'process "open" nil 0 nil "-a"
-                               temporary-file-directory
-                               "https://linear.app/example-team/issue/EX-5")))
-          ;; Other link kinds still browse.
-          (setq current pr)
-          (rsr/agent-sessions-jump)
-          (should (equal (pop events)
-                         '(browse "https://github.com/org/repo/pull/1"))))))))
-
-(ert-deftest rsr/agent-sessions-w-copies-attachment-value ()
-  (let ((kill-ring nil)
-        (link nil)
-        (file nil)
-        (session nil))
-    (cl-letf (((symbol-function 'rsr/agent-sessions--link-at-point)
-               (lambda () link))
-              ((symbol-function 'rsr/agent-sessions--file-at-point)
-               (lambda () file))
-              ((symbol-function 'rsr/agent-sessions--session-at-point)
-               (lambda () session)))
-      (setq file '(session "/tmp/shared plan.md" nil))
-      (rsr/agent-sessions-copy-attachment)
-      (should (equal "/tmp/shared plan.md" (car kill-ring)))
-      (setq file nil
-            link '(session "https://example.com/pr/1"
-                           (:url "https://example.com/pr/1")))
-      (rsr/agent-sessions-copy-attachment)
-      (should (equal "https://example.com/pr/1" (car kill-ring)))
-      (setq link nil)
-      (rsr/agent-sessions-copy-attachment)
-      (should (equal "https://example.com/pr/1" (car kill-ring)))
-      ;; A session row copies its resume link.
-      (setq session (list :agent-type "claude" :agent-session-id "abc"
-                          :worktree-path "/tmp/repo/"))
-      (rsr/agent-sessions-copy-attachment)
-      (should (equal "agent-session:claude::abc::/tmp/repo/" (car kill-ring))))
-    (should (eq (lookup-key rsr/agent-sessions-mode-map (kbd "w"))
-                #'rsr/agent-sessions-copy-attachment))))
 
 (ert-deftest rsr/agent-sessions-share-state-sets-and-clears ()
   (let ((session (list :agent-session-id "thread-1"))
@@ -3418,3 +3046,17 @@ unread; `emacs-share file F' (the wrapper) stays an unread inbox row."
 
 (provide 'agent-sessions-test)
 ;;; agent-sessions-test.el ends here
+
+(ert-deftest rsr/agent-sessions-w-copies-the-session-link ()
+  (let ((kill-ring nil)
+        (session nil))
+    (cl-letf (((symbol-function 'rsr/agent-sessions--session-at-point)
+               (lambda () session)))
+      (rsr/agent-sessions-copy-attachment)
+      (should-not kill-ring)
+      (setq session (list :agent-type "claude" :agent-session-id "abc"
+                          :worktree-path "/tmp/repo/"))
+      (rsr/agent-sessions-copy-attachment)
+      (should (equal "agent-session:claude::abc::/tmp/repo/" (car kill-ring))))
+    (should (eq (lookup-key rsr/agent-sessions-mode-map (kbd "w"))
+                #'rsr/agent-sessions-copy-attachment))))

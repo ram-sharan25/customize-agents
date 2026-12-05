@@ -79,53 +79,28 @@ replace; see `rsr/agent-sessions--display-buffer-ace-if-several'."
 
 (defun rsr/agent-sessions--jump ()
   "The body of `rsr/agent-sessions-jump', in whatever window `display-buffer' picks."
-  (cond
-   ((rsr/agent-sessions--link-at-point)
-    (rsr/agent-workspace--before-jump)
-    (rsr/agent-sessions--open-link-at-point
-     (lambda (url)
-       (rsr/agent-sessions--show-linear-heading
-        url #'rsr/agent-sessions--pop-to-other-window))))
-   ((rsr/agent-sessions--file-at-point)
-    (rsr/agent-workspace--before-jump)
-    (rsr/agent-sessions--open-file-at-point
-     #'rsr/agent-sessions--pop-to-other-window))
-   (t
-    (let ((section (magit-current-section)))
-      (pcase (and section (oref section type))
-        ('rsr/agent-session-row
-         (let* ((session (rsr/agent-sessions--session-for-id (oref section value)))
-                (buf (and session (plist-get session :buffer))))
-           (cond ((rsr/agent-keel-lost-p (oref section value))
-                  (message "Not running: R restarts it, k removes it"))
-                 ((buffer-live-p buf)
-                  (rsr/agent-sessions--show-terminal buf))
-                 (t (message "No session at point.")))))
-        ('rsr/agent-session-workspace
-         (rsr/agent-workspace--switch-to (plist-get (oref section value) :id)))
-        (_ (message "Nothing to do here.")))))))
+  (let ((section (magit-current-section)))
+    (pcase (and section (oref section type))
+      ('rsr/agent-session-row
+       (let* ((session (rsr/agent-sessions--session-for-id (oref section value)))
+              (buf (and session (plist-get session :buffer))))
+         (cond ((rsr/agent-keel-lost-p (oref section value))
+                (message "Not running: R restarts it, k removes it"))
+               ((buffer-live-p buf)
+                (rsr/agent-sessions--show-terminal buf))
+               (t (message "No session at point.")))))
+      ('rsr/agent-session-workspace
+       (rsr/agent-workspace--switch-to (plist-get (oref section value) :id)))
+      (_ (message "Nothing to do here.")))))
 
 (defun rsr/agent-sessions-display ()
-  "Display or open the session attachment at point without selecting a terminal.
-Files, sessions and a Linear link's Org heading use another window; other
-external links open in the browser."
+  "Display the session at point in another window without selecting it."
   (interactive)
-  (cond
-   ((rsr/agent-sessions--link-at-point)
-    (rsr/agent-sessions--open-link-at-point
-     (lambda (url)
-       (rsr/agent-sessions--show-linear-heading
-        url
-        (lambda (buf) (display-buffer buf rsr/agent-sessions-other-window-action))))))
-   ((rsr/agent-sessions--file-at-point)
-    (rsr/agent-sessions--open-file-at-point
-     (lambda (buf) (display-buffer buf rsr/agent-sessions-other-window-action))))
-   (t
-    (let* ((session (rsr/agent-sessions--session-at-point))
-           (buf (and session (plist-get session :buffer))))
-      (if (buffer-live-p buf)
-          (rsr/agent-sessions--show-terminal buf t)
-        (message "No session at point."))))))
+  (let* ((session (rsr/agent-sessions--session-at-point))
+         (buf (and session (plist-get session :buffer))))
+    (if (buffer-live-p buf)
+        (rsr/agent-sessions--show-terminal buf t)
+      (message "No session at point."))))
 
 (defun rsr/agent-sessions--show-terminal (buf &optional display single)
   "Select session terminal BUF, or with DISPLAY only show it in another window.
@@ -260,28 +235,6 @@ split set brings the set into the picked space."
          '(rsr/agent-sessions--display-buffer-in-ace-window)))
     (rsr/agent-sessions--jump)))
 
-(defun rsr/agent-sessions-display-or-browse ()
-  "Display the thing at point, browsing links and shared HTML files.
-A Linear link always opens in `rsr/agent-sessions-linear-app'.  For every
-other shared file or dashboard row, behave exactly like
-`rsr/agent-sessions-display'."
-  (interactive)
-  (if (rsr/agent-sessions--link-at-point)
-      (rsr/agent-sessions--open-link-at-point
-       #'rsr/agent-sessions--open-linear-app)
-    (pcase (rsr/agent-sessions--file-at-point)
-      (`(,_session ,path ,_file)
-       (if (not (string-equal (downcase (or (file-name-extension path) ""))
-                              "html"))
-           (rsr/agent-sessions-display)
-         (if (not (file-exists-p path))
-             (message "File no longer exists: %s" (abbreviate-file-name path))
-           (when (rsr/agent-sessions--set-visited
-                  (lambda (file) (equal (plist-get file :path) path)) t)
-             (rsr/agent-sessions--refresh-if-visible))
-           (browse-url-of-file path))))
-      (_ (rsr/agent-sessions-display)))))
-
 (defun rsr/agent-sessions--row-locations ()
   "Return (POSITION . ID) for each session row, in buffer order."
   (let (rows last-start)
@@ -319,46 +272,6 @@ Return nil without moving point when ID is no longer displayed."
       (goto-char (car row))
       t)))
 
-(defun rsr/agent-sessions--neighbour-ident (section)
-  "Return the ident of the section to put point on once SECTION is gone.
-The next sibling of the same type, else the previous one, else the parent — so
-detaching a file lands on the next file, the last remaining file, or the
-session they hang off, never back at the top of the buffer.
-
-An *ident* rather than a position or a section object because the buffer is
-erased and rebuilt in between, which is the same reason
-`rsr/agent-sessions--refresh' restores point by ident; and the reason this is
-needed at all is that the refresh's own restoration cannot help here — the
-section point was on is precisely the one that no longer exists."
-  (when-let* ((parent (and section (oref section parent)))
-              (type (oref section type))
-              (siblings (seq-filter (lambda (c) (eq (oref c type) type))
-                                    (oref parent children)))
-              (pos (seq-position siblings section)))
-    (magit-section-ident (or (nth (1+ pos) siblings)
-                             (and (> pos 0) (nth (1- pos) siblings))
-                             parent))))
-
-(defun rsr/agent-sessions--goto-ident (ident)
-  "Move point to the section identified by IDENT, if it is still displayed."
-  (when-let ((target (and ident (magit-get-section ident))))
-    (goto-char (oref target start))
-    t))
-
-(defun rsr/agent-sessions--next-file-ident-at-point ()
-  "Return the next shared-file section's identity within this session.
-Return nil on the last file.  Point may be inside a file's note."
-  (let ((section (magit-current-section)))
-    (when (and section (eq (oref section type) 'rsr/agent-session-note))
-      (setq section (oref section parent)))
-    (when (and section (eq (oref section type) 'rsr/agent-session-file))
-      (let* ((siblings (seq-filter
-                        (lambda (child)
-                          (eq (oref child type) 'rsr/agent-session-file))
-                        (oref (oref section parent) children)))
-             (next (nth (1+ (seq-position siblings section)) siblings)))
-        (and next (magit-section-ident next))))))
-
 (defun rsr/agent-sessions--context-at-point ()
   "Return (:path DIR :name NAME) for the session or repo at point."
   (let ((section (magit-current-section)))
@@ -385,29 +298,14 @@ This is what the last render drew (`rsr/agent-sessions--row-status'), never a
 fresh lookup: only the render path knows the displayed status."
   rsr/agent-sessions--row-status)
 
-(defun rsr/agent-sessions--hidden-file-row-p (row)
-  "Return non-nil when ROW belongs to a hidden file or external-link section."
-  (let ((position (car row)))
-    (and (invisible-p position)
-         (save-excursion
-           (goto-char position)
-           (let ((section (magit-current-section)))
-             (and section
-                  (memq (oref section type)
-                        '(rsr/agent-session-file rsr/agent-session-link))))))))
-
 (defun rsr/agent-sessions--goto-row (direction predicate)
   "Move point to the next/previous row (DIRECTION is `next' or `prev').
 When PREDICATE is non-nil, only rows whose status satisfies it are considered.
-Hidden attachment rows are excluded from filtered navigation; hidden session
-rows remain candidates."
+Hidden session rows remain candidates."
   (let* ((cur (line-beginning-position))
          (positions (mapcar #'car
                             (if predicate
-                                (seq-filter (lambda (r)
-                                              (and (funcall predicate (cdr r))
-                                                   (not (rsr/agent-sessions--hidden-file-row-p
-                                                         r))))
+                                (seq-filter (lambda (r) (funcall predicate (cdr r)))
                                             (rsr/agent-sessions--rows))
                               (rsr/agent-sessions--rows))))
          (target (pcase direction
@@ -518,25 +416,7 @@ are exactly what the next render will order."
                                ws-id folder-id)
                               #'rsr/agent-sessions--entry-order-key
                               members)))
-                   (rsr/agent-sessions--session-order-key session))))))
-      ('rsr/agent-session-file
-       (let* ((row (rsr/agent-sessions--enclosing-section 'rsr/agent-session-row))
-              (session (and row (rsr/agent-sessions--session-for-id
-                                 (oref row value)))))
-         (when session
-           (list (rsr/agent-sessions--files-scope session)
-                 (mapcar (lambda (f) (plist-get f :path))
-                         (rsr/agent-sessions--session-files session))
-                 (oref section value)))))
-      ('rsr/agent-session-link
-       (let* ((row (rsr/agent-sessions--enclosing-section 'rsr/agent-session-row))
-              (session (and row (rsr/agent-sessions--session-for-id
-                                 (oref row value)))))
-         (when session
-           (list (rsr/agent-sessions--links-scope session)
-                 (mapcar (lambda (link) (plist-get link :url))
-                         (rsr/agent-sessions--session-links session))
-                 (oref section value))))))))
+                   (rsr/agent-sessions--session-order-key session)))))))))
 
 (defun rsr/agent-sessions--merge-order (saved visible)
   "Splice the VISIBLE key order into SAVED, keeping absent keys in place.

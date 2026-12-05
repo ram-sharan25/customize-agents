@@ -120,14 +120,6 @@ more.")
   '((t :inherit shadow))
   "Face for a session row's trailing details: folder, `↳ from', branch.")
 
-(defface rsr/agent-session-file-name
-  '((t :inherit font-lock-function-name-face))
-  "Face for the name of a shared file.")
-
-(defface rsr/agent-session-file-label
-  '((t :inherit shadow))
-  "Face for the label after a shared file's name.")
-
 (defface rsr/agent-session-link-kind
   '((t :inherit font-lock-builtin-face))
   "Face for the kind label of a shared link.")

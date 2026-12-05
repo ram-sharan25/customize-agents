@@ -1239,8 +1239,7 @@ histories.  Run with the old database attached as `old'.")
 
 (ert-deftest rsr/agent-workspace-changeover-keeps-every-saved-version ()
   "Two closed agents of one folder sent the same file, each with versions of
-its own: the one inbox item they merge into reaches all of them, and its
-submission diff shows them."
+its own: the one inbox item they merge into reaches all of them."
   (rsr/agent-workspace-test--with-v3
       "INSERT INTO sessions (emacs_sid, agent_type, agent_sid, worktree, repo, label, title,
                       opened_at, closed_at, close_reason) VALUES
@@ -1267,26 +1266,7 @@ INSERT INTO shared_file_snapshots VALUES
       (should (equal "sid-g2" (cadr (car items))))
       (should (equal (list (list "session" "sid-g1" file))
                      (rsr/agent-attachments--snapshots (caar items))))
-      (should (eql 0 (rsr/agent-workspace-test--unreachable db backup)))
-      ;; Its submission diff goes through every version, newest first.
-      (let (shown)
-        (cl-letf (((symbol-function 'rsr/agent-sessions--file-at-point)
-                   (lambda ()
-                     (list (list :agent-session-id "sid-a1") file
-                           (list :id (caar items) :path file
-                                 :snapshot-key '("session" "sid-g2") :snapshot-path file))))
-                  ((symbol-function 'rsr/agent-sessions--set-visited) #'ignore)
-                  ((symbol-function 'pop-to-buffer)
-                   (lambda (buffer &rest _) (setq shown buffer))))
-          (rsr/agent-sessions-show-file-submission-diff))
-        (unwind-protect
-            (with-current-buffer shown
-              (goto-char (point-min))
-              (should (re-search-forward "^-v2" nil t))
-              (should (re-search-forward "^\\+v3" nil t))
-              (should (re-search-forward "^-v1" nil t))
-              (should (re-search-forward "^\\+v2" nil t)))
-          (kill-buffer shown))))))
+      (should (eql 0 (rsr/agent-workspace-test--unreachable db backup))))))
 
 (ert-deftest rsr/agent-workspace-changeover-stops-before-losing-a-version ()
   "A changeover that would leave a sent file's saved versions unreachable is

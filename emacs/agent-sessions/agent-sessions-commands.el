@@ -19,7 +19,7 @@
 
 (defun rsr/agent-sessions--note-target-at-point ()
   "Return (KEYS . LABEL) for the note-bearing thing at point, or nil.
-Point may be on a repo heading, a worktree heading or a session row — or inside
+Point may be on a workspace heading or a session row — or inside
 a note already rendered under one of those, which resolves to its parent so `e'
 re-edits the note point is sitting in."
   (let ((section (magit-current-section)))
@@ -30,23 +30,6 @@ re-edits the note point is sitting in."
        (let ((value (oref section value)))
          (cons (list (rsr/agent-sessions--workspace-note-key value))
                (or (plist-get value :name) "workspace"))))
-      ('rsr/agent-session-file
-       (let ((path (oref section value)))
-         (cons (list (rsr/agent-sessions--file-note-key path))
-               (file-name-nondirectory (directory-file-name path)))))
-      ('rsr/agent-session-link
-       (when-let* ((row (rsr/agent-sessions--enclosing-section
-                         'rsr/agent-session-row))
-                   (session (rsr/agent-sessions--session-for-id
-                             (oref row value)))
-                   (link (seq-find
-                          (lambda (candidate)
-                            (equal (plist-get candidate :url)
-                                   (oref section value)))
-                          (rsr/agent-sessions--session-links session))))
-         (cons (list (rsr/agent-sessions--link-note-key
-                      (plist-get link :url)))
-               (or (plist-get link :label) (plist-get link :url)))))
       ('rsr/agent-session-row
        (when-let* ((session (rsr/agent-sessions--session-for-id
                              (oref section value)))
@@ -84,59 +67,27 @@ note by hand is tedious, since \\[kill-line] only kills the line point is on."
                     "Note cleared for %s."
                   "Note saved for %s.")
                 label)))
-    (_ (message "Point is not on a repo, worktree, session, file, or link."))))
+    (_ (message "Point is not on a workspace or a session."))))
 
 (defun rsr/agent-sessions-copy-attachment ()
-  "Copy the shared file path, external URL or session link at point.
-On a session row the value is its `agent-session:' link, the one
-`org-store-link' would store, so it can be pasted into another terminal."
+  "Copy the `agent-session:' link of the session at point.
+It is the link `org-store-link' would store, so it can be pasted into another
+terminal."
   (interactive)
-  (let ((value (or (when-let ((link (rsr/agent-sessions--link-at-point)))
-                     (plist-get (nth 2 link) :url))
-                   (nth 1 (rsr/agent-sessions--file-at-point))
-                   (let ((org-store-link-plist nil))
-                     (and (rsr/agent-sessions--store-link-for
-                           (rsr/agent-sessions--session-at-point))
-                          (plist-get org-store-link-plist :link))))))
+  (let ((value (let ((org-store-link-plist nil))
+                 (and (rsr/agent-sessions--store-link-for
+                       (rsr/agent-sessions--session-at-point))
+                      (plist-get org-store-link-plist :link)))))
     (if value
         (progn
           (kill-new value)
           (message "Copied %s" value))
-      (message "No shared file, link or session at point."))))
+      (message "No session at point."))))
 
 (defun rsr/agent-sessions-kill ()
-  "Kill the session at point, or detach its shared file or link.
-Detaching drops only the dashboard pointer; files on disk and external targets
-are untouched."
+  "Kill the session at point; a not-running row is forgotten."
   (interactive)
-  (pcase (rsr/agent-sessions--link-at-point)
-    (`(,session ,url ,link)
-     (let ((ident (rsr/agent-sessions--neighbour-ident
-                   (rsr/agent-sessions--enclosing-section
-                    'rsr/agent-session-link))))
-       (if (rsr/agent-sessions--detach-link session url)
-           (progn
-             (rsr/agent-sessions--refresh)
-             (rsr/agent-sessions--goto-ident ident)
-             (message "Detached %s link."
-                      (or (plist-get link :label) (plist-get link :url))))
-         (message "Not attached to this session."))))
-    (_
-     (pcase (rsr/agent-sessions--file-at-point)
-       (`(,session ,path ,_file)
-        ;; Resolve the neighbour *before* detaching, while the row is still on
-        ;; screen to have neighbours at all.
-        (let ((ident (rsr/agent-sessions--neighbour-ident
-                      (rsr/agent-sessions--enclosing-section
-                       'rsr/agent-session-file))))
-          (if (rsr/agent-sessions--detach-file session path)
-              (progn
-                (rsr/agent-sessions--refresh)
-                (rsr/agent-sessions--goto-ident ident)
-                (message "Detached %s (the file on disk is untouched)."
-                         (file-name-nondirectory (directory-file-name path))))
-            (message "Not attached to this session."))))
-       (_ (rsr/agent-sessions--kill-session))))))
+  (rsr/agent-sessions--kill-session))
 
 (defun rsr/agent-sessions--kill-session ()
   "Kill the session at point and move to a neighboring session row.
@@ -179,34 +130,9 @@ A not-running row is forgotten: its record ends and its row goes."
 Gives the row the same highlight, `●' marker, sort priority and `N'/`P'
 reachability a hook-reported needs-attention has, for sessions you want to
 come back to yourself.  With a prefix argument (UNMARK), clear the mark.
-The mark also clears on its own once you focus the session's buffer.
-
-On a shared-file or external-link row this toggles the unopened highlight
-instead.  After marking an unread file read, move to the next file in the
-same session if there is one.  UNMARK always clears."
+The mark also clears on its own once you focus the session's buffer."
   (interactive "P")
-  (pcase (rsr/agent-sessions--link-at-point)
-    (`(,_session ,_kind ,link)
-     (let ((visited (or (and unmark t) (null (plist-get link :visited-at))))
-           (url (plist-get link :url)))
-       (rsr/agent-sessions--set-link-visited
-        (lambda (candidate) (equal (plist-get candidate :url) url)) visited)
-       (rsr/agent-sessions--refresh-all)
-       (message (if visited "Marked as read." "Marked as unread."))))
-    (_
-     (pcase (rsr/agent-sessions--file-at-point)
-       (`(,_session ,path ,file)
-        (let ((visited (or (and unmark t)
-                           (null (plist-get file :visited-at))))
-              (next-ident (rsr/agent-sessions--next-file-ident-at-point)))
-          (let ((changed (rsr/agent-sessions--set-visited
-                          (lambda (f) (equal (plist-get f :path) path))
-                          visited)))
-            (rsr/agent-sessions--refresh-all)
-            (when (and changed visited next-ident)
-              (rsr/agent-sessions--goto-ident next-ident)))
-          (message (if visited "Marked as read." "Marked as unread."))))
-       (_ (rsr/agent-sessions--mark-session-unread unmark))))))
+  (rsr/agent-sessions--mark-session-unread unmark))
 
 (defun rsr/agent-sessions--mark-session-unread (unmark)
   "Set or clear the unread mark on the session row at point."
@@ -312,15 +238,6 @@ or `codex fork' by hand)."
                  rsr/agent-sessions))
       (rsr/agent-sessions--refresh-all)
       (message "Detached from %s." (cdr parent))))))
-
-(defun rsr/agent-sessions-submission-diff-or-detach-parent ()
-  "Diff submitted file versions at point, or detach a session's fork parent.
-This keeps `D' contextual: file rows use the submitted-version history, while
-the existing session-row action remains available on every other row."
-  (interactive)
-  (if (rsr/agent-sessions--file-at-point)
-      (rsr/agent-sessions-show-file-submission-diff)
-    (rsr/agent-sessions-detach-parent)))
 
 (defun rsr/agent-sessions-edit-title ()
   "Edit the title of the session at point.
@@ -944,30 +861,6 @@ SESSION lacks the info to build a link."
                             (t (format "%s %s" agent (or title sid)))))
         t))))
 
-(defun rsr/agent-sessions--store-file-link (path)
-  "Store an Org `file:' link to PATH, described by its bare file name.
-Return non-nil on success.  A shared-file row is a pointer to a file, so the
-useful link is the ordinary one any other buffer would produce — not something
-that goes through this package.  The description is the file name alone,
-extension included: the row already sits under the session that shared it, and
-the path it came from is rarely what the surrounding prose wants to read."
-  (when (and path (not (string-empty-p path)))
-    (org-link-store-props
-     :type "file"
-     :link (concat "file:" (abbreviate-file-name path))
-     :description (file-name-nondirectory (directory-file-name path)))
-    t))
-
-(defun rsr/agent-sessions--store-external-link (link)
-  "Store shared external LINK as an ordinary HTTP(S) Org link."
-  (let ((url (plist-get link :url)))
-    (when (and url (not (string-empty-p url)))
-      (org-link-store-props
-       :type (if (string-prefix-p "https://" url) "https" "http")
-       :link url
-       :description (or (plist-get link :label) url))
-      t)))
-
 (defun rsr/agent-sessions--parse-session-link (link)
   "Return (AGENT SESSION-ID WORKTREE) parsed from LINK, or nil.
 LINK may include the `agent-session:' prefix or only its Org handler payload."
@@ -1009,19 +902,9 @@ type's; both types follow to the session or the shell."
 
 (defun rsr/agent-sessions--org-store-link (&optional _interactive)
   "Store a link for the dashboard row at point, or for the session around point.
-A shared file or external URL stores its ordinary link; a session row (or a
-terminal buffer) stores an `agent-session:' resume link for an agent and an
+A session row (or a terminal buffer) stores an `agent-session:' resume link for an agent and an
 `agent-terminal:' link for a shell."
   (cond
-   ((and (derived-mode-p 'rsr/agent-sessions-mode)
-         (rsr/agent-sessions--link-at-point))
-    (rsr/agent-sessions--store-external-link
-     (nth 2 (rsr/agent-sessions--link-at-point))))
-   ((and (derived-mode-p 'rsr/agent-sessions-mode)
-         (rsr/agent-sessions--file-at-point))
-    ;; Attachments are nested inside a session row, so resolve them first.
-    (rsr/agent-sessions--store-file-link
-     (nth 1 (rsr/agent-sessions--file-at-point))))
    (t
     (let ((terminal (current-buffer)))
       (rsr/agent-sessions--store-link-for

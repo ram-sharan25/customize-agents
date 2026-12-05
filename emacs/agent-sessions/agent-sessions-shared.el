@@ -80,13 +80,6 @@ naming its saved versions."
                              (rsr/agent-sessions--shared-files-table))
                             set))))))
 
-(defun rsr/agent-sessions--file-note-key (path)
-  "Note key for the shared file at PATH.
-Keyed on the path alone, not on path-plus-session: the note is about the file,
-and the same file handed to two sessions is still one thing to say something
-about."
-  (list "file" path))
-
 (defun rsr/agent-sessions--files-scope (session)
   "Manual-order scope for SESSION's shared files.
 Packed into the existing two scope columns as (\"files\" SESSION-KEY) rather
@@ -220,19 +213,6 @@ under the row's snapshot pair, so a row that has moved keeps them."
       (rsr/agent-sessions--shared-paths-invalidate)
       (seq-find (lambda (f) (eql id (plist-get f :id)))
                 (gethash (list "session" key) (rsr/agent-sessions--shared-files-table))))))
-
-(defun rsr/agent-sessions--detach-file (session path)
-  "Remove PATH from SESSION's shared files; return non-nil if it was attached.
-The file on disk is never touched — this drops the pointer to it, nothing more."
-  (let ((target (rsr/agent-sessions--canonical-target (concat "file:" path)))
-        removed)
-    (dolist (key (rsr/agent-sessions--member-keys session))
-      (dolist (row (rsr/agent-attachments--rows
-                    (list (rsr/agent-attachments--owner 'session key)) nil 'inbox))
-        (when (equal (plist-get row :target) target)
-          (rsr/agent-attachments--detach (plist-get row :id))
-          (setq removed t))))
-    removed))
 
 (defun rsr/agent-sessions--set-visited (match-fn visitedp)
   "Set the read state of every shared file MATCH-FN accepts.
@@ -407,86 +387,6 @@ channel back, so a failure has to be reported in the value, not signalled."
         (format "Shared %s" (abbreviate-file-name (expand-file-name path))))
     (user-error (error-message-string err))))
 
-(defun rsr/agent-sessions--shared-links-table ()
-  "Return the links attached to each owner, loading them once.
-A hash (OWNER-KIND OWNER-KEY) -> plists (:id :kind :url :label :shared-at
-:updated-at :visited-at), first attached first, of the plain attachments;
-an `issue' is the dashboard's \"linear\" kind."
-  (or rsr/agent-sessions--shared-links
-      (setq rsr/agent-sessions--shared-links
-            (let ((table (make-hash-table :test 'equal)))
-              (pcase-dolist
-                  (`(,id ,owner-kind ,owner-key ,kind ,url ,label ,shared ,updated ,visited)
-                   (sqlite-select
-                    (rsr/agent-sessions--db)
-                    "SELECT id, owner_kind, owner_key, kind, target, label, attached_at,
-                            updated_at, visited_at
-                       FROM attachments WHERE category = 'attachment'
-                      ORDER BY CAST(attached_at AS INTEGER), id"))
-                (let ((key (list owner-kind owner-key)))
-                  (puthash key
-                           (append (gethash key table)
-                                   (list (list :id id
-                                               :kind (if (equal kind "issue") "linear" kind)
-                                               :url url :label label
-                                               :shared-at (rsr/agent-sessions--attachment-time shared)
-                                               :updated-at (rsr/agent-sessions--attachment-time updated)
-                                               :visited-at (rsr/agent-sessions--attachment-time visited))))
-                           table)))
-              table))))
-
-(defun rsr/agent-sessions--link-note-key (url)
-  "Note key for the shared external link at URL."
-  (list "link" url))
-
-(defun rsr/agent-sessions--links-scope (session)
-  "Manual-order scope for SESSION's shared external links."
-  (list "links" (or (cadr (car (rsr/agent-sessions--session-note-keys session)))
-                    "?")))
-
-(defun rsr/agent-sessions--session-links (session)
-  "External links shared with SESSION, in display order."
-  (let ((table (rsr/agent-sessions--shared-links-table))
-        links)
-    (dolist (key (rsr/agent-sessions--member-keys session))
-      (setq links (append links (copy-sequence (gethash (list "session" key) table)))))
-    ;; The jump keeps its own kinds in the same table; the dashboard draws
-    ;; only the kinds it labels.
-    (setq links (seq-filter (lambda (link) (assoc (plist-get link :kind)
-                                                  rsr/agent-sessions--link-kind-labels))
-                            links))
-    (rsr/agent-sessions--apply-manual-order
-     (rsr/agent-sessions--links-scope session)
-     (lambda (link) (plist-get link :url))
-     (sort links (lambda (a b) (< (plist-get a :shared-at)
-                                  (plist-get b :shared-at)))))))
-
-(defun rsr/agent-sessions--detach-link (session url)
-  "Remove the link at URL from SESSION; return non-nil if attached."
-  (let (removed)
-    (dolist (key (rsr/agent-sessions--member-keys session))
-      (dolist (row (rsr/agent-attachments--rows
-                    (list (rsr/agent-attachments--owner 'session key)) nil 'attachment))
-        (when (equal (plist-get row :target) url)
-          (rsr/agent-attachments--detach (plist-get row :id))
-          (setq removed t))))
-    removed))
-
-(defun rsr/agent-sessions--set-link-visited (match-fn visitedp)
-  "Set visited state of every shared link accepted by MATCH-FN."
-  (let ((stamp (and visitedp (number-to-string (rsr/agent-sessions--now))))
-        changed)
-    (maphash
-     (lambda (_key links)
-       (dolist (link links)
-         (when (and (funcall match-fn link)
-                    (not (eq (null (plist-get link :visited-at)) (null stamp))))
-           (push (plist-get link :id) changed))))
-     (rsr/agent-sessions--shared-links-table))
-    (dolist (id changed)
-      (rsr/agent-attachments--set id 'visited_at stamp))
-    changed))
-
 ;;;###autoload
 (defun rsr/agent-sessions-share-link (session-id kind url &optional label
                                                 agent-session-id to)
@@ -590,41 +490,6 @@ printable status."
             (format "Folder %s: %s" kind path)
           reply))))))
 
-(defun rsr/agent-sessions--file-at-point ()
-  "Return (SESSION PATH FILE) for the shared-file row at point, or nil.
-Point may be on the row itself or inside a note rendered under it, which
-resolves to the file the note is about — the same courtesy
-`rsr/agent-sessions--note-target-at-point' extends."
-  (let ((section (magit-current-section)))
-    (when (and section (eq (oref section type) 'rsr/agent-session-note))
-      (setq section (oref section parent)))
-    (when (and section (eq (oref section type) 'rsr/agent-session-file))
-      (let* ((path (oref section value))
-             (row (rsr/agent-sessions--enclosing-section 'rsr/agent-session-row))
-             (session (and row (rsr/agent-sessions--session-for-id
-                                (oref row value)))))
-        (when session
-          (list session path
-                (seq-find (lambda (f) (equal (plist-get f :path) path))
-                          (rsr/agent-sessions--session-files session))))))))
-
-(defun rsr/agent-sessions--link-at-point ()
-  "Return (SESSION KIND LINK) for the shared-link row at point, or nil.
-Point may be on the link row or inside its note."
-  (let ((section (magit-current-section)))
-    (when (and section (eq (oref section type) 'rsr/agent-session-note))
-      (setq section (oref section parent)))
-    (when (and section (eq (oref section type) 'rsr/agent-session-link))
-      (let* ((url (oref section value))
-             (row (rsr/agent-sessions--enclosing-section 'rsr/agent-session-row))
-             (session (and row (rsr/agent-sessions--session-for-id
-                                (oref row value)))))
-        (when session
-          (list session url
-                (seq-find (lambda (link)
-                            (equal (plist-get link :url) url))
-                          (rsr/agent-sessions--session-links session))))))))
-
 (defun rsr/agent-sessions--linear-issue-id (url)
   "Return the issue identifier, such as \"EX-5\", in Linear URL, or nil."
   (when (string-match "/issue/\\([A-Za-z][A-Za-z0-9]*-[0-9]+\\)" url)
@@ -688,153 +553,6 @@ Every other link opens with `browse-url'."
            (rsr/agent-sessions--show-linear-heading url #'pop-to-buffer-same-window))
           (t (browse-url url)))))
 
-(defun rsr/agent-sessions--open-link-at-point (&optional linear-fn)
-  "Open the shared external link at point and clear its highlight.
-A Linear link goes to LINEAR-FN, called with its URL, when given; every
-other link opens with `browse-url'."
-  (pcase (rsr/agent-sessions--link-at-point)
-    (`(,_session ,_kind ,link)
-     (let ((url (plist-get link :url)))
-       (when (rsr/agent-sessions--set-link-visited
-              (lambda (candidate)
-                (equal (plist-get candidate :url) url))
-              t)
-         (rsr/agent-sessions--refresh-if-visible))
-       (rsr/agent-sessions--open-url url (plist-get link :kind) linear-fn)))))
-
-(defun rsr/agent-sessions--open-file-at-point (display-fn)
-  "Open the shared file at point with DISPLAY-FN, clearing its highlight.
-The refresh happens before DISPLAY-FN runs so the dashboard's point
-restoration is not competing with whatever DISPLAY-FN does to the windows."
-  (pcase (rsr/agent-sessions--file-at-point)
-    (`(,_session ,path ,_file)
-     (if (not (file-exists-p path))
-         (message "File no longer exists: %s" (abbreviate-file-name path))
-       (when (rsr/agent-sessions--set-visited
-              (lambda (f) (equal (plist-get f :path) path)) t)
-         (rsr/agent-sessions--refresh-if-visible))
-       (funcall display-fn (find-file-noselect path))))))
-
-(defun rsr/agent-sessions-show-file-diff ()
-  "Show the latest committed diff for the shared file at point, then mark it read.
-The Magit revision buffer is limited to that file.  If the file is outside a
-Git repository or has no committed history, leave its unread state unchanged."
-  (interactive)
-  (pcase (rsr/agent-sessions--file-at-point)
-    (`(,_session ,path ,_file)
-     (let* ((root (magit-toplevel (file-name-directory path)))
-            (relative (and root (file-relative-name path root)))
-            (default-directory (or root default-directory))
-            (commit (and root
-                         (magit-git-string "log" "-1" "--format=%H"
-                                           "--follow" "--" relative))))
-       (unless root
-         (user-error "File is not in a Git repository"))
-       (unless commit
-         (user-error "File has no committed diff"))
-       ;; Magit shows a diff with `display-buffer''s default, which splits
-       ;; the window beside the side-window dashboard; replace it instead.
-       (let ((display-buffer-overriding-action rsr/agent-sessions-other-window-action))
-         (magit-show-commit commit (car (magit-show-commit--arguments))
-                            (list relative)))
-       (when (rsr/agent-sessions--set-visited
-              (lambda (file) (equal (plist-get file :path) path)) t)
-         (rsr/agent-sessions--refresh-if-visible))))
-    (_ (message "No shared file at point."))))
-
-(defun rsr/agent-sessions--file-other-histories (file key path)
-  "The saved-version histories of FILE besides its own (KEY at PATH).
-Rows merged into FILE's inbox row left them (`rsr/agent-attachments--snapshots');
-each is a `rsr/agent-sessions--file-snapshot-row' plist."
-  (when-let ((id (plist-get file :id)))
-    (delq nil (mapcar (pcase-lambda (`(,kind ,other-key ,other-path))
-                        (unless (equal (list kind other-key other-path)
-                                       (append key (list path)))
-                          (rsr/agent-sessions--file-snapshot-row
-                           (list (list kind other-key)) other-path)))
-                      (rsr/agent-attachments--snapshots id)))))
-
-(defun rsr/agent-sessions--submitted-versions (histories)
-  "The saved copies of HISTORIES, oldest first: each history's previous copy
-then its current one, the histories in the order they were last saved."
-  (cl-mapcan (lambda (history)
-               (delq nil (list (plist-get history :previous-path)
-                               (plist-get history :current-path))))
-             (sort (copy-sequence histories)
-                   (lambda (a b) (< (or (plist-get a :updated-at) 0)
-                                    (or (plist-get b :updated-at) 0))))))
-
-(defun rsr/agent-sessions--diff-versions (versions buffer)
-  "Fill BUFFER with the diff of each of VERSIONS against the one after it,
-newest first; return BUFFER."
-  (let ((parts (cl-loop for (new old) on (reverse versions) while old
-                        collect (with-temp-buffer
-                                  (diff-no-select old new "-u" t (current-buffer))
-                                  (buffer-string)))))
-    (with-current-buffer buffer
-      (let ((inhibit-read-only t))
-        (erase-buffer)
-        (apply #'insert parts))
-      (diff-mode)
-      (setq buffer-read-only t)
-      (goto-char (point-min)))
-    buffer))
-
-(defun rsr/agent-sessions-show-file-submission-diff ()
-  "Show the diff between the latest two submissions of the file at point.
-A file sent by several sessions that merged into one inbox item keeps each
-one's versions: then every version is diffed against the next, newest first.
-Unlike `rsr/agent-sessions-show-file-diff', this compares cached copies made at
-share time and therefore works without Git and across uncommitted edits.  If
-the file predates snapshot support, save its current contents as the first
-snapshot instead.  Mark the file read only after a diff is successfully
-produced."
-  (interactive)
-  (pcase (rsr/agent-sessions--file-at-point)
-    (`(,session ,path ,file)
-     ;; The row names its versions; one sent before it did is looked up by
-     ;; the session's keys.
-     (let* ((keys (if (plist-get file :snapshot-key)
-                      (list (plist-get file :snapshot-key))
-                    (mapcar (lambda (key) (list "session" key))
-                            (rsr/agent-sessions--member-keys session))))
-            (snapshot-path (or (plist-get file :snapshot-path) path))
-            (snapshot (rsr/agent-sessions--file-snapshot-row keys snapshot-path)))
-       (if (not snapshot)
-           (progn
-             (unless (file-exists-p path)
-               (user-error "File no longer exists: %s"
-                           (abbreviate-file-name path)))
-             (rsr/agent-sessions--snapshot-file (car keys) snapshot-path path)
-             (when (plist-get file :id)
-               (rsr/agent-attachments--set-snapshot (plist-get file :id) (car (car keys))
-                                                    (cadr (car keys)) snapshot-path))
-             (message "Saved current file as its first submitted snapshot"))
-         (let* ((histories (cons snapshot
-                                 (rsr/agent-sessions--file-other-histories
-                                  file (plist-get snapshot :key) snapshot-path)))
-                (versions (rsr/agent-sessions--submitted-versions histories)))
-           (unless (cdr versions)
-             (user-error "File has only one submitted version"))
-           (unless (seq-every-p #'file-exists-p versions)
-             (user-error "Submitted-version cache is incomplete"))
-           (let* ((name (file-name-nondirectory path))
-                  (buffer-name (format "*Agent submission diff: %s*" name))
-                  (buffer (if (cdr histories)
-                              (rsr/agent-sessions--diff-versions
-                               versions (get-buffer-create buffer-name))
-                            (diff-no-select (car versions) (cadr versions) "-u" t
-                                            (get-buffer-create buffer-name)))))
-             (with-current-buffer buffer
-               (setq-local header-line-format
-                           (format "Submitted versions of %s"
-                                   (abbreviate-file-name path))))
-             (when (rsr/agent-sessions--set-visited
-                    (lambda (file) (equal (plist-get file :path) path)) t)
-               (rsr/agent-sessions--refresh-if-visible))
-             (pop-to-buffer buffer rsr/agent-sessions-other-window-action))))))
-    (_ (message "No shared file at point."))))
-
 (defface rsr/agent-session-file-unvisited
   '((t :inherit rsr/agent-session-needs-attention))
   "Face for a shared file not opened since the agent last shared it.
@@ -842,19 +560,9 @@ Inherits the needs-attention face deliberately: an unread file and a waiting
 session are the same claim on the user's attention, and the dashboard should
 not make them learn two highlights for it.")
 
-(defface rsr/agent-session-file
-  '((t :inherit default))
-  "Face for a shared file the user has already opened.")
-
 (defface rsr/agent-session-link-unvisited
   '((t :inherit rsr/agent-session-needs-attention))
   "Face for an external link not opened since the agent registered it.")
-
-(defface rsr/agent-session-link
-  '((t :inherit link :underline nil))
-  "Face for the URL of an external link the user has already opened.
-Only the URL carries it, and without `link''s underline: spread over the whole
-row, the underline ran from the left edge and read as a rule between rows.")
 
 (provide 'agent-sessions-shared)
 

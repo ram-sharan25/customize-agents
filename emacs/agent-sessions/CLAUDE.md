@@ -100,8 +100,7 @@ replaces the window beside the dashboard. Called from an ordinary window with
 no other beside it (a notification click, an Org link, a new terminal), its
 `inhibit-same-window` left nothing usable and Emacs split; the selected window
 is used then, and also when it already shows the buffer (otherwise a second
-copy appeared beside it). Only `o` and ace's `b`/`v` split. `d` and `D` use
-the same action, since Magit's and `pop-to-buffer`'s defaults split.
+copy appeared beside it). Only `o` and ace's `b`/`v` split.
 
 **The per-buffer id is the identity, not the agent's own session id.** Sessions
 sharing a worktree must still resolve to the right buffer, and the agent's own
@@ -996,34 +995,26 @@ it. The rows push onto `--row-status` like every other row, which is what makes
 `N`/`P` walk to them; see that variable's docstring for why status is recorded
 at render time rather than looked up.
 
-**Reading clears it, however the file was opened.** `RET` is the common path;
-`d` opens the newest commit touching the file in a Magit revision buffer
-filtered to that path, and clears it only after the diff opens successfully.
-The focus hook that already clears the `u` mark also matches the selected
-window's `buffer-file-truename` against the shared paths, so a file shared by
-one path and opened by another still counts as read. That hook runs at every
-buffer switch, so the check is a set lookup and is gated on the database being
-already open — which it is whenever a terminal has ever existed, and is not in
-an Emacs with no sessions.
+**Reading clears it, however the file was opened.** Opening an item from the
+list stamps it. The focus hook that already clears the `u` mark also matches
+the selected window's `buffer-file-truename` against the shared paths, so a
+file shared by one path and opened by another still counts as read. That hook
+runs at every buffer switch, so the check is a set lookup and is gated on the
+database being already open — which it is whenever a terminal has ever existed,
+and is not in an Emacs with no sessions. The dashboard draws no file or link
+rows, so its `d`, `V`, and the file and link branches of `k`, `w`, `u`, `v`,
+`RET` and `D` are gone; `D` on a row only forgets a fork parent.
 
-**`u` toggles here, where on a session it sets.** Both directions are wanted
-for an attachment — lighting one up to re-read, and dismissing one you have
-decided not to read at all — and an attachment row, unlike a session, has
-somewhere to read its current state back from. `RET` and `v` browse an external
-link, and `k` detaches it without affecting the remote issue or pull request.
-
-**A Linear link opens in Emacs first, the app second, the browser last.** `RET`
-jumps to the issue's heading in `rsr/agent-sessions-linear-org-file` (the
+**A Linear link opens in Emacs first, the app second, the browser last.** Opening
+it from the list (`rsr/agent-sessions--open-url`) jumps to the issue's heading in `rsr/agent-sessions-linear-org-file` (the
 `linear.org` that linear-emacs pulls into), matched on the `ID-LINEAR`
 property against the identifier in the URL — not the URL itself, because the
-pulled `:LINK:` drops the workspace segment the shared URL carries. `v` shows
-that heading in another window. You are in Emacs when you press `RET`, and the
+pulled `:LINK:` drops the workspace segment the shared URL carries. You are in Emacs when you open it, and the
 heading already carries the description and state, so staying is the cheap
 default. The file is a snapshot of issues assigned to the user as of the last
 pull, so a miss is normal, not an error: a ticket that is not there opens in
-`rsr/agent-sessions-linear-app`. `V` is the way out of Emacs, so it always
-opens the app, even when the heading exists. Without the app — nil, not
-installed, or not macOS — both fall to `browse-url`. agent-sessions reads the
+`rsr/agent-sessions-linear-app`. Without the app — nil, not
+installed, or not macOS — it falls to `browse-url`. agent-sessions reads the
 Org file directly and never requires linear-emacs, so the jump works in an
 Emacs that has not loaded it, and a missing file only costs the jump.
 
@@ -1223,8 +1214,9 @@ keeps them. When rows that each had versions merge into one (two agents of a
 folder sent the same file and both passed up, or the changeover merged two
 spellings), the newest history stays the row's own, the one a new send adds
 to, and every other is kept in `attachment_snapshots` beside it, so no sent
-version becomes unreachable; a trigger drops them with the row. `D` then
-diffs every saved version against the next, newest first.
+version becomes unreachable; a trigger drops them with the row. Nothing
+diffs them since the dashboard's file rows went; `rsr/agent-attachments--snapshots`
+reads them.
 
 **The current workspace is shown in the mode line.** Setup loads the id
 from SQLite and installs one mode-line entry; redisplay reads a cached name.
@@ -1311,9 +1303,9 @@ view so no agent goes quiet at once.
 
 **The old functions are adapters until their callers move.**
 `--session-files`, `--share-file`,
-`--session-folder-paths` (the restore picker's detail line still reads it), `--detach-*`, `--set-*visited`, the `--shared-*-table`
-caches and `--folder-for-session` keep their signatures and return shapes
-over the new store. `--share-link` is gone: the CLI's `rsr/agent-sessions-share-*`
+`--session-folder-paths` (the restore picker's detail line still reads it), `--set-visited`, `--shared-files-table`
+and `--folder-for-session` keep their signatures and return shapes
+over the new store. `--share-link`, `--detach-file`, `--detach-link`, `--set-link-visited`, `--shared-links-table`, `--session-links`, `--file-at-point` and `--link-at-point` are gone, with the dashboard's file and link row branches (nothing draws those rows): the CLI's `rsr/agent-sessions-share-*`
 entry points go through `rsr/agent-sessions-share-attach` (and
 `--attach-to`, which writes the row); `--share-file` stays as the step of that
 function that saves a sent file's versions. Historical records without a terminal
@@ -1405,8 +1397,8 @@ comes with it).
 (`--before-jump`), calls the kind's opener, and only then sets `visited_at` (and
 `read_at` for an unread inbox row), so a `C-g` in the opener, or a target found
 missing, marks nothing. A missing target says so and opens nothing. A link opens
-through `rsr/agent-sessions--open-url`, the same function the dashboard's `RET`
-on a link row uses: a Linear issue to its Org heading, else the app, else the
+through `rsr/agent-sessions--open-url`, the same function the dashboard's
+`RET` on an issue or pr attachment uses: a Linear issue to its Org heading, else the app, else the
 browser.
 
 **A picker per kind, all through one reader.** `rsr/agent-attachments--pick

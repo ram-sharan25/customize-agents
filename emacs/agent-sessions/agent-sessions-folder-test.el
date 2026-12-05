@@ -95,8 +95,7 @@
            (rsr/agent-sessions-icons nil)
            (rsr/agent-sessions--states nil)
            (rsr/agent-sessions--notes nil)
-           (rsr/agent-sessions--shared-files nil)
-           (rsr/agent-sessions--shared-links nil))
+           (rsr/agent-sessions--shared-files nil))
       (unwind-protect
           (let* ((ws (rsr/agent-workspace--create "sample-repo" root))
                  (folder (rsr/agent-sessions--folder-create "Tasks" ws))
@@ -480,7 +479,6 @@ reattaches, each giving it a new dashboard id."
            (rsr/agent-sessions (make-hash-table :test 'equal))
            (rsr/agent-session-id->buffer (make-hash-table :test 'equal))
            (rsr/agent-sessions--shared-files nil)
-           (rsr/agent-sessions--shared-links nil)
            (rsr/agent-sessions-file-snapshot-directory (make-temp-file "snapshots-" t))
            ;; Never the user's keel: nothing here may reach a real owner.
            (rsr/agent-keel-socket "/nonexistent-keel-dir/none.sock"))
@@ -506,8 +504,11 @@ reattaches, each giving it a new dashboard id."
               (should (equal (plist-get folder :id)
                              (rsr/agent-sessions--folder-for-session session)))
               (should (equal '("https://example.com/pull/1")
-                             (mapcar (lambda (l) (plist-get l :url))
-                                     (rsr/agent-sessions--session-links session))))
+                             (mapcar (lambda (row) (plist-get row :target))
+                                     (rsr/agent-attachments--rows
+                                      (list (rsr/agent-attachments--owner
+                                             'session "keel:own-1"))
+                                      nil 'attachment))))
               (should (equal (list file)
                              (mapcar (lambda (f) (plist-get f :path))
                                      (rsr/agent-sessions--session-files session)))))

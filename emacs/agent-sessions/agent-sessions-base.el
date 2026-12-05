@@ -901,13 +901,6 @@ it whenever the file table changes.")
     ("pr" . "PR"))
   "Supported external link kinds and their dashboard labels.")
 
-(defvar rsr/agent-sessions--shared-links nil
-  "Hash table KEY -> list of shared-link plists, or nil before first load.
-A KEY is the same durable session identity used by notes and shared files.
-Each plist is (:kind K :url U :label L :shared-at TS :updated-at TS
-:visited-at TS-or-nil).  A session can have multiple links of each kind;
-the data is backed by the `shared_links' table.")
-
 ;;;; Registered folders (`emacs-share folder plans|code PATH')
 
 (defvar rsr/agent-sessions--registered-folders nil
@@ -929,9 +922,6 @@ missing file, sends every Linear link to `rsr/agent-sessions-linear-app'."
   "Linear desktop app that opens Linear links not found in Org.
 nil, or an app that is not installed, opens them with `browse-url'."
   :type '(choice directory (const :tag "Browser" nil)))
-
-(defvar rsr/agent-sessions--attachment-width 28
-  "Name column width for file and link rows; bound per session when rendering.")
 
 (defvar-local rsr/agent-sessions--overview-level nil
   "Current Shift+TAB level, from 0 (repos only) to the deepest open level.")

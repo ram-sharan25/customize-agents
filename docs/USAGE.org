@@ -45,18 +45,16 @@ From =rsr/agent-sessions-mode-map= (=agent-sessions.el=) and the four keys =agen
 |---------------+----------------------------------------------------------------------------------------------|
 | =RET=         | Row: show its terminal beside the dashboard.  Workspace heading: switch to that workspace and restore its screen.  Folder heading: nothing. |
 | =o=           | Like =RET=, but always pick a window with ace-window (a single window beside the dashboard is split for you; with several, ace-window's =b= or =v= splits the one you pick).  A split set comes with its member. |
-| =v=           | Show the row's terminal or the attachment at point in another window, without selecting it. |
-| =V=           | Show it, or open a link or a shared HTML file in the browser (a Linear link in the Linear app). |
-| =d=           | On a shared file: the last commit that touched it, in Magit; marks it read.                 |
-| =D=           | On a shared file: diff its submitted versions.  On a row: forget its fork parent.            |
-| =w=           | Copy the attachment's path or URL; on a row, its =agent-session:= link (an agent) or =agent-terminal:= link (a shell). |
-| =k=           | Row: kill its terminal (asks; see [[*Panes and the =C-b= keys][Panes]]).  Not-running row: forget it, without asking (a restart of it still waiting is cancelled).  Attachment: detach it from the dashboard; the file or link is untouched. |
+| =v=           | Show the row's terminal in another window, without selecting it.                             |
+| =D=           | On a row: forget its fork parent.                                                            |
+| =w=           | On a row, copy its =agent-session:= link (an agent) or =agent-terminal:= link (a shell).     |
+| =k=           | Row: kill its terminal (asks; see [[*Panes and the =C-b= keys][Panes]]).  Not-running row: forget it, without asking (a restart of it still waiting is cancelled). |
 | =b=           | Branch (fork) the session at point into a new terminal (Claude, Codex, Pi).                  |
 | =B=           | Record by hand which session this one was branched from.                                     |
 | =t=           | Cycle the workflow state: TODO, PLANNING, PLAN-REVIEW, IMPLEMENTING, IMPL-REVIEW, PR-OPEN, AUTOFIX, REVIEW, DONE, BLOCKED, LEARN, none. |
 | =SPC=         | Edit the row's title.                                                                         |
-| =u=, =m=      | Row: mark it as needing you.  Attachment: toggle read.                                       |
-| =e=           | Edit the note on the repository heading, session row, file or link at point (not on a folder heading).  =C-j= adds a line. |
+| =u=, =m=      | Row: mark it as needing you.                                                                 |
+| =e=           | Edit the note on the workspace heading or session row at point (not on a folder heading).  =C-j= adds a line. |
 | =F=           | Row (running or stopped): move it (and its attachments) across workspaces and folders, or create a =<Workspace> / new folder…=.  Folder heading: rename or delete it.  Workspace heading: rename the workspace. |
 | =W=           | Toggle the workspace at point in or out of the working view (= [view]=).                               |
 | =+=           | New shell placed from point (see above).                                                     |
@@ -84,7 +82,6 @@ More: prefix arguments and fine print.
 | =C-u e=       | delete the note without asking                                                   |
 | =C-u Z=       | start the other agent (Claude or Pi); =rsr/agent-sessions-worktree-agent=, when set, overrides the default |
 | =C-u +=       | ask which worktree on a folder heading whose rows share one                      |
-| =D= on a file | the first press on a file with no earlier snapshot saves its contents as the first version; a diff needs two submitted versions |
 | =C-u M-x rsr/agent-keel-terminal= | a plain ghostel shell, without keel                          |
 
 Inherited from =magit-section-mode=: =TAB= folds the section at point, =C-TAB= / =M-TAB= cycle, =1= to =4= show that many levels, =^= goes to the parent section, =<= and =>= to the top and bottom, =DEL= scrolls back, =q= closes the window.
@@ -281,7 +278,7 @@ Run by an agent (or you) inside a dashboard terminal:
 | =emacs-share attach KIND TARGET [LABEL] --to ID=   | the same as an unread inbox item of session ID (a terminal id or agent id); a file has its versions kept. |
 | =emacs-share file PLAN.md "plan for review"=       | a highlighted inbox line under the session's row; =RET= opens it and clears the highlight.  Sharing the same path again highlights it again without moving it.  Always inbox, with or without =--to=: this is the hand-over verb. |
 | =emacs-share file --to ID FILE "why"=              | the same, under another session's row                                  |
-| =emacs-share link pr URL [LABEL]=, =link linear URL= | an =issue= or =pr= attachment of the session; add =--to ID= to send it as an unread inbox item; =RET= or =V= opens it |
+| =emacs-share link pr URL [LABEL]=, =link linear URL= | an =issue= or =pr= attachment of the session; add =--to ID= to send it as an unread inbox item; =RET= in the attachments list opens it |
 | =emacs-share state IMPLEMENTING=, =state --clear=  | the row's workflow state changes (a state not in the =t= list is refused) |
 | =emacs-share folder plans DIR=, =folder code DIR=  | a =plan= attachment, or a =codebase=, =worktree= (at a checkout's root) or =file= attachment; attaching a plan makes it the session's plan, and the older ones stay attached |
 | =emacs-share history=                              | prints what earlier workspaces of this workspace's name held, oldest first: =ENDED=, owner, kind, label and target separated by tabs, and a =folder NAME= line per folder; =No history= when there is none |

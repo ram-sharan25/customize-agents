@@ -2425,8 +2425,7 @@ row, closed by a crash.  `rsr/agent-keel-test--reconcile' makes it lost."
         (rsr/agent-keel-test--with-dashboard
           (let ((rsr/agent-sessions--notes nil)
                 (rsr/agent-sessions--states nil)
-                (rsr/agent-sessions--shared-files nil)
-                (rsr/agent-sessions--shared-links nil))
+                (rsr/agent-sessions--shared-files nil))
             (rsr/agent-keel-list)
             (rsr/agent-keel-test--lost-terminal "o-s" "/private/tmp"
               :title "dev-server" :worktree "/private/tmp" :repo "/private/tmp")
