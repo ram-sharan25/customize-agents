@@ -803,6 +803,77 @@ INSERT INTO shared_file_snapshots VALUES
                 (sqlite-close old))))
         (sqlite-close writer)))))
 
+(defun rsr/agent-workspace-test--additive (file sql places)
+  "Give the schema-3 database FILE the additive schema-4 tables, then SQL.
+That is what the code between Tasks 6 and 8 left in a database it opened."
+  (let ((db (sqlite-open file)))
+    (unwind-protect
+        (progn
+          (dolist (statement rsr/agent-sessions--db-schema)
+            (sqlite-execute db statement))
+          (dolist (statement (rsr/agent-workspace-test--sql sql places))
+            (sqlite-execute db statement)))
+      (sqlite-close db))))
+
+(ert-deftest rsr/agent-workspace-changeover-reconciles-existing-rows ()
+  "Rows the additive schema already holds are merged with the old ones, not
+kept over them: the old folder of a member, the newer label and the saved
+versions of a sent file.  An assignment to a folder that is gone leaves a
+running agent in no folder."
+  (rsr/agent-workspace-test--with-v3
+      "INSERT INTO sessions (emacs_sid, agent_type, agent_sid, worktree, repo, label, title, opened_at)
+  VALUES ('@PID@-4', 'claude', 'sid-a3', '@ROOT@', '@ROOT@', 'main (main)', 'Agent three', 130);
+INSERT INTO keel_terminals (owner_id, id, group_name, cwd, updated_at, ended)
+  VALUES ('own-a3', '@PID@-4', 'repo', '@ROOT@', 125, 0);
+INSERT INTO session_folders VALUES ('sid-a3', 99), ('sid-nobody', 98);
+"
+    (rsr/agent-workspace-test--additive
+     rsr/agent-sessions-db-file
+     "INSERT INTO workspaces (id, name, home, created_at, used_at, used_seq)
+  VALUES (1, 'repo', '@ROOT@', '1', '1', 1);
+INSERT INTO members VALUES ('sid-a1', 1, NULL, '1'), ('sid-a3', 1, NULL, '1');
+INSERT INTO attachments (owner_kind, owner_key, workspace_id, kind, target, label, category,
+                         attached_at, updated_at)
+  VALUES ('session', 'sid-a2', 1, 'file', 'file:@FILE@', 'stale', 'inbox', '50', '50');
+"
+     places)
+    (let* ((db (rsr/agent-sessions--db))
+           (root (rsr/agent-workspace-test--place "@ROOT@" places))
+           (file (rsr/agent-workspace-test--place "@FILE@" places))
+           (w (plist-get (rsr/agent-workspace--by-home root) :id)))
+      (should (equal "4" (rsr/agent-sessions--meta-get db "schema_version")))
+      ;; The workspace that was there is the repository's, under its own name.
+      (should (eql 1 w))
+      (should (equal "repo" (plist-get (rsr/agent-workspace--get w) :name)))
+      (should-not (seq-find (lambda (m) (string-match-p "renamed" m)) messages))
+      (should (equal (list :key "sid-a1" :workspace-id w :folder-id 1)
+                     (rsr/agent-workspace--member "sid-a1")))
+      (should (equal (list :key "sid-a3" :workspace-id w :folder-id nil)
+                     (rsr/agent-workspace--member "sid-a3")))
+      (should (equal (list (list "findings" nil "session" "sid-a2" file))
+                     (sqlite-select db "SELECT label, read_at, snapshot_kind, snapshot_key,
+                                               snapshot_path
+                                          FROM attachments WHERE category = 'inbox'"))))))
+
+(ert-deftest rsr/agent-workspace-changeover-counts-each-old-row ()
+  "Two ledger entries for one old row do not hide another row's loss."
+  (rsr/agent-workspace-test--with-v3 nil
+    (let (warnings)
+      (cl-letf* ((attach (symbol-function 'rsr/agent-sessions--cv-attachments))
+                 ((symbol-function 'rsr/agent-sessions--cv-attachments)
+                  (lambda (cv candidates)
+                    (funcall attach cv candidates)
+                    (let ((entries (gethash "shared_links" (gethash 'ledger cv))))
+                      (setcar (car entries) (car (cadr entries))))))
+                 ((symbol-function 'display-warning)
+                  (lambda (_type text &rest _) (push text warnings))))
+        (ignore-errors (rsr/agent-sessions--db)))
+      (should (string-match-p "shared_links" (car warnings)))
+      (let ((db (rsr/agent-workspace-test--open-read-only rsr/agent-sessions-db-file)))
+        (unwind-protect
+            (should (equal "3" (rsr/agent-sessions--meta-get db "schema_version")))
+          (sqlite-close db))))))
+
 (ert-deftest rsr/agent-workspace-changeover-error-leaves-the-database-at-3 ()
   (rsr/agent-workspace-test--with-v3 nil
     (let ((calls 0) warnings before)

@@ -570,16 +570,24 @@ every repository of the log, of a member, of a folder and of CANDIDATES."
     (dolist (repo repos)
       (let* ((base (rsr/agent-sessions--repo-name repo))
              (live (rsr/agent-sessions--cv-live-p cv repo))
-             (name (if (or (member base names) (and live (member base taken)))
-                       (rsr/agent-sessions--workspace-name-variant base repo)
-                     base))
+             ;; A live workspace already at this home (made by the additive
+             ;; schema) is this repository's, under the name it has.
+             (existing (and live (caar (sqlite-select
+                                        db "SELECT name FROM workspaces
+                                             WHERE home = ? AND ended_at IS NULL"
+                                        (list repo)))))
+             (name (cond (existing existing)
+                         ((or (member base names) (and live (member base taken)))
+                          (rsr/agent-sessions--workspace-name-variant base repo))
+                         (t base)))
              (n 1))
-        (while (or (member name names) (and live (member name taken)))
-          (setq name (format "%s %d" (rsr/agent-sessions--workspace-name-variant base repo)
-                             (cl-incf n))))
+        (unless existing
+          (while (or (member name names) (and live (member name taken)))
+            (setq name (format "%s %d" (rsr/agent-sessions--workspace-name-variant base repo)
+                               (cl-incf n))))
+          (unless (equal name base)
+            (push (cons repo name) (gethash 'renames cv))))
         (push name names)
-        (unless (equal name base)
-          (push (cons repo name) (gethash 'renames cv)))
         (push (list repo name live) groups)))
     ;; Made least recently used first, so `used_seq' orders them by use.
     (dolist (group (sort (nreverse groups)
@@ -642,11 +650,14 @@ every repository of the log, of a member, of a folder and of CANDIDATES."
           (push (list id 'folder new) (gethash "folders" (gethash 'ledger cv))))))))
 
 (defun rsr/agent-sessions--cv-members (cv)
-  "A member row for every live terminal, with its folder when it has one there."
+  "A member row for every live terminal, with its folder when it has one there.
+A member row the additive schema already holds takes the old placement: it is
+what the dashboard showed."
   (let* ((db (gethash 'db cv))
          (now (gethash 'now cv))
          (map (gethash 'folder-map cv))
          (folder-ws (gethash 'folder-ws cv))
+         (placed (gethash 'placed cv))
          (ledger (gethash 'ledger cv))
          (folders (make-hash-table :test 'equal)))
     (pcase-dolist (`(,sid ,folder) (sqlite-select db "SELECT agent_sid, folder_id FROM session_folders"))
@@ -657,19 +668,21 @@ every repository of the log, of a member, of a folder and of CANDIDATES."
               (folder (gethash key folders))
               (folder (and folder (eql ws (gethash folder folder-ws)) folder)))
          (sqlite-execute db "INSERT INTO members (key, workspace_id, folder_id, added_at)
-                             VALUES (?, ?, ?, ?) ON CONFLICT(key) DO NOTHING"
-                         (list key ws folder now))))
+                             VALUES (?, ?, ?, ?)
+                             ON CONFLICT(key) DO UPDATE
+                               SET workspace_id = excluded.workspace_id,
+                                   folder_id = excluded.folder_id"
+                         (list key ws folder now))
+         (puthash key (list ws folder) placed)))
      (gethash 'members cv))
-    ;; Every assignment is accounted for, whether or not it made a member's folder.
+    ;; Every assignment is accounted for: a running agent's is its member's
+    ;; folder (none for a folder that is gone, as the dashboard showed it);
+    ;; one of an agent not running makes no member (R2).
     (pcase-dolist (`(,sid ,folder) (sqlite-select db "SELECT agent_sid, folder_id FROM session_folders"))
       (push (list sid
-                  (cond ((not (gethash folder map)) 'no-folder)
-                        ((not (gethash sid (gethash 'members cv))) 'not-running)
-                        ((eql (gethash folder map)
-                              (caar (sqlite-select db "SELECT folder_id FROM members WHERE key = ?"
-                                                   (list sid))))
-                         'member)
-                        (t 'other-workspace)))
+                  (cond ((not (gethash sid (gethash 'members cv))) 'not-running)
+                        ((eql (gethash folder map) (cadr (gethash sid placed))) 'member)
+                        (t 'unplaced)))
             (gethash "session_folders" ledger)))))
 
 (defun rsr/agent-sessions--cv-owner (cv dest)
@@ -715,38 +728,72 @@ versions are its own (:snapshot), and every other history is kept with it
           :snapshot (car snapshots)
           :snapshots (cdr snapshots))))
 
+(defun rsr/agent-sessions--cv-existing (db owner target category)
+  "The attachment of OWNER at TARGET in CATEGORY the additive schema already
+holds, as a candidate to merge with the old rows (losing a tie to them), or nil."
+  (pcase-let ((`(,id ,kind ,label ,generated ,from ,read ,attached ,updated ,visited
+                     ,snap-kind ,snap-key ,snap-path)
+               (car (sqlite-select db "SELECT id, kind, label, label_generated, from_key, read_at,
+                                              attached_at, updated_at, visited_at,
+                                              snapshot_kind, snapshot_key, snapshot_path
+                                         FROM attachments WHERE owner_kind = ? AND owner_key = ?
+                                          AND target = ? AND category = ?"
+                                   (list (car owner) (cadr owner) target category)))))
+    (when id
+      (list :existing id :source -1 :kind kind :category category
+            :label label :generated generated :from from
+            :read (rsr/agent-sessions--cv-number read)
+            :attached (rsr/agent-sessions--cv-number attached)
+            :updated (rsr/agent-sessions--cv-number updated)
+            :visited (rsr/agent-sessions--cv-number visited)
+            :snapshot (and snap-key (list snap-kind snap-key snap-path))))))
+
+(defun rsr/agent-sessions--cv-number (value)
+  "VALUE, a time kept in a TEXT column, as a number; nil stays nil."
+  (and value (if (numberp value) value (string-to-number value))))
+
 (defun rsr/agent-sessions--changeover-insert (db owner target category row)
   "Write attachment ROW of OWNER (KIND KEY WORKSPACE) at TARGET in CATEGORY; return its id.
-An identical row already there (left by the additive schema) is kept, and
-every saved-version history of ROW that is not its own becomes one of its
-others."
+ROW is the merge of the old rows and, when the additive schema already held
+one there (:existing), of that row, which it replaces.  Every saved-version
+history of ROW that is not its own becomes one of its others."
   (pcase-let ((`(,kind ,key ,ws) owner)
-              (`(,snap-kind ,snap-key ,snap-path) (plist-get row :snapshot)))
-    (sqlite-execute db "INSERT INTO attachments
-                          (owner_kind, owner_key, workspace_id, kind, target, label, category,
-                           from_key, read_at, attached_at, updated_at, visited_at,
-                           snapshot_kind, snapshot_key, snapshot_path, label_generated)
-                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                        ON CONFLICT(owner_kind, owner_key, target, category) DO NOTHING"
-                    (list kind key ws (plist-get row :kind) target (plist-get row :label) category
-                          (plist-get row :from) (plist-get row :read) (plist-get row :attached)
-                          (plist-get row :updated) (plist-get row :visited)
-                          snap-kind snap-key snap-path (plist-get row :generated)))
-    (pcase-let ((`(,id ,own-kind ,own-key ,own-path)
-                 (car (sqlite-select db "SELECT id, snapshot_kind, snapshot_key, snapshot_path
-                                           FROM attachments WHERE owner_kind = ? AND owner_key = ?
-                                            AND target = ? AND category = ?"
-                                     (list kind key target category)))))
-      (dolist (snapshot (cons (plist-get row :snapshot) (plist-get row :snapshots)))
-        (when (and snapshot (not (equal snapshot (list own-kind own-key own-path))))
-          (sqlite-execute db "INSERT OR IGNORE INTO attachment_snapshots VALUES (?, ?, ?, ?)"
-                          (cons id snapshot))))
+              (`(,snap-kind ,snap-key ,snap-path) (plist-get row :snapshot))
+              (existing (plist-get row :existing)))
+    (sqlite-execute db (if existing
+                           "UPDATE attachments
+                               SET workspace_id = ?3, kind = ?4, label = ?6, from_key = ?8,
+                                   read_at = ?9, attached_at = ?10, updated_at = ?11,
+                                   visited_at = ?12, snapshot_kind = ?13, snapshot_key = ?14,
+                                   snapshot_path = ?15, label_generated = ?16
+                             WHERE id = ?17"
+                         "INSERT INTO attachments
+                            (owner_kind, owner_key, workspace_id, kind, target, label, category,
+                             from_key, read_at, attached_at, updated_at, visited_at,
+                             snapshot_kind, snapshot_key, snapshot_path, label_generated)
+                          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14,
+                                  ?15, ?16)")
+                    (append (list kind key ws (plist-get row :kind) target (plist-get row :label)
+                                  category (plist-get row :from) (plist-get row :read)
+                                  (plist-get row :attached) (plist-get row :updated)
+                                  (plist-get row :visited) snap-kind snap-key snap-path
+                                  (plist-get row :generated))
+                            (and existing (list existing))))
+    (let ((id (or existing (caar (sqlite-select db "SELECT last_insert_rowid()")))))
+      (dolist (snapshot (plist-get row :snapshots))
+        (sqlite-execute db "INSERT OR IGNORE INTO attachment_snapshots VALUES (?, ?, ?, ?)"
+                        (cons id snapshot)))
+      (sqlite-execute db "DELETE FROM attachment_snapshots
+                           WHERE attachment_id = ? AND kind IS ? AND key IS ? AND path IS ?"
+                      (list id snap-kind snap-key snap-path))
       id)))
 
 (defun rsr/agent-sessions--cv-attachments (cv candidates)
-  "Write CANDIDATES as attachments, merging those that are one thing on one owner."
+  "Write CANDIDATES as attachments, merging those that are one thing on one owner,
+and with the row the additive schema already holds there."
   (let ((db (gethash 'db cv))
         (ledger (gethash 'ledger cv))
+        (written (gethash 'written cv))
         (groups (make-hash-table :test 'equal))
         order)
     (dolist (c candidates)
@@ -755,29 +802,63 @@ others."
         (unless (gethash key groups) (push (cons key owner) order))
         (puthash key (cons c (gethash key groups)) groups)))
     (pcase-dolist (`(,key . ,owner) (nreverse order))
-      (let* ((group (sort (gethash key groups) #'rsr/agent-sessions--cv-later-p))
+      (let* ((existing (rsr/agent-sessions--cv-existing db owner (nth 2 key) (nth 3 key)))
+             (group (sort (append (and existing (list existing)) (gethash key groups))
+                          #'rsr/agent-sessions--cv-later-p))
+             (row (plist-put (rsr/agent-sessions--cv-merge group)
+                             :existing (plist-get existing :existing)))
              (id (rsr/agent-sessions--changeover-insert
-                  db owner (nth 2 key) (nth 3 key) (rsr/agent-sessions--cv-merge group))))
+                  db owner (nth 2 key) (nth 3 key) row)))
+        (puthash id (list (nth 2 owner) (plist-get row :label) (plist-get row :read)
+                          (plist-get row :snapshot))
+                 written)
         (dolist (c group)
-          (push (list (plist-get c :source) 'attachment id (car owner) (cadr owner))
-                (gethash (plist-get c :table) ledger)))))))
+          (when (plist-get c :table)
+            (push (list (plist-get c :source) 'attachment id (car owner) (cadr owner))
+                  (gethash (plist-get c :table) ledger))))))))
 
 (defun rsr/agent-sessions--cv-verify (cv)
-  "Signal unless every row of the old tables went somewhere that exists."
+  "Signal unless every row of the old tables went somewhere that exists and
+holds what was written there."
   (let ((db (gethash 'db cv))
         (ledger (gethash 'ledger cv)))
-    (dolist (table '("folders" "session_folders" "shared_links" "registered_folders" "shared_files"))
-      (let ((count (caar (sqlite-select db (format "SELECT COUNT(*) FROM %s" table))))
-            (accounted (length (gethash table ledger))))
-        (unless (= count accounted)
+    ;; Each old row by its own id, so two entries for one row hide nothing.
+    (pcase-dolist (`(,table ,column) '(("folders" "id") ("session_folders" "agent_sid")
+                                       ("shared_links" "rowid") ("registered_folders" "rowid")
+                                       ("shared_files" "rowid")))
+      (let* ((rows (mapcar #'car (sqlite-select db (format "SELECT %s FROM %s" column table))))
+             (entries (gethash table ledger))
+             (missing (seq-difference rows (mapcar #'car entries))))
+        (when (or missing (/= (length rows) (length entries)))
           (error "Changeover: %d of %d rows of %s unaccounted for"
-                 (- count accounted) count table))))
+                 (max (length missing) (abs (- (length rows) (length entries))))
+                 (length rows) table))))
+    (pcase-dolist (`(,sid ,status) (gethash "session_folders" ledger))
+      (when (eq status 'unplaced)
+        (error "Changeover: running agent %s did not reach its folder" sid)))
+    (maphash (lambda (key placed)
+               (unless (equal placed (car (sqlite-select db "SELECT workspace_id, folder_id
+                                                               FROM members WHERE key = ?"
+                                                         (list key))))
+                 (error "Changeover: terminal %s is not where it was" key)))
+             (gethash 'placed cv))
     (dolist (table '("shared_links" "registered_folders" "shared_files"))
       (pcase-dolist (`(,source attachment ,id ,kind ,key) (gethash table ledger))
         (unless (equal (list kind key)
                        (car (sqlite-select db "SELECT owner_kind, owner_key FROM attachments
                                                 WHERE id = ?" (list id))))
           (error "Changeover: row %s of %s did not reach %s %s" source table kind key))))
+    (maphash (lambda (id written)
+               (pcase-let ((`(,ws ,label ,read ,snapshot) written))
+                 (unless (equal (append (list ws label read) (or snapshot (list nil nil nil)))
+                                (car (sqlite-select db "SELECT workspace_id, label,
+                                                               CAST(read_at AS INTEGER),
+                                                               snapshot_kind, snapshot_key,
+                                                               snapshot_path
+                                                          FROM attachments WHERE id = ?"
+                                                    (list id))))
+                   (error "Changeover: attachment %s does not hold what was merged into it" id))))
+             (gethash 'written cv))
     ;; Every saved-version history a sent file had is reachable from the
     ;; attachment it became: as its own, or as one of its others.
     (pcase-dolist (`(,kind ,key ,path)
@@ -795,11 +876,7 @@ others."
                path kind key)))
     (pcase-dolist (`(,old folder ,new) (gethash "folders" ledger))
       (unless (sqlite-select db "SELECT 1 FROM folders_v4 WHERE id = ?" (list new))
-        (error "Changeover: folder %s did not reach folder %s" old new)))
-    (maphash (lambda (key _)
-               (unless (sqlite-select db "SELECT 1 FROM members WHERE key = ?" (list key))
-                 (error "Changeover: terminal %s has no member row" key)))
-             (gethash 'members cv))))
+        (error "Changeover: folder %s did not reach folder %s" old new)))))
 
 (defun rsr/agent-sessions--db-changeover (db)
   "Change DB from schema 3 to 4: repository groups become workspaces.
@@ -807,7 +884,8 @@ Runs inside the caller's transaction, on DB only; see the commentary above."
   (let ((cv (make-hash-table :test 'eq)))
     (puthash 'db db cv)
     (puthash 'now (rsr/agent-sessions--now) cv)
-    (dolist (table '(alive members aliases repos needed ws folder-map folder-ws old-folders))
+    (dolist (table '(alive members aliases repos needed ws folder-map folder-ws old-folders
+                     placed written))
       (puthash table (make-hash-table :test 'equal) cv))
     (puthash 'ledger (make-hash-table :test 'equal) cv)
     (rsr/agent-sessions--cv-live-terminals cv)
