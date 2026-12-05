@@ -1677,7 +1677,8 @@ With nothing of KIND at any level, offer to attach one to OWNER."
     (rsr/agent-attachments-list owner rsr/agent-attachments--kind rsr/agent-attachments--category)))
 
 (defun rsr/agent-attachments-visit ()
-  "Open the row at point, or go down into the level heading at point."
+  "Open the row at point, go down into the level heading at point, or fold the
+kind heading at point."
   (interactive)
   (if-let ((row (rsr/agent-attachments--section-value 'rsr/agent-attachments-row)))
       (let ((buf (current-buffer)))
@@ -1685,6 +1686,7 @@ With nothing of KIND at any level, offer to attach one to OWNER."
           (when (buffer-live-p buf)
             (with-current-buffer buf (rsr/agent-attachments--redraw-and-refresh)))))
     (if (and (not rsr/agent-attachments--history)
+             (not (eq (oref (magit-current-section) type) 'rsr/agent-attachments-kind))
              (rsr/agent-attachments--section-value 'rsr/agent-attachments-owner))
         (rsr/agent-attachments-down)
       (magit-section-toggle (magit-current-section)))))

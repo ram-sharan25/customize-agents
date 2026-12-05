@@ -1340,6 +1340,26 @@ agent A2 (\"sid2\") in F; `f' is F's owner, `a1' and `a2' the agents' owners."
       (should (string-match-p "Nothing of this kind here" (rsr/agent-attachments-test--list-text)))
       (should-not (string-match-p "Sent plan" (rsr/agent-attachments-test--list-text))))))
 
+(ert-deftest rsr/agent-attachments-list-ret-on-a-kind-heading-folds-it ()
+  (rsr/agent-attachments-test--with-tree
+    (let ((ws (rsr/agent-attachments--owner 'workspace w)))
+      (rsr/agent-attachments--attach a1 'plan "file:/zz/aplan/" "A1 plan")
+      (rsr/agent-attachments--attach ws 'plan "file:/zz/wplan/" "W plan")
+      (rsr/agent-attachments-list ws)
+      ;; The list owner's own kind heading, then a member's: each folds, and
+      ;; the list stays at its level.
+      (dolist (n '(1 2))
+        (with-current-buffer "*attachments*"
+          (goto-char (point-min))
+          (dotimes (_ n) (re-search-forward "^  plan (1)$"))
+          (beginning-of-line))
+        (let ((section (with-current-buffer "*attachments*" (magit-current-section))))
+          (should-not (oref section hidden))
+          (rsr/agent-attachments-test--press "RET")
+          (should (equal ws (buffer-local-value 'rsr/agent-attachments--owner
+                                                (get-buffer "*attachments*"))))
+          (should (oref section hidden)))))))
+
 (ert-deftest rsr/agent-attachments-list-plus-attaches-to-the-buffers-owner ()
   (rsr/agent-attachments-test--with-tree
     (rsr/agent-attachments-list f)

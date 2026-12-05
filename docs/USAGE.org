@@ -105,7 +105,7 @@ target that is gone is dimmed and marked "(missing)"; an inbox item shows
 
 | Key        | Does                                                                          |
 |------------+-------------------------------------------------------------------------------|
-| =RET=      | Row: open it (a link in Linear, the app or the browser; a file in this window; a terminal, showing just it).  Level heading: go down into it. |
+| =RET=      | Row: open it (a link in Linear, the app or the browser; a file in this window; a terminal, showing just it).  Level heading: go down into it.  Kind heading ("plan (2)"): fold it. |
 | =^= / =>=  | Up a level (agent to folder to workspace) / down into the heading or row's owner. |
 | =p c w a t g n i r f o= | Narrow to that kind (plan, codebase, worktree, agent, terminal, agenda, note, issue, pull request, file, other); again for everything. |
 | =b=        | Narrow to the inbox.                                                          |
