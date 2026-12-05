@@ -2928,6 +2928,46 @@ Each payload is camelCase with no event name, as agy sends it."
                          (get-buffer "*agent-sessions: working*")))
           (when (buffer-live-p b) (kill-buffer b)))))))
 
+(ert-deftest rsr/agent-sessions-working-view-M-n-moves-among-shown-workspaces ()
+  "`M-n' in the working view swaps with the next workspace shown, not a hidden one."
+  (rsr/agent-sessions-test--with-temp-db
+    (let* ((a (rsr/agent-workspace--create "WsA"))
+           (b (rsr/agent-workspace--create "WsB"))
+           (c (rsr/agent-workspace--create "WsC"))
+           (key #'rsr/agent-sessions--workspace-key)
+           (rsr/agent-sessions-display-side nil)
+           (rsr/agent-sessions-icons nil)
+           (rsr/agent-sessions-sort-by-activity nil)
+           (rsr/agent-sessions (make-hash-table :test 'equal)))
+      (rsr/agent-workspace--working-view-set a t)
+      (rsr/agent-workspace--working-view-set c t)
+      (let ((order (mapcar (lambda (id) (funcall key (list :id id))) (list c b a))))
+        (puthash rsr/agent-sessions--workspaces-scope order (rsr/agent-sessions--order-table))
+        (rsr/agent-sessions--order-write-group rsr/agent-sessions--workspaces-scope nil order))
+      (unwind-protect
+          (cl-letf (((symbol-function 'pop-to-buffer) #'ignore)
+                    ((symbol-function 'rsr/agent-sessions--live-entries) #'ignore))
+            (rsr/agent-sessions-working-view)
+            (with-current-buffer "*agent-sessions: working*"
+              (let ((shown (lambda () (seq-filter (lambda (l) (string-match-p "^Ws" l))
+                                                  (split-string (buffer-string) "\n")))))
+                (should (equal '("WsC" "WsA") (mapcar (lambda (l) (car (split-string l)))
+                                                      (funcall shown))))
+                (goto-char (point-min))
+                (search-forward "WsC")
+                (beginning-of-line)
+                (rsr/agent-sessions-move-down)
+                ;; The move shows: A now comes before C.
+                (should (equal '("WsA" "WsC") (mapcar (lambda (l) (car (split-string l)))
+                                                      (funcall shown))))))
+            ;; The hidden workspace keeps its slot between them.
+            (should (equal (mapcar (lambda (id) (funcall key (list :id id))) (list a b c))
+                           (gethash rsr/agent-sessions--workspaces-scope
+                                    (rsr/agent-sessions--order-table)))))
+        (dolist (buf (list (get-buffer rsr/agent-sessions-buffer-name)
+                           (get-buffer "*agent-sessions: working*")))
+          (when (buffer-live-p buf) (kill-buffer buf)))))))
+
 (ert-deftest rsr/agent-sessions-working-view-k-removes-in-both-buffers ()
   "Killing a row with `k' in the working view removes it from both dashboard buffers."
   (rsr/agent-sessions-test--with-temp-db

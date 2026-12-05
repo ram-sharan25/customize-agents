@@ -14,6 +14,9 @@
 (require 'agent-sessions-render)
 (require 'agent-workspace)
 
+(defvar-local rsr/agent-sessions--view-filter nil
+  "View filter for `rsr/agent-sessions--refresh': nil (all) or `working'.")
+
 (defun rsr/agent-sessions--session-at-point ()
   (let ((section (magit-current-section)))
     (and section (eq (oref section type) 'rsr/agent-session-row)
@@ -476,11 +479,17 @@ are exactly what the next render will order."
                                     nodes))))
     (pcase (and section (oref section type))
       ('rsr/agent-session-workspace
-       (list rsr/agent-sessions--workspaces-scope
-             (mapcar (lambda (n)
-                       (rsr/agent-sessions--workspace-key (plist-get n :workspace)))
-                     nodes)
-             wkey))
+       ;; The working view draws only its own workspaces: a swap with one it
+       ;; hides would look like no move.  `--merge-order' keeps the hidden
+       ;; ones' slots.
+       (let* ((working (eq rsr/agent-sessions--view-filter 'working))
+              (shown (and working (rsr/agent-workspace--working-view))))
+         (list rsr/agent-sessions--workspaces-scope
+               (cl-loop for n in nodes
+                        for w = (plist-get n :workspace)
+                        when (or (not working) (memq (plist-get w :id) shown))
+                        collect (rsr/agent-sessions--workspace-key w))
+               wkey)))
       ('rsr/agent-session-folder
        (when node
          (let ((folders (plist-get node :folders)))
@@ -651,9 +660,6 @@ folders and workspace names; `W' toggles working-view membership."
 ;; inherits `button-buffer-map', whose `forward-button' shadowed
 ;; `magit-section-toggle' ("No button").  Re-point it on every load.
 (set-keymap-parent rsr/agent-sessions-mode-map magit-section-mode-map)
-
-(defvar-local rsr/agent-sessions--view-filter nil
-  "View filter for `rsr/agent-sessions--refresh': nil (all) or `working'.")
 
 (defun rsr/agent-sessions--open-buffer (name &optional filter)
   "Open dashboard buffer NAME with view FILTER (nil or `working') and display it."
