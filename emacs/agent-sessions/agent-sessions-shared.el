@@ -251,6 +251,29 @@ Do not create a buffer for PATH, and never replace unsaved buffer changes."
   '(plan codebase worktree file agenda note)
   "The kinds whose target is a file or a directory on disk.")
 
+(defun rsr/agent-sessions--share-resolve-session (kind target)
+  "Resolve an `agent' or `terminal' TARGET of KIND to (KIND-SYMBOL . LINK).
+TARGET is read as a receiver is (`rsr/agent-sessions--session-for-address'),
+and the link is the one `C-c s A' stores for that session
+\(`rsr/agent-attachments--session-thing'): `agent-session:' for an agent,
+`agent-terminal:KEY' for a shell, so the same thing attached either way is one
+entry.  The kind is the session's own.  A well-formed link of a session that
+is not live stays as given (an agent that quit is still attachable, and
+opens by resuming); any other TARGET that names no live session is refused."
+  (let* ((session (condition-case nil
+                      (rsr/agent-sessions--session-for-address target)
+                    (user-error nil)))
+         (thing (and session (rsr/agent-attachments--session-thing session))))
+    (cond
+     (thing (cons (plist-get thing :kind) (plist-get thing :target)))
+     ((and (string-prefix-p "agent-session:" target)
+           (rsr/agent-sessions--parse-session-link target))
+      (pcase-let ((`(,agent ,sid ,dir) (rsr/agent-sessions--parse-session-link target)))
+        (cons 'agent (format "agent-session:%s::%s::%s" agent sid
+                             (file-name-as-directory dir)))))
+     ((string-prefix-p "agent-terminal:" target) (cons 'terminal target))
+     (t (user-error "No such %s: %s" kind target)))))
+
 (defun rsr/agent-sessions--share-resolve (kind target)
   "Resolve `emacs-share's KIND name and TARGET to (KIND-SYMBOL . TARGET).
 KIND is a registry kind (`rsr/agent-attachments-kinds') or one of the old
@@ -281,6 +304,8 @@ HTTP(S).  Signal `user-error' with the message the caller prints."
       (unless (string-match-p "\\`https?://[^[:space:]]+\\'" target)
         (user-error "Invalid link URL: %s" target))
       (cons kind target))
+     ((memq kind '(agent terminal))
+      (rsr/agent-sessions--share-resolve-session kind target))
      (t (cons kind target)))))
 
 (defun rsr/agent-sessions--attach-to (session kind target label category)

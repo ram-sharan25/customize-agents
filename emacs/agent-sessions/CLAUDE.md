@@ -930,7 +930,13 @@ an `agent-session:` link, an id an Emacs restart replaced (so a child's
 `$EMACS_AGENT_PARENT` still finds its parent) and a shell's `keel:OWNER-ID`
 key, for `file` as for `attach` and `link`; a receiver only `emacs-agent send`
 could resume is refused, since a thing sent there would sit in a row nobody
-runs. The rule that decides unread: *what an agent records is an attachment, what it
+runs. An `agent` or `terminal` target is read the same way and stored as `C-c s A`
+stores it (`rsr/agent-sessions--share-resolve-session`): `attach agent
+thread-2`, by terminal id or as the link, is the `agent-session:` row the key
+makes, and a shell by terminal id is `agent-terminal:keel:OWNER`, so the same
+thing attached either way is one entry; one that names no live session is
+refused ("No such agent: X"), unless it is already a well-formed link, which an
+agent that quit still is. The rule that decides unread: *what an agent records is an attachment, what it
 sends is inbox*. So `attach` and `link` without `--to` are plain attachments of
 the caller, never unread; with `--to` they are unread inbox items of the
 receiver, and a file sent that way has its versions saved. `file` is the

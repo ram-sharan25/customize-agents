@@ -3142,6 +3142,56 @@ whatever the shell passes: the summary is the parent's unread inbox row."
                                    (rsr/agent-sessions-test--attachments "receiver-thread")))))
         (delete-file source)))))
 
+;;;; `attach agent|terminal ID' stores what `C-c s A' stores
+
+(defun rsr/agent-sessions-test--target-sessions ()
+  "A caller t1, an agent at t2 and a keel shell (owner owner-9) at t3."
+  (list (cons "t1" (list :agent-session-id "thread-1"))
+        (cons "t2" (list :agent-session-id "thread-2" :agent-type "claude"
+                         :worktree-path "/tmp/r"))
+        (cons "t3" (list :owner-id "owner-9"))))
+
+(ert-deftest rsr/agent-sessions-share-attach-agent-by-id-is-the-row-the-key-makes ()
+  "`attach agent thread-2' and `C-c s A' on that agent are one row, which is
+the `agent-session:' link `RET' opens, not the id as typed."
+  (rsr/agent-sessions-test--with-temp-db
+    (let ((sessions (rsr/agent-sessions-test--target-sessions)))
+      (rsr/agent-sessions-test--with-share-sessions sessions
+        (should (equal "Attached agent: agent-session:claude::thread-2::/tmp/r/"
+                       (rsr/agent-sessions-share-attach "t1" "agent" "thread-2" "" "")))
+        ;; By terminal id, and as the link itself: the same row again.
+        (rsr/agent-sessions-share-attach "t1" "agent" "t2" "" "")
+        (rsr/agent-sessions-share-attach
+         "t1" "agent" "agent-session:claude::thread-2::/tmp/r/" "" "")
+        ;; What the picker (`C-c s A') writes.
+        (let ((thing (rsr/agent-attachments--session-thing (cdr (assoc "t2" sessions)))))
+          (rsr/agent-attachments--attach (rsr/agent-attachments--owner 'session "thread-1")
+                                         (plist-get thing :kind) (plist-get thing :target)))
+        (should (equal '(("agent" "agent-session:claude::thread-2::/tmp/r/" nil "attachment" nil))
+                       (rsr/agent-sessions-test--attachments "thread-1")))))))
+
+(ert-deftest rsr/agent-sessions-share-attach-terminal-by-id-is-keyed-by-its-owner ()
+  "A shell attached by its terminal id is `agent-terminal:keel:OWNER', the key
+that outlives a restart, and one row with the same shell attached by key."
+  (rsr/agent-sessions-test--with-temp-db
+    (let ((sessions (rsr/agent-sessions-test--target-sessions)))
+      (rsr/agent-sessions-test--with-share-sessions sessions
+        (should (equal "Attached terminal: agent-terminal:keel:owner-9"
+                       (rsr/agent-sessions-share-attach "t1" "terminal" "t3" "" "")))
+        (rsr/agent-sessions-share-attach "t1" "terminal" "agent-terminal:keel:owner-9" "" "")
+        (should (equal '(("terminal" "agent-terminal:keel:owner-9" nil "attachment" nil))
+                       (rsr/agent-sessions-test--attachments "thread-1")))))))
+
+(ert-deftest rsr/agent-sessions-share-attach-agent-unknown-is-refused ()
+  (rsr/agent-sessions-test--with-temp-db
+    (let ((sessions (rsr/agent-sessions-test--target-sessions)))
+      (rsr/agent-sessions-test--with-share-sessions sessions
+        (should (equal "No such agent: ghost"
+                       (rsr/agent-sessions-share-attach "t1" "agent" "ghost" "" "")))
+        (should (equal "No such terminal: ghost"
+                       (rsr/agent-sessions-share-attach "t1" "terminal" "ghost" "" "")))
+        (should-not (rsr/agent-sessions-test--attachments "thread-1"))))))
+
 (provide 'agent-sessions-test)
 ;;; agent-sessions-test.el ends here
 
