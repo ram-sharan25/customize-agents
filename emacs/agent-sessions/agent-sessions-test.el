@@ -16,6 +16,7 @@
           (rsr/agent-sessions-db-file db-file)
           (rsr/agent-sessions-file-snapshot-directory snapshot-directory)
           (rsr/agent-sessions--db nil)
+          (rsr/agent-sessions--db-failed nil)
           (rsr/agent-sessions--shared-files nil)
           (rsr/agent-sessions--shared-paths nil)
           (rsr/agent-sessions--shared-links nil)
@@ -2831,6 +2832,133 @@ Each payload is camelCase with no event name, as agy sends it."
       (load-file entry))
     (should (sqlite-select rsr/agent-sessions--db
                            "SELECT name FROM sqlite_master WHERE name = 'meta'"))))
+
+(ert-deftest rsr/agent-sessions-working-view-filters-and-refreshes-both ()
+  "The working view shows only working-view workspaces while the full dashboard shows all."
+  (rsr/agent-sessions-test--with-temp-db
+    (let* ((w (rsr/agent-workspace--create "W"))
+           (v (rsr/agent-workspace--create "V"))
+           (bw (generate-new-buffer " *wv-bw*"))
+           (bv (generate-new-buffer " *wv-bv*"))
+           (sw (list :buffer bw :agent-session-id "sid-w" :status 'stopped))
+           (sv (list :buffer bv :agent-session-id "sid-v" :status 'stopped))
+           (ew (list :id "w1" :title "Outside" :session sw))
+           (ev (list :id "v1" :title "Inside" :session sv))
+           (rsr/agent-sessions-display-side nil)
+           (rsr/agent-sessions-icons nil)
+           (rsr/agent-sessions (make-hash-table :test 'equal))
+           (entries (list ew ev)))
+      (rsr/agent-workspace--working-view-set v t)
+      (rsr/agent-workspace--member-set "sid-w" w)
+      (rsr/agent-workspace--member-set "sid-v" v)
+      (puthash "w1" sw rsr/agent-sessions)
+      (puthash "v1" sv rsr/agent-sessions)
+      (unwind-protect
+          (cl-letf (((symbol-function 'pop-to-buffer) #'ignore)
+                    ((symbol-function 'rsr/agent-sessions--live-entries)
+                     (lambda () entries)))
+            (rsr/agent-sessions-list)
+            (rsr/agent-sessions-working-view)
+            (let ((full (get-buffer rsr/agent-sessions-buffer-name))
+                  (work (get-buffer "*agent-sessions: working*")))
+              (should (buffer-live-p full))
+              (should (buffer-live-p work))
+              (with-current-buffer work
+                (should (eq rsr/agent-sessions--view-filter 'working))
+                (should (string-match-p "^V" (buffer-string)))
+                (should (string-match-p "Inside" (buffer-string)))
+                (should-not (string-match-p "Outside" (buffer-string)))
+                (should-not (string-match-p "^W\\b" (buffer-string))))
+              (with-current-buffer full
+                (should-not rsr/agent-sessions--view-filter)
+                (should (string-match-p "^W" (buffer-string)))
+                (should (string-match-p "^V" (buffer-string)))
+                (should (string-match-p "Outside" (buffer-string)))
+                (should (string-match-p "Inside" (buffer-string))))
+              (setq entries (list ew (list :id "v1" :title "RenamedInside" :session sv)))
+              (rsr/agent-sessions--refresh-if-visible)
+              (with-current-buffer work
+                (should (string-match-p "RenamedInside" (buffer-string))))
+              (with-current-buffer full
+                (should (string-match-p "RenamedInside" (buffer-string))))))
+        (dolist (b (list bw bv
+                         (get-buffer rsr/agent-sessions-buffer-name)
+                         (get-buffer "*agent-sessions: working*")))
+          (when (buffer-live-p b) (kill-buffer b)))))))
+
+(ert-deftest rsr/agent-sessions-working-view-W-removes-and-shows-empty-line ()
+  "Removing the last workspace via `W' in working view shows the empty hint."
+  (rsr/agent-sessions-test--with-temp-db
+    (let* ((v (rsr/agent-workspace--create "Focus"))
+           (bv (generate-new-buffer " *wv-empty-bv*"))
+           (sv (list :buffer bv :agent-session-id "sid-focus" :status 'stopped))
+           (ev (list :id "f1" :title "Active" :session sv))
+           (rsr/agent-sessions-display-side nil)
+           (rsr/agent-sessions-icons nil)
+           (rsr/agent-sessions (make-hash-table :test 'equal)))
+      (rsr/agent-workspace--working-view-set v t)
+      (rsr/agent-workspace--member-set "sid-focus" v)
+      (puthash "f1" sv rsr/agent-sessions)
+      (unwind-protect
+          (cl-letf (((symbol-function 'pop-to-buffer) #'ignore)
+                    ((symbol-function 'rsr/agent-sessions--live-entries)
+                     (lambda () (list ev))))
+            (rsr/agent-sessions-list)
+            (rsr/agent-sessions-working-view)
+            (with-current-buffer "*agent-sessions: working*"
+              (goto-char (point-min))
+              (rsr/agent-sessions-toggle-working-view)
+              (should (string-match-p
+                       "No workspace in the working view; W on a workspace adds it"
+                       (buffer-string))))
+            (with-current-buffer rsr/agent-sessions-buffer-name
+              (should (string-match-p "^Focus" (buffer-string)))
+              (should-not (string-match-p "\\[view\\]" (buffer-string)))))
+        (dolist (b (list bv
+                         (get-buffer rsr/agent-sessions-buffer-name)
+                         (get-buffer "*agent-sessions: working*")))
+          (when (buffer-live-p b) (kill-buffer b)))))))
+
+(ert-deftest rsr/agent-sessions-working-view-k-removes-in-both-buffers ()
+  "Killing a row with `k' in the working view removes it from both dashboard buffers."
+  (rsr/agent-sessions-test--with-temp-db
+    (let* ((v (rsr/agent-workspace--create "Focus"))
+           (b1 (generate-new-buffer " *wv-kill-1*"))
+           (b2 (generate-new-buffer " *wv-kill-2*"))
+           (s1 (list :buffer b1 :agent-session-id "sid-k1" :status 'stopped))
+           (s2 (list :buffer b2 :agent-session-id "sid-k2" :status 'stopped))
+           (rsr/agent-sessions-display-side nil)
+           (rsr/agent-sessions (make-hash-table :test 'equal))
+           (entries (list (list :id "k1" :title "KillMe" :session s1)
+                          (list :id "k2" :title "KeepMe" :session s2))))
+      (rsr/agent-workspace--working-view-set v t)
+      (rsr/agent-workspace--member-set "sid-k1" v)
+      (rsr/agent-workspace--member-set "sid-k2" v)
+      (puthash "k1" s1 rsr/agent-sessions)
+      (puthash "k2" s2 rsr/agent-sessions)
+      (unwind-protect
+          (cl-letf (((symbol-function 'pop-to-buffer) #'ignore)
+                    ((symbol-function 'rsr/agent-sessions--live-entries)
+                     (lambda ()
+                       (seq-filter (lambda (e)
+                                     (buffer-live-p (plist-get (plist-get e :session) :buffer)))
+                                   entries))))
+            (rsr/agent-sessions-list)
+            (rsr/agent-sessions-working-view)
+            (with-current-buffer "*agent-sessions: working*"
+              (goto-char (point-min))
+              (search-forward "KillMe")
+              (beginning-of-line)
+              (rsr/agent-sessions-kill)
+              (should-not (string-match-p "KillMe" (buffer-string)))
+              (should (string-match-p "KeepMe" (buffer-string))))
+            (with-current-buffer rsr/agent-sessions-buffer-name
+              (should-not (string-match-p "KillMe" (buffer-string)))
+              (should (string-match-p "KeepMe" (buffer-string)))))
+        (dolist (b (list b1 b2
+                         (get-buffer rsr/agent-sessions-buffer-name)
+                         (get-buffer "*agent-sessions: working*")))
+          (when (buffer-live-p b) (kill-buffer b)))))))
 
 (provide 'agent-sessions-test)
 ;;; agent-sessions-test.el ends here

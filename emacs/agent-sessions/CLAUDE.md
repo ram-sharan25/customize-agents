@@ -1284,6 +1284,8 @@ id) to the new owner's.
 
 **The dashboard tree is workspaces, folders, rows.** `--build-tree` groups live and lost entries by their member's workspace id (`--workspace-assignments` loaded by `--load-folders`; rendering never writes a member), ordered manually or by workspace recency (`used_seq`). Workspace headings carry `● ` when current, ` [view]` when in the working view, ` !` when any row needs attention, and ` ✉N` for unread inbox rows across the workspace, its folders, and its members. Empty folders are shown dimmed; session rows carry ` ✉N` for unread inbox items and no file/link subsections.
 
+**The working view shares the mode.** `rsr/agent-sessions-working-view` opens `*agent-sessions: working*` through `rsr/agent-sessions--open-buffer` with buffer-local `rsr/agent-sessions--view-filter` set to `'working`. `rsr/agent-sessions--refresh` filters `--build-tree`'s workspace nodes against `rsr/agent-workspace--working-view` and inserts `"No workspace in the working view; W on a workspace adds it\n"` when none match. `rsr/agent-sessions--refresh-if-visible` refreshes both `*Agent Sessions*` and `*agent-sessions: working*`.
+
 **The old functions are adapters until their callers move.**
 `--session-files`, `--share-file`, `--share-link`, `--register-folder`,
 `--session-folder-paths`, `--detach-*`, `--set-*visited`, the `--shared-*-table`

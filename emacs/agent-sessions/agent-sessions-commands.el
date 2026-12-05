@@ -152,6 +152,7 @@ A not-running row is forgotten: its record ends and its row goes."
      (lost
       (rsr/agent-keel-forget-lost lost)
       (rsr/agent-sessions--refresh)
+      (rsr/agent-sessions--refresh-if-visible (current-buffer))
       (when nearby-id
         (rsr/agent-sessions--goto-session-id nearby-id)))
      ((not (buffer-live-p buf))
@@ -163,6 +164,7 @@ A not-running row is forgotten: its record ends and its row goes."
         ;; point-min.  Re-render defensively (for terminals without the hook),
         ;; then select the adjacent surviving row by its stable session id.
         (rsr/agent-sessions--refresh)
+        (rsr/agent-sessions--refresh-if-visible (current-buffer))
         (when nearby-id
           (rsr/agent-sessions--goto-session-id nearby-id)))))))
 
@@ -518,8 +520,7 @@ it.  On a workspace heading, renames the workspace."
     (let ((in-view (memq id (rsr/agent-workspace--working-view))))
       (rsr/agent-workspace--working-view-set id (not in-view))
       (rsr/agent-sessions--refresh)
-      (unless (equal (buffer-name) rsr/agent-sessions-buffer-name)
-        (rsr/agent-sessions--refresh-if-visible))
+      (rsr/agent-sessions--refresh-if-visible (current-buffer))
       (message "%s %s the working view"
                (or (plist-get (oref ws value) :name) "Workspace")
                (if in-view "removed from" "added to")))))

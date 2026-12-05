@@ -182,22 +182,11 @@ the keel adoption at startup, and starting the Emacs server
 
 ;;;###autoload
 (defun rsr/agent-sessions-list ()
-  "Open the dashboard of Claude/Codex sessions running in vterm."
+  "Open the full dashboard of workspaces and agent terminals."
   (interactive)
-  (let ((buf (get-buffer-create rsr/agent-sessions-buffer-name)))
-    (with-current-buffer buf
-      (unless (derived-mode-p 'rsr/agent-sessions-mode)
-        (rsr/agent-sessions-mode))
-      (rsr/agent-sessions--refresh))
-    (if rsr/agent-sessions-display-side
-        (select-window
-         (display-buffer-in-side-window
-          buf `((side . ,rsr/agent-sessions-display-side)
-                (slot . 0)
-                (window-width . ,(or rsr/agent-sessions--window-width
-                                     rsr/agent-sessions-window-width))
-                (preserve-size . (t . nil)))))
-      (pop-to-buffer buf))))
+  (rsr/agent-sessions--open-buffer rsr/agent-sessions-buffer-name nil))
+
+;;;###autoload (autoload 'rsr/agent-sessions-working-view "agent-sessions-display" "Open the working-view dashboard, listing only workspaces in the working view." t)
 
 (defun rsr/agent-sessions-reload ()
   "Load this file again, which loads every module again, in order.

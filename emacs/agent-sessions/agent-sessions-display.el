@@ -195,7 +195,9 @@ Quitting the picker quits the command, rather than letting `display-buffer'
 fall back to another window."
   (when (require 'ace-window nil t)
     (let* ((aw-ignore-on t)
-           (aw-ignored-buffers (cons rsr/agent-sessions-buffer-name aw-ignored-buffers))
+           (aw-ignored-buffers (append (list rsr/agent-sessions-buffer-name
+                                             rsr/agent-sessions-working-view-buffer-name)
+                                       aw-ignored-buffers))
            (candidates (aw-window-list)))
       (cond
        ((cdr candidates)
@@ -625,9 +627,10 @@ This makes `C-x p' project commands (and anything else keyed off
       (setq default-directory (file-name-as-directory dir)))))
 
 (define-derived-mode rsr/agent-sessions-mode magit-section-mode "Agent-Sessions"
-  "Major mode listing Claude/Codex sessions running in vterm, as a
-repo > folder > session tree.
-Sections fold with TAB; Shift+TAB toggles overview; `F' manages folders."
+  "Major mode listing agent sessions running in terminals, as a
+workspace > folder > session tree.
+Sections fold with TAB; Shift+TAB toggles overview; `F' manages moves,
+folders and workspace names; `W' toggles working-view membership."
   ;; Cut long titles at the window edge rather than wrapping them: the
   ;; dashboard is meant to fit a narrow side window, one line per row.
   (setq-local truncate-lines t)
@@ -648,6 +651,34 @@ Sections fold with TAB; Shift+TAB toggles overview; `F' manages folders."
 ;; inherits `button-buffer-map', whose `forward-button' shadowed
 ;; `magit-section-toggle' ("No button").  Re-point it on every load.
 (set-keymap-parent rsr/agent-sessions-mode-map magit-section-mode-map)
+
+(defvar-local rsr/agent-sessions--view-filter nil
+  "View filter for `rsr/agent-sessions--refresh': nil (all) or `working'.")
+
+(defun rsr/agent-sessions--open-buffer (name &optional filter)
+  "Open dashboard buffer NAME with view FILTER (nil or `working') and display it."
+  (let ((buf (get-buffer-create name)))
+    (with-current-buffer buf
+      (unless (derived-mode-p 'rsr/agent-sessions-mode)
+        (rsr/agent-sessions-mode))
+      (setq-local rsr/agent-sessions--view-filter filter)
+      (rsr/agent-sessions--refresh))
+    (if rsr/agent-sessions-display-side
+        (select-window
+         (display-buffer-in-side-window
+          buf `((side . ,rsr/agent-sessions-display-side)
+                (slot . 0)
+                (window-width . ,(or rsr/agent-sessions--window-width
+                                     rsr/agent-sessions-window-width))
+                (preserve-size . (t . nil)))))
+      (pop-to-buffer buf))))
+
+;;;###autoload
+(defun rsr/agent-sessions-working-view ()
+  "Open the working-view dashboard, listing only workspaces in the working view."
+  (interactive)
+  (rsr/agent-sessions--open-buffer
+   rsr/agent-sessions-working-view-buffer-name 'working))
 
 (provide 'agent-sessions-display)
 

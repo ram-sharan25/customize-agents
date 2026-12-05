@@ -14,6 +14,8 @@
 (require 'agent-attachments)
 (require 'agent-sessions-shared)
 
+(defvar rsr/agent-sessions--view-filter)
+
 (defface rsr/agent-session-needs-attention
   '((t :inherit warning :weight bold :extend t
        :background "#4a3b00" :foreground "#ffd75f"))
@@ -664,12 +666,24 @@ folder (sessions in no folder) gets no heading and is skipped when empty."
     (setq rsr/agent-sessions--row-status nil
           rsr/agent-sessions--row-buffers nil)
     (magit-insert-section (rsr/agent-sessions-root)
-      (let ((entries (rsr/agent-sessions--live-entries)))
-        (let ((nodes (rsr/agent-sessions--build-tree entries)))
-          (if (null nodes)
-              (insert "No active sessions.\n")
-            (dolist (node nodes)
-              (rsr/agent-sessions--insert-workspace node))))))
+      (let* ((entries (rsr/agent-sessions--live-entries))
+             (nodes (rsr/agent-sessions--build-tree entries))
+             (working-p (eq rsr/agent-sessions--view-filter 'working))
+             (working-ids (and working-p (rsr/agent-workspace--working-view)))
+             (visible (if working-p
+                          (seq-filter (lambda (node)
+                                        (memq (plist-get (plist-get node :workspace) :id)
+                                              working-ids))
+                                      nodes)
+                        nodes)))
+        (cond
+         ((and working-p (null visible))
+          (insert "No workspace in the working view; W on a workspace adds it\n"))
+         ((null visible)
+          (insert "No active sessions.\n"))
+         (t
+          (dolist (node visible)
+            (rsr/agent-sessions--insert-workspace node))))))
     (setq rsr/agent-sessions--row-status (nreverse rsr/agent-sessions--row-status))
     ;; Freshly inserted sections carry the visibility magit cached for them
     ;; (e.g. a note folded with TAB) in their `hidden' slot, but nothing has

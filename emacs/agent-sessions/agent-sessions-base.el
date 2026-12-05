@@ -275,6 +275,7 @@ message addressed through an older terminal can find this live replacement.")
   "Folder chosen for this terminal before or between agent session ids.")
 
 (defconst rsr/agent-sessions-buffer-name "*Agent Sessions*")
+(defconst rsr/agent-sessions-working-view-buffer-name "*agent-sessions: working*")
 
 (defgroup rsr/agent-sessions nil
   "Dashboard of agent sessions running in terminals."
@@ -935,11 +936,14 @@ nil, or an app that is not installed, opens them with `browse-url'."
 (defvar-local rsr/agent-sessions--overview-level nil
   "Current Shift+TAB level, from 0 (repos only) to the deepest open level.")
 
-(defun rsr/agent-sessions--refresh-if-visible ()
-  (let ((buf (get-buffer rsr/agent-sessions-buffer-name)))
-    (when buf
-      (with-current-buffer buf
-        (rsr/agent-sessions--refresh)))))
+(defun rsr/agent-sessions--refresh-if-visible (&optional skip)
+  "Refresh every open dashboard buffer other than SKIP."
+  (dolist (name (list rsr/agent-sessions-buffer-name
+                      rsr/agent-sessions-working-view-buffer-name))
+    (when-let ((buf (get-buffer name)))
+      (unless (eq buf skip)
+        (with-current-buffer buf
+          (rsr/agent-sessions--refresh))))))
 
 (defvar rsr/agent-sessions--on-screen-timer nil
   "The pending `rsr/agent-sessions--mark-on-screen-soon' update, if any.")
