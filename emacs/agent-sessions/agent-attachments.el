@@ -116,7 +116,10 @@ the views of shared files and registered folders it draws are cached."
 
 (defun rsr/agent-attachments--attach (owner kind target &optional label category from-key)
   "Attach canonical TARGET of KIND to OWNER; return (:id ID :result RESULT).
-CATEGORY defaults to `attachment'.  Re-sending an inbox row makes it unread."
+CATEGORY defaults to `attachment'.  Re-sending an inbox row makes it unread.
+RESULT is `added', `kept' (the thing was there), `relabelled', or `retyped':
+the thing was there as another kind, which is now KIND, the last word on what
+it is (a folder attached as a file, then registered as a plan folder)."
   (cl-check-type category (member nil attachment inbox))
   (prog1 (rsr/agent-attachments--attach-1 owner kind target label category from-key)
     (rsr/agent-attachments--changed)))
@@ -130,16 +133,20 @@ CATEGORY defaults to `attachment'.  Re-sending an inbox row makes it unread."
       (let* ((workspace (rsr/agent-attachments--require-workspace owner))
              (row (rsr/agent-attachments--find db owner target category)))
         (if row
-            (let ((id (plist-get row :id))
-                  (relabel (and label (or (not (plist-get row :label))
-                                          (plist-get row :label-generated)))))
+            (let* ((id (plist-get row :id))
+                   (relabel (and label (or (not (plist-get row :label))
+                                           (plist-get row :label-generated))))
+                   (retype (not (eq kind (plist-get row :kind)))))
+              (when retype
+                (sqlite-execute db "UPDATE attachments SET kind = ? WHERE id = ?"
+                                (list (symbol-name kind) id)))
               (when relabel
                 (sqlite-execute db "UPDATE attachments SET label = ?, label_generated = 0 WHERE id = ?"
                                 (list label id)))
               (when (eq category 'inbox)
                 (sqlite-execute db "UPDATE attachments SET read_at = NULL, updated_at = ? WHERE id = ?"
                                 (list now id)))
-              (list :id id :result (if relabel 'relabelled 'kept)))
+              (list :id id :result (cond (retype 'retyped) (relabel 'relabelled) (t 'kept))))
           (sqlite-execute db "INSERT INTO attachments
                              (owner_kind, owner_key, workspace_id, kind, target, label,
                               category, from_key, attached_at, updated_at)

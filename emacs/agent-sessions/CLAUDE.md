@@ -1119,7 +1119,9 @@ PATH` (`emacs-share attach plan|codebase|worktree|file PATH` says the same) atta
 `worktree` at a checkout's root) under the same durable session identity as
 notes (`--member-keys`), so a folder registered on a bare terminal survives
 the agent getting an id. Registering only adds: a folder
-already attached keeps its label, and no other is removed (a plan folder the
+already attached keeps its label and takes the kind asked for (one attached as
+a `file` and then registered as a plan folder is a `plan`; the store reports
+`retyped`, and the last word on what a thing is wins), and no other is removed (a plan folder the
 user attached by hand used to be deleted by the next registration). A
 session works on one task, so its Plans folder is the one registered (or
 attached) last, listed first; the older ones stay attached, and a child or a

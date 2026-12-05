@@ -3236,6 +3236,44 @@ as it stands, not a missing file called `id:...'; `file:~/...' is expanded."
                                (seq-filter (lambda (row) (string-prefix-p "id:" (nth 1 row)))
                                            (rsr/agent-sessions-test--attachments "thread-1")))))))))
 
+;;;; Registering a folder already attached as something else
+
+(ert-deftest rsr/agent-sessions-share-folder-plans-retypes-an-attached-folder ()
+  "A folder attached as a `file' and then registered as a plan folder is a
+plan: the child and review keys see it.  The last word on what it is wins."
+  (rsr/agent-sessions-test--with-temp-db
+    (let ((plans (file-name-as-directory (file-truename (make-temp-file "share-retype-" t))))
+          (sessions (list (cons "t1" (list :agent-session-id "thread-1")))))
+      (rsr/agent-sessions-test--with-share-sessions sessions
+        (rsr/agent-sessions-share-attach "t1" "file" plans "" "")
+        (should (equal "file" (car (car (rsr/agent-sessions-test--attachments "thread-1")))))
+        (should (equal (format "Folder plans: %s" plans)
+                       (rsr/agent-sessions-share-folder "t1" "plans" plans)))
+        (should (equal (list (list "plan" (concat "file:" plans) nil "attachment" nil))
+                       (rsr/agent-sessions-test--attachments "thread-1")))
+        (should (equal (list (directory-file-name plans))
+                       (mapcar #'directory-file-name
+                               (rsr/agent-workflow--attached-plans
+                                (cdr (assoc "t1" sessions))))))
+        (rsr/agent-sessions-share-attach "t1" "file" plans "" "")
+        (should (equal '("file") (mapcar #'car (rsr/agent-sessions-test--attachments "thread-1"))))))))
+
+(ert-deftest rsr/agent-attachments-attach-again-as-another-kind-says-so ()
+  "Attaching the same thing as another kind changes the kind of its row, keeps
+its label, and reports `retyped', which is neither a new row nor a repeat."
+  (rsr/agent-sessions-test--with-temp-db
+    (let ((dir (file-name-as-directory (file-truename (make-temp-file "retype-" t))))
+          (sessions (list (cons "t1" (list :agent-session-id "thread-1")))))
+      (rsr/agent-sessions-test--with-share-sessions sessions
+        (rsr/agent-sessions-share-attach "t1" "file" dir "mine" "")
+        (let* ((owner (rsr/agent-attachments--owner 'session "thread-1"))
+               (again (rsr/agent-attachments--attach owner 'plan (concat "file:" dir) nil))
+               (same (rsr/agent-attachments--attach owner 'plan (concat "file:" dir) nil)))
+          (should (eq 'retyped (plist-get again :result)))
+          (should (eq 'kept (plist-get same :result)))
+          (should (equal (list (list "plan" (concat "file:" dir) "mine" "attachment" nil))
+                         (rsr/agent-sessions-test--attachments "thread-1"))))))))
+
 (provide 'agent-sessions-test)
 ;;; agent-sessions-test.el ends here
 

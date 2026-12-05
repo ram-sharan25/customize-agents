@@ -47,7 +47,7 @@ KIND is the kind of key pressed: it names the find key in the message."
                             :result))
          (key (plist-get (rsr/agent-attachments--kind (if (eq kind 'both) attached-kind kind)) :key))
          (where (rsr/agent-attachments--owner-description owner)))
-    (if (eq result 'added)
+    (if (memq result '(added retyped))
         (message "Attached %s to %s; C-c s %s opens it" attached-kind where key)
       (message "Already attached to %s" where))
     result))
