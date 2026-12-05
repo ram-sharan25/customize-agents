@@ -68,7 +68,8 @@ reachable() { "$emacsclient" -e t >/dev/null 2>&1; }
 # out as "Unknown message" errors plus text still quoted, with spaces as &_
 # and "-" as &-.  Only a short acknowledgement goes over the socket.
 call() {
-  file_=$(mktemp "${TMPDIR:-/tmp}/emacs-agent.XXXXXX") || file_=
+  file_=
+  [ -z "$reply_dir" ] || file_=$(mktemp "$reply_dir/reply.XXXXXX" ) || file_=
   if [ -n "$file_" ]; then
     form_="(let ((r_ (progn $1))) (let ((coding-system-for-write 'utf-8-unix)) (with-temp-file \"$(esc "$file_")\" (insert (if (stringp r_) r_ (prin1-to-string r_))))) \"\")"
   else
@@ -108,6 +109,22 @@ verb=${1:-}
 [ -n "$verb" ] || { usage >&2; exit 2; }
 shift 2>/dev/null || true
 case "$verb" in -h|--help|help) usage; exit 0 ;; esac
+
+# Replies come back through files in one directory per run (see `call'), which
+# goes when this script ends, including when a signal ends it.
+reply_dir=
+case "$verb" in
+  guide) ;;
+  *)
+    if reply_dir=$(mktemp -d "${TMPDIR:-/tmp}/emacs-agent.XXXXXX" 2>/dev/null); then
+      trap 'rm -rf "$reply_dir"' EXIT
+      trap 'exit 130' INT
+      trap 'exit 143' TERM
+      trap 'exit 129' HUP
+    else
+      reply_dir=
+    fi ;;
+esac
 
 type_=""; to=""; subject=""; body=""; files=""; report_path=""
 worktree=""; task=""; title=""; summary=""; question=""; types=""; model=""
