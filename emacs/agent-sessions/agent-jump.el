@@ -47,14 +47,6 @@ from `.git' by `rsr/agent-sessions--checkout'.  A remote DIR is never tested."
 (defvar rsr/agent-jump--entries nil
   "The live entries read for the jump in progress, or nil between jumps.")
 
-(defun rsr/agent-jump--registration-row-p (owner-kind row)
-  "Non-nil when attachment ROW of OWNER-KIND is a session's registered folder:
-a plan or code folder, which the jump lists as a registration."
-  (and (equal owner-kind "session")
-       (memq (plist-get row :kind) '(plan codebase worktree file))
-       (string-prefix-p "file:" (plist-get row :target))
-       (string-suffix-p "/" (plist-get row :target))))
-
 (defun rsr/agent-jump--read-registrations ()
   "Every session's registered folder, newest first, from SQLite.
 A registered folder is a session's plan or code folder attachment."
@@ -330,8 +322,19 @@ CREATE for a live session."
       (seq-find (lambda (row) (equal (plist-get row :target) target))
                 (rsr/agent-attachments--rows (list owner) nil 'attachment)))))
 
-(defun rsr/agent-jump--rows (owner-kind keys)
-  "The candidates attached to OWNER-KIND under each of KEYS."
+(defun rsr/agent-jump--foreign-code-p (place row)
+  "Non-nil when ROW is a code folder outside the workspaces of PLACE, a
+directory: from there another repository's code is not the place's."
+  (and (plist-get place :directory)
+       (memq (plist-get row :kind) '(codebase worktree file))
+       (string-suffix-p "/" (plist-get row :target))
+       (not (member (cdr (rsr/agent-jump--checkout (substring (plist-get row :target) 5)))
+                    (plist-get place :workspaces)))))
+
+(defun rsr/agent-jump--rows (owner-kind keys &optional place)
+  "The candidates attached to OWNER-KIND under each of KEYS.
+A session's plan and code folders are among them, editable like any other;
+from a directory PLACE, only the code folders in one of its workspaces."
   (let ((kinds (rsr/agent-jump--dashboard-kinds)))
     (mapcan
      (lambda (key)
@@ -340,7 +343,8 @@ CREATE for a live session."
                (mapcar (lambda (row)
                          (let ((kind (rsr/agent-jump--row-kind row)))
                            (unless (or (member kind kinds)
-                                       (rsr/agent-jump--registration-row-p owner-kind row))
+                                       (and (equal owner-kind "session")
+                                            (rsr/agent-jump--foreign-code-p place row)))
                              (list :kind kind :link (plist-get row :target)
                                    :label (plist-get row :label)
                                    :owner (cons owner-kind key) :source 'attachment
@@ -513,7 +517,7 @@ agent with the status of its live session."
   (when-let ((keys (plist-get place :sessions)))
     (list (rsr/agent-jump--group
            "session" kind
-           (append (rsr/agent-jump--rows "session" keys)
+           (append (rsr/agent-jump--rows "session" keys place)
                    (rsr/agent-jump--registration-candidates keys place)
                    (rsr/agent-jump--live
                     place (lambda (e) (seq-intersection (rsr/agent-jump--session-keys (plist-get e :session))
@@ -526,7 +530,7 @@ agent with the status of its live session."
               (rsr/agent-jump--group
                (concat "folder " (plist-get (rsr/agent-sessions--folder id) :name)) kind
                (append (rsr/agent-jump--rows "folder" (list (number-to-string id)))
-                       (rsr/agent-jump--rows "session" sids)
+                       (rsr/agent-jump--rows "session" sids place)
                        (rsr/agent-jump--registration-candidates sids place)
                        (rsr/agent-jump--live
                         place (lambda (e) (equal id (rsr/agent-sessions--folder-for-session
@@ -545,7 +549,7 @@ agent with the status of its live session."
                (concat "workspace " name) kind
                (append (rsr/agent-jump--rows "workspace" (list key))
                        (rsr/agent-jump--rows "folder" (mapcar #'number-to-string ids))
-                       (rsr/agent-jump--rows "session" sids)
+                       (rsr/agent-jump--rows "session" sids place)
                        (rsr/agent-jump--registration-candidates sids place)
                        (rsr/agent-jump--live
                         place (lambda (e) (equal key (rsr/agent-jump--session-workspace

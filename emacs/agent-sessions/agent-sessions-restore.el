@@ -95,7 +95,7 @@ faces; the note by its first line.  Empty when the session has none."
      #'identity
      (delq nil
            (list (and plans
-                      (propertize (concat "plans:" (funcall name (car (last plans))))
+                      (propertize (concat "plans:" (funcall name (car plans)))
                                   'face 'rsr/agent-session-restore-plans))
                  (and code
                       (propertize (concat "code:" (mapconcat name code ","))

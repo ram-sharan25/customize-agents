@@ -1085,9 +1085,13 @@ cannot answer the script's `emacsclient`, and both wait forever.
 PATH` attaches the folder to the session (a `plan`, or a `codebase` or
 `worktree` at a checkout's root) under the same durable session identity as
 notes (`--member-keys`), so a folder registered on a bare terminal survives
-the agent getting an id. A session has one Plans
-folder (a new one replaces it) and any number of code folders (one per
-repository of a multi-repository task). `O c` asks which one when there are
+the agent getting an id. Registering only adds: a folder
+already attached keeps its label, and no other is removed (a plan folder the
+user attached by hand used to be deleted by the next registration). A
+session works on one task, so its Plans folder is the one registered (or
+attached) last, listed first, as the old one-slot registration gave it; the
+older ones stay attached. Code folders accumulate, one per repository of a
+multi-repository task. `O c` asks which one when there are
 several; it never falls back to the session's directory, because a planning
 session's directory is the Plans folder and opening it in magit would be a
 guess.
@@ -1165,8 +1169,9 @@ by its id, a session by its durable key — and turns it into the store's owner
 (a workspace by the id of the live workspace with that home). Its `code` is
 the store's `codebase`, `worktree` or `file`, and the dashboard's `linear` is
 an `issue` (`rsr/agent-jump--row-kind`). A session's plan or code folder is
-the same row as its registered folder, so the jump lists it as a
-registration and does not edit it. This layer goes when the `C-c s` keys are
+the same row as its registered folder: the jump lists it as an attachment,
+with its label, and edits it like any other (from a directory, a session's
+code folder of another repository is still not listed). This layer goes when the `C-c s` keys are
 rebuilt on the attachments core.
 
 **`visited_at` means two things.** For a dashboard link row it is the read

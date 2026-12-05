@@ -64,16 +64,56 @@
                      (list a b))))))
 
 (ert-deftest rsr/agent-workflow-share-folder-plans-replaces ()
-  "A session works on one task, so a new Plans folder replaces the old one."
+  "A session works on one task, so a new Plans folder is its plan, first; the
+old one stays attached, and registering it again makes it the plan again."
   (rsr/agent-workflow-test--with-db
     (let ((session (list :agent-session-id "thread-3"))
           (a (file-name-as-directory (file-truename (make-temp-file "plans-a-" t))))
           (b (file-name-as-directory (file-truename (make-temp-file "plans-b-" t)))))
       (rsr/agent-workflow-test--with-session session
         (rsr/agent-sessions-share-folder "t3" "plans" a)
-        (rsr/agent-sessions-share-folder "t3" "plans" b))
-      (should (equal (rsr/agent-sessions--session-folder-paths session "plans")
-                     (list b))))))
+        (rsr/agent-sessions-share-folder "t3" "plans" b)
+        (should (equal (rsr/agent-sessions--session-folder-paths session "plans")
+                       (list b a)))
+        (cl-letf (((symbol-function 'rsr/agent-sessions--now)
+                   (let ((now (rsr/agent-sessions--now))) (lambda () (1+ now)))))
+          (rsr/agent-sessions-share-folder "t3" "plans" a))
+        (should (equal (rsr/agent-sessions--session-folder-paths session "plans")
+                       (list a b)))))))
+
+(ert-deftest rsr/agent-workflow-share-folder-keeps-attached-plans ()
+  "Registering a Plans folder through `emacs-share folder' never removes a
+plan folder attached by hand: it keeps its label, and the jump edits it."
+  (rsr/agent-workflow-test--with-db
+    (let* ((buf (generate-new-buffer " *plans-session*"))
+           (session (list :agent-session-id "thread-5" :buffer buf))
+           (mine (file-name-as-directory (file-truename (make-temp-file "plans-mine-" t))))
+           (task (file-name-as-directory (file-truename (make-temp-file "plans-task-" t))))
+           (rows (lambda ()
+                   (sqlite-select (rsr/agent-sessions--db)
+                                  "SELECT target, label FROM attachments
+                                    WHERE owner_kind = 'session' AND owner_key = 'thread-5'
+                                    ORDER BY target"))))
+      (unwind-protect
+          (rsr/agent-workflow-test--with-session session
+            (cl-letf (((symbol-function 'rsr/agent-sessions--live-entries)
+                       (lambda () (list (list :session session)))))
+              (should (rsr/agent-jump--attach "session" "thread-5" "plan"
+                                              (concat "file:" mine) "Mine")))
+            (dotimes (_ 2)
+              (should (string-prefix-p "Folder plans"
+                                       (rsr/agent-sessions-share-folder "t5" "plans" task))))
+            (should (equal (sort (list (list (concat "file:" mine) "Mine")
+                                       (list (concat "file:" task) nil))
+                                 (lambda (x y) (string< (car x) (car y))))
+                           (funcall rows)))
+            (should (equal (list task mine)
+                           (rsr/agent-sessions--session-folder-paths session "plans")))
+            ;; The jump lists it as an attachment it can edit, under its label.
+            (should (seq-find (lambda (c) (and (equal (plist-get c :label) "Mine")
+                                               (eq (plist-get c :source) 'attachment)))
+                              (rsr/agent-jump--rows "session" '("thread-5")))))
+        (kill-buffer buf)))))
 
 (ert-deftest rsr/agent-workflow-share-folder-refuses-bad-input ()
   (rsr/agent-workflow-test--with-db
@@ -288,7 +328,8 @@ sessions under it registered, and asks when there are several."
                            (list task)))))))))
 
 (ert-deftest rsr/agent-workflow-open-menu-capital-assigns-even-when-known ()
-  "`C' adds another code folder; `P' replaces the Plans folder."
+  "`C' adds another code folder; `P' makes another folder the plan, first,
+and the old one stays attached."
   (rsr/agent-workflow-test--with-db
     (let* ((session (list :agent-session-id "thread-o4"))
            (a (file-name-as-directory (file-truename (make-temp-file "code-a-" t))))
@@ -315,7 +356,7 @@ sessions under it registered, and asks when there are several."
             (should (equal (rsr/agent-sessions--session-folder-paths session "code")
                            (list a b)))
             (should (equal (rsr/agent-sessions--session-folder-paths session "plans")
-                           (list new)))))))))
+                           (list new old)))))))))
 
 (ert-deftest rsr/agent-workflow-tasks-without-a-workspace ()
   "A plans directory that does not exist yet lists no tasks."

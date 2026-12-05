@@ -970,8 +970,9 @@ registered folder is not one of them."
   (delq nil
    (mapcar (lambda (row)
             (pcase-let ((`(,owner-kind ,owner-key ,kind ,target ,label ,home) row))
-              (unless (rsr/agent-jump--registration-row-p
-                       owner-kind (list :kind (intern kind) :target target))
+              (unless (and (equal owner-kind "session")
+                           (member kind '("plan" "codebase" "worktree" "file"))
+                           (string-match-p "\\`file:.*/\\'" target))
                 (list owner-kind (if (equal owner-kind "workspace") home owner-key)
                       (rsr/agent-jump--row-kind (list :kind (intern kind)))
                       target label))))
@@ -1238,21 +1239,20 @@ one is the one a vertical UI preselects."
                 (setq choice ?l label "Flask docs")
                 (edit)
                 (should (equal '("agenda" "Flask docs" 7) (row)))
-                ;; A registration is not listed, and is left alone.
+                ;; A registration is an attachment like any other: listed to edit,
+                ;; and listing changes nothing.
                 (rsr/agent-jump-test--register "s1" "code" w)
                 (rsr/agent-jump-test--register "s1" "plans" (rsr/agent-jump--dir p))
                 (let ((registered (sqlite-select db "SELECT * FROM attachments
                                                       WHERE owner_kind = 'session'")))
-                  (should-not (seq-find (lambda (line) (string-match-p
-                                                        (regexp-quote (abbreviate-file-name p))
-                                                        (cdr line)))
-                                        (rsr/agent-jump-test--edit-list w)))
+                  (should (seq-find (lambda (line) (string-match-p
+                                                    (regexp-quote (abbreviate-file-name p))
+                                                    (cdr line)))
+                                    (rsr/agent-jump-test--edit-list w)))
                   (should (equal registered
                                  (sqlite-select db "SELECT * FROM attachments
                                                      WHERE owner_kind = 'session'"))))
-                ;; The same thing on two levels is listed on both.  A file: a
-                ;; session's plan or code folder is its registration, which
-                ;; the jump lists apart and does not edit.
+                ;; The same thing on two levels is listed on both.
                 (let ((d (concat "file:" (expand-file-name "notes.org" (rsr/agent-jump--dir d)))))
                   (write-region "" nil (substring d 5))
                   (rsr/agent-jump-test--attach "workspace" w "note" d)

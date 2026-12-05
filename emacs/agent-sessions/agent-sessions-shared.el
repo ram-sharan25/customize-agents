@@ -410,9 +410,9 @@ string for `emacs-share link'."
 
 (defun rsr/agent-sessions--registered-folders-table ()
   "Return each session's registered folders, loading them once.
-A hash ((\"session\" KEY) . KIND) -> paths, oldest first: KIND \"plans\" for a
-plan attachment that is a folder, \"code\" for a codebase, worktree or file
-attachment that is."
+A hash ((\"session\" KEY) . KIND) -> paths: KIND \"plans\" for a plan
+attachment that is a folder, the one attached or registered last first;
+\"code\" for a codebase, worktree or file attachment that is, oldest first."
   (or rsr/agent-sessions--registered-folders
       (setq rsr/agent-sessions--registered-folders
             (let ((table (make-hash-table :test 'equal)))
@@ -423,7 +423,9 @@ attachment that is."
                                 WHERE owner_kind = 'session' AND category = 'attachment'
                                   AND kind IN ('plan', 'codebase', 'worktree', 'file')
                                   AND target LIKE 'file:%/'
-                                ORDER BY CAST(attached_at AS INTEGER), id"))
+                                ORDER BY CASE kind WHEN 'plan' THEN -CAST(updated_at AS INTEGER)
+                                                   ELSE CAST(attached_at AS INTEGER) END,
+                                         CASE kind WHEN 'plan' THEN -id ELSE id END"))
                 (let ((slot (cons (list "session" key)
                                   (if (equal kind "plan") "plans" "code"))))
                   (puthash slot (append (gethash slot table) (list (substring target 5)))
@@ -431,7 +433,9 @@ attachment that is."
               table))))
 
 (defun rsr/agent-sessions--session-folder-paths (session kind)
-  "Folders of KIND (\"plans\" or \"code\") registered for SESSION, oldest first.
+  "Folders of KIND (\"plans\" or \"code\") registered for SESSION.
+Its Plans folder first, the one registered last, then the others attached;
+code folders oldest first.
 Every identity the session has held is read, like notes and links, so a
 folder registered on a bare terminal is still found once the agent has an id."
   (let ((table (rsr/agent-sessions--registered-folders-table))
@@ -445,22 +449,20 @@ folder registered on a bare terminal is still found once the agent has an id."
 (defun rsr/agent-sessions--register-folder (session kind path)
   "Register PATH as SESSION's folder of KIND; return SESSION's folders of KIND.
 A plain attachment of SESSION: \"plans\" a plan, \"code\" a codebase or a
-worktree at a checkout's root, else a file.  A session works on one task, so
-a new Plans folder replaces the old one; a task may span several
-repositories, so code folders accumulate, each once."
+worktree at a checkout's root, else a file.  Registering only adds: a
+folder already attached keeps its label, and no other is removed.  A session
+works on one task, so the Plans folder registered last is its plan, listed
+first; a task may span several repositories, so code folders accumulate."
   (let* ((key (plist-get (rsr/agent-workspace--ensure-member session) :key))
          (owner (rsr/agent-attachments--owner 'session key))
          (dir (file-name-as-directory (expand-file-name path)))
          (target (rsr/agent-sessions--canonical-target (concat "file:" dir))))
-    (when (equal kind "plans")
-      (dolist (row (rsr/agent-attachments--rows (list owner) '(plan) 'attachment))
-        (when (and (string-suffix-p "/" (plist-get row :target))
-                   (not (equal target (plist-get row :target))))
-          (rsr/agent-attachments--detach (plist-get row :id)))))
-    (rsr/agent-attachments--attach
-     owner
-     (if (equal kind "plans") 'plan (or (rsr/agent-sessions--checkout-kind dir) 'file))
-     target)
+    (rsr/agent-attachments--touch
+     (plist-get (rsr/agent-attachments--attach
+                 owner
+                 (if (equal kind "plans") 'plan (or (rsr/agent-sessions--checkout-kind dir) 'file))
+                 target)
+                :id))
     (rsr/agent-sessions--session-folder-paths session kind)))
 
 ;;;###autoload

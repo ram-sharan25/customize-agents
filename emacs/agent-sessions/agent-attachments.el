@@ -158,6 +158,13 @@ When DB is supplied, the surrounding transaction will invalidate caches."
                          (list (if (eq column 'kind) (symbol-name value) value) id))
     (rsr/agent-attachments--changed)))
 
+(defun rsr/agent-attachments--touch (id)
+  "Mark attachment ID as attached again just now (its `updated_at')."
+  (prog1 (sqlite-execute (rsr/agent-sessions--db)
+                         "UPDATE attachments SET updated_at = ? WHERE id = ?"
+                         (list (rsr/agent-sessions--now) id))
+    (rsr/agent-attachments--changed)))
+
 (defun rsr/agent-attachments--set-snapshot (id kind key path)
   "Point attachment ID at its saved versions: the `shared_file_snapshots' row
 \(KIND KEY PATH).  A moved or passed-up row keeps them through it."
