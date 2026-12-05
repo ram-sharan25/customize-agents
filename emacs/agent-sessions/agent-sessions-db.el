@@ -106,9 +106,10 @@
        attached_at   TEXT NOT NULL,
        updated_at    TEXT NOT NULL,
        visited_at    TEXT,
-       snapshot_kind TEXT,
-       snapshot_key  TEXT,
-       snapshot_path TEXT,
+       snapshot_kind   TEXT,
+       snapshot_key    TEXT,
+       snapshot_path   TEXT,
+       label_generated INTEGER NOT NULL DEFAULT 0,
        UNIQUE (owner_kind, owner_key, target, category))"
 
     "CREATE TABLE IF NOT EXISTS notes (
@@ -271,7 +272,11 @@ Schema migrations are handled by `rsr/agent-sessions--db-migrate'.")
     (sqlite-execute db "ALTER TABLE folders_v3 RENAME TO folders")
     (sqlite-execute db "UPDATE meta SET value = '3' WHERE key = 'schema_version'")
     (when (boundp 'rsr/agent-sessions--folders-loaded-p)
-      (setq rsr/agent-sessions--folders-loaded-p nil))))
+      (setq rsr/agent-sessions--folders-loaded-p nil)))
+  ;; The first additive workspace schema could already have made this table.
+  (let ((columns (sqlite-select db "PRAGMA table_info(attachments)")))
+    (when (and columns (not (member "label_generated" (mapcar #'cadr columns))))
+      (sqlite-execute db "ALTER TABLE attachments ADD COLUMN label_generated INTEGER NOT NULL DEFAULT 0"))))
 
 (defun rsr/agent-sessions--now () (truncate (float-time)))
 
