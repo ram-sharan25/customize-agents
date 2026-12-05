@@ -188,7 +188,11 @@ case "$mode" in
     take_label_and_to "link accepts KIND, URL, an optional LABEL and --to ID" "$@"
 
     need_session
-    output=$(call "(rsr/agent-sessions-share-link \"$(esc "$EMACS_AGENT_SESSION_ID")\" \"$(esc "$kind")\" \"$(esc "$url")\" \"$(esc "$label")\" \"$(esc "$share_sid")\" \"$(esc "$to")\")")
+    # The sixth argument only with --to: an Emacs still on the five-parameter
+    # Lisp must keep working for the links every workflow stage makes.
+    to_arg=""
+    [ -z "$to" ] || to_arg=" \"$(esc "$to")\""
+    output=$(call "(rsr/agent-sessions-share-link \"$(esc "$EMACS_AGENT_SESSION_ID")\" \"$(esc "$kind")\" \"$(esc "$url")\" \"$(esc "$label")\" \"$(esc "$share_sid")\"$to_arg)")
     case "$output" in
       Linked*) printf '%s\n' "$output" ;;
       *) die "$output" ;;

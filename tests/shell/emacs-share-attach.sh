@@ -62,12 +62,14 @@ sent '"sender-1" "pr" "https://x/pull/1" "" "" "parent-9")' "attach --to"
 run '"Attached issue: https://x/1"' attach issue https://x/1 "Issue 1" --to parent-9
 sent '"https://x/1" "Issue 1" "" "parent-9")' "attach label and --to"
 
-# link takes a trailing --to as well.
+# link takes a trailing --to as well, and sends the sixth argument only then:
+# the Lisp an Emacs runs changes at reload, the script on PATH as soon as the
+# repository is updated, and every workflow stage links without --to.
 run '"Linked linear: https://linear.app/x/issue/A-1"' link linear https://linear.app/x/issue/A-1 "A-1" --to parent-9
 [[ $code -eq 0 ]] || fail "link --to: exit $code: $out"
 sent '(rsr/agent-sessions-share-link "sender-1" "linear" "https://linear.app/x/issue/A-1" "A-1" "" "parent-9")' "link --to"
 run '"Linked pr: https://x/pull/2"' link pr https://x/pull/2
-sent '"https://x/pull/2" "" "codex-1" "")' "link without --to"
+sent '(rsr/agent-sessions-share-link "sender-1" "pr" "https://x/pull/2" "" "codex-1")' "link without --to"
 
 # file --to sends the receiver as TO, whatever it is spelled as; without --to
 # the Lisp is the four-argument call an older Emacs understands.
