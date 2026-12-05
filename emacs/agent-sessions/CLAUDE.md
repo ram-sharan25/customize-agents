@@ -1279,6 +1279,9 @@ A plain shell's folder used to live only in a buffer-local; it is a member
 row now, so it survives a restart. When a key becomes more durable (the agent
 reports its id, keel reattaches a pane, `R` restarts a lost row),
 `rsr/agent-sessions--rekey-session` moves the member row and its attachments.
+A restarted shell has a new owner too, so `--take-lost-place` also moves its
+note and workflow state from the old owner's key (or, older, its terminal
+id) to the new owner's.
 
 **The dashboard tree is workspaces, folders, rows.** `--build-tree` groups live and lost entries by their member's workspace id (`--workspace-assignments` loaded by `--load-folders`; rendering never writes a member), ordered manually or by workspace recency (`used_seq`). Workspace headings carry `● ` when current, ` [view]` when in the working view, ` !` when any row needs attention, and ` ✉N` for unread inbox rows across the workspace, its folders, and its members. Empty folders are shown dimmed; session rows carry ` ✉N` for unread inbox items and no file/link subsections.
 

@@ -310,8 +310,8 @@ BATCH is the plist (:left :done :failures) its steps share."
 TITLE, the one its session log kept, becomes an override as for a resumed
 agent; without it, LOST's title labels BUF until its program sets one.  The
 note, workflow state, links and files kept under the old terminal id move
-to BUF's: the member row and attachments of a shell were under the lost
-terminal's owner (\"keel:ID\") or its old terminal id."
+to BUF's: the member row, attachments, note and state of a shell were under
+the lost terminal's owner (\"keel:ID\"), or once its old terminal id."
   (with-current-buffer buf
     (if title
         (setq-local rsr/agent-session-title-override title)
@@ -319,12 +319,19 @@ terminal's owner (\"keel:ID\") or its old terminal id."
         (setq-local rsr/agent-session-title (plist-get lost :title)))))
   (let* ((new-id (buffer-local-value 'rsr/agent-session-id buf))
          (old-id (plist-get lost :id))
-         (keys (list (list "session" new-id) (list "session" old-id))))
+         (session (or (and new-id (gethash new-id rsr/agent-sessions)) (list :buffer buf)))
+         (old-keys (delq nil (list (and (plist-get lost :owner-id)
+                                        (rsr/agent-keel--owner-key (plist-get lost :owner-id)))
+                                   old-id)))
+         ;; BUF's own keys, its most durable first, then the lost row's: a
+         ;; shell's note and state are under its owner's key, the terminal
+         ;; ids are where older ones were kept.  Writing under the first
+         ;; drops the rest.
+         (keys (seq-uniq (append (rsr/agent-sessions--session-note-keys session)
+                                 (mapcar (lambda (key) (list "session" key)) old-keys)))))
     (when (and new-id old-id (not (equal new-id old-id)))
-      (let ((new-key (rsr/agent-workspace--session-key
-                      (or (gethash new-id rsr/agent-sessions) (list :buffer buf)))))
-        (dolist (old-key (delq nil (list (rsr/agent-keel--owner-key (plist-get lost :owner-id))
-                                         old-id)))
+      (let ((new-key (rsr/agent-workspace--session-key session)))
+        (dolist (old-key old-keys)
           (rsr/agent-sessions--rekey-session old-key new-key)))
       (rsr/agent-sessions--shared-paths-invalidate)
       (let ((note (cdr (rsr/agent-sessions--note-find keys)))

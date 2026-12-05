@@ -1414,6 +1414,38 @@ link points now or if it is gone."
             (should (equal "and again\n" (funcall current))))
         (delete-directory dir t)))))
 
+(ert-deftest rsr/agent-sessions-restarted-shell-keeps-its-note-and-state ()
+  "A stopped shell's note and state are kept under its owner's key; `R'
+restarts it under a new owner and dashboard id, and they come with it."
+  (rsr/agent-sessions-test--with-temp-db
+    (let ((buf (generate-new-buffer " *restarted-shell*"))
+          (rsr/agent-sessions (make-hash-table :test 'equal))
+          (rsr/agent-sessions--notes nil)
+          (rsr/agent-sessions--states nil)
+          (rsr/agent-keel-socket "/nonexistent-keel-dir/none.sock"))
+      (unwind-protect
+          (progn
+            (rsr/agent-sessions--note-set '(("session" "keel:own-s")) "my note")
+            (rsr/agent-sessions--state-set '(("session" "keel:own-s")) "PLANNING")
+            (with-current-buffer buf
+              (setq-local rsr/agent-keel--id "own-s2")
+              (setq-local rsr/agent-session-id "e-9"))
+            (cl-letf (((symbol-function 'rsr/agent-sessions--refresh-if-visible) #'ignore))
+              (rsr/agent-sessions--take-lost-place
+               buf (list :owner-id "own-s" :id "old-s" :title "shell")))
+            (let ((session (list :buffer buf)))
+              (should (equal "my note" (cdr (rsr/agent-sessions--note-find
+                                             (rsr/agent-sessions--session-note-keys session)))))
+              (should (equal "PLANNING" (rsr/agent-sessions--session-state session))))
+            ;; Under the new owner's key alone, which the next restart reads.
+            (should (equal '(("keel:own-s2"))
+                           (sqlite-select (rsr/agent-sessions--db) "SELECT key FROM notes")))
+            (should (equal '(("keel:own-s2"))
+                           (sqlite-select (rsr/agent-sessions--db)
+                                          "SELECT key FROM session_states"))))
+        (let ((kill-buffer-query-functions nil))
+          (kill-buffer buf))))))
+
 (ert-deftest rsr/agent-sessions-file-snapshots-follow-durable-session-id ()
   "The versions saved before the agent id was known stay with the file.
 The row moves to the durable id and keeps pointing at them."
