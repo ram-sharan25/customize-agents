@@ -252,6 +252,14 @@ refuses 2 "damaged block file" --strength 1
 printf '{"agy": "whenever"}' > "$blocks"
 refuses 2 "damaged block entry" --strength 1
 rm -f "$blocks"
+# A link to nothing is a configured file that cannot be read, not "no blocks";
+# --block must not replace it either.
+ln -s "$tmp/nowhere.json" "$blocks"
+refuses 2 "dangling block file" --strength 1
+"$pick" --catalog "$tmp/catalog.json" --block agy --for 1h > "$out" 2> "$err"
+[ $? -eq 2 ] || fail "--block over a dangling link: expected exit 2: $(cat "$err")"
+[ -L "$blocks" ] || fail "--block replaced the dangling link"
+rm -f "$blocks"
 # The default place is ~/.customize-agents/quota-blocks.json.
 home2="$tmp/home2"; mkdir -p "$home2"
 env -u AGENT_QUOTA_BLOCKS HOME="$home2" "$pick" --catalog "$tmp/catalog.json" --block agy --for 1h 2> "$err" \

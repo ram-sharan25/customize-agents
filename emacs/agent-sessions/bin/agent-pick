@@ -118,6 +118,9 @@ def load_blocks(now):
         with open(path) as f:
             raw = json.load(f)
     except FileNotFoundError:
+        # A link to nothing is a file that was set up and cannot be read.
+        if os.path.islink(path):
+            die(f"quota blocks {path} is a link to nothing")
         return {}
     except (OSError, ValueError) as e:
         die(f"cannot read quota blocks {path}: {e}")
