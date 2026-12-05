@@ -81,8 +81,6 @@ EXAMPLE = os.path.join(os.path.dirname(HERE), "agent-models.example.json")
 # that was wrong when CodexBar wrote it, and its age cannot be trusted.
 FUTURE_SKEW_MINUTES = 5
 NO_READING = 5
-# Total seconds for all CodexBar CLI refreshes in one run (tests shorten it).
-REFRESH_TIMEOUT = float(os.environ.get("AGENT_PICK_REFRESH_TIMEOUT", "30"))
 
 
 def die(msg, code=2):
@@ -98,6 +96,19 @@ def names(flag, value):
     if not out:
         die(f"{flag} names no family")
     return out
+
+
+def refresh_budget():
+    """Total seconds for all CodexBar CLI refreshes in one run (the tests
+    shorten it with AGENT_PICK_REFRESH_TIMEOUT)."""
+    text = os.environ.get("AGENT_PICK_REFRESH_TIMEOUT", "30")
+    try:
+        seconds = float(text)
+    except ValueError:
+        seconds = 0.0
+    if not 0 < seconds < float("inf"):
+        die(f"AGENT_PICK_REFRESH_TIMEOUT={text!r}: needs a number of seconds above zero")
+    return seconds
 
 
 def blocks_path():
@@ -419,6 +430,7 @@ def main():
         if t not in TRAITS:
             die(f"unknown trait {t!r} (known: {', '.join(TRAITS)})")
 
+    budget = refresh_budget()
     path = catalog_path(a.catalog)
     cat = load_catalog(path)
     max_age = cat.get("max_age_minutes", 15)
@@ -470,7 +482,7 @@ def main():
         except (OSError, ValueError):
             snapshot = {}
         quota = readings(snapshot, wanted, max_age, dt.datetime.now(dt.timezone.utc))
-        deadline = time.monotonic() + REFRESH_TIMEOUT
+        deadline = time.monotonic() + budget
         for q in sorted(wanted):
             if not isinstance(quota.get(q), tuple):
                 why = quota.get(q, "no reading for this provider")

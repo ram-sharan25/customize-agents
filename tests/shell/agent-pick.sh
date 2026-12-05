@@ -361,6 +361,11 @@ snapshot 10 10 90
 patch 'd["entries"] = [by["claude"], by["codex"]]'
 picks "--agent claude --model big-c --effort xhigh" "missing provider too weak to matter" --strength 5 --avoid openai
 
+# A bad refresh budget is a bad argument, not a traceback.
+for v in soon 0 -5 nan inf; do
+  AGENT_PICK_REFRESH_TIMEOUT=$v refuses 2 "refresh timeout $v" --strength 1
+  said "AGENT_PICK_REFRESH_TIMEOUT" "refresh timeout $v named"
+done
 # Bad arguments and catalogs: exit 2.
 snapshot 10 10 90
 refuses 2 "no strength" --only pi
