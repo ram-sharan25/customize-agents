@@ -1004,6 +1004,60 @@ INSERT INTO keel_terminals (owner_id, id, group_name, cwd, updated_at, ended) VA
                            "note")
                      (funcall owner-of (concat "file:" elsewhere "c.org")))))))
 
+(defvar rsr/agent-workspace-test--remote-touched nil
+  "The file operations the remote stand-in was asked for that reach a host.")
+
+(defun rsr/agent-workspace-test--remote (operation &rest args)
+  "A remote host that is never reached: `/ssh:' names work, nothing else does.
+OPERATION and ARGS as for a file name handler."
+  (cond ((eq operation 'file-remote-p) "/ssh:nonexistent:")
+        ((memq operation '(expand-file-name file-name-directory file-name-nondirectory
+                           file-name-as-directory directory-file-name substitute-in-file-name
+                           file-name-sans-versions file-name-case-insensitive-p
+                           abbreviate-file-name unhandled-file-name-directory))
+         (let ((inhibit-file-name-handlers (cons #'rsr/agent-workspace-test--remote
+                                                 inhibit-file-name-handlers))
+               (inhibit-file-name-operation operation))
+           (apply operation args)))
+        (t (push operation rsr/agent-workspace-test--remote-touched)
+           (error "Reached the remote host: %s" operation))))
+
+(ert-deftest rsr/agent-workspace-changeover-never-reaches-a-remote-host ()
+  "Remote paths are kept as written, never probed: a code link, a terminal's
+directory and a session's repository on another host."
+  (rsr/agent-workspace-test--with-v3
+      "INSERT INTO shared_links VALUES
+  ('session', 'sid-a1', 'code', 'file:/ssh:nonexistent:/repo/', 'remote code', 80, 80, NULL),
+  ('session', 'sid-r', 'pr', 'https://example.com/r', NULL, 81, 81, NULL);
+INSERT INTO sessions (emacs_sid, agent_type, agent_sid, worktree, repo, label, title,
+                      opened_at, closed_at, close_reason)
+  VALUES ('old-r', 'claude', 'sid-r', '/ssh:nonexistent:/repo/', '/ssh:nonexistent:/repo/',
+          'repo', 'Remote one', 70, 75, 'killed');
+INSERT INTO keel_terminals (owner_id, id, group_name, cwd, updated_at, ended)
+  VALUES ('own-r', 'gone-r', 'far', '/ssh:nonexistent:/home/', 170, 0);
+"
+    (let ((rsr/agent-workspace-test--remote-touched nil)
+          (file-name-handler-alist (list (cons "\\`/ssh:" #'rsr/agent-workspace-test--remote)))
+          warnings)
+      (cl-letf (((symbol-function 'display-warning)
+                 (lambda (_type text &rest _) (push text warnings))))
+        (ignore-errors (rsr/agent-sessions--db)))
+      (should-not warnings)
+      (should-not rsr/agent-workspace-test--remote-touched)
+      (let ((db rsr/agent-sessions--db))
+        (should (equal "4" (rsr/agent-sessions--meta-get db "schema_version")))
+        (should (equal '(("session" "sid-a1" "file" "remote code"))
+                       (sqlite-select db "SELECT owner_kind, owner_key, kind, label FROM attachments
+                                           WHERE target = 'file:/ssh:nonexistent:/repo/'")))
+        (should (equal '(("/ssh:nonexistent:/repo/" 1))
+                       (sqlite-select db "SELECT w.home, w.ended_at IS NOT NULL FROM attachments a
+                                            JOIN workspaces w ON w.id = a.workspace_id
+                                           WHERE a.target = 'https://example.com/r'")))
+        (should (equal '(("far" nil))
+                       (sqlite-select db "SELECT w.name, w.home FROM members m
+                                            JOIN workspaces w ON w.id = m.workspace_id
+                                           WHERE m.key = 'keel:own-r'")))))))
+
 (ert-deftest rsr/agent-workspace-changeover-counts-each-old-row ()
   "Two ledger entries for one old row do not hide another row's loss."
   (rsr/agent-workspace-test--with-v3 nil

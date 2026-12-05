@@ -362,8 +362,13 @@ database agent-sessions wrote: signal, and the change is undone."
                  table (string-join missing ", ")))))))
 
 (defun rsr/agent-sessions--cv-repo (path)
-  "PATH as a repository key: canonical, or nil for nil or empty."
-  (and path (not (string-empty-p path)) (rsr/agent-sessions--canonical-path path)))
+  "PATH as a repository key: canonical, or nil for nil or empty.
+A remote PATH is kept as written: making it canonical would connect to its
+host, inside the changeover's transaction."
+  (and path (not (string-empty-p path))
+       (if (file-remote-p path)
+           (file-name-as-directory path)
+         (rsr/agent-sessions--canonical-path path))))
 
 (defun rsr/agent-sessions--cv-group (name)
   "The key of the workspace of keel group NAME, for terminals in no repository.
@@ -426,7 +431,8 @@ open log rows of a running Emacs that keel does not own."
                      (key (if (eq 'agent (rsr/agent-keel--log-kind sid reason))
                               sid
                             (rsr/agent-keel--owner-key owner)))
-                     (checkout (and cwd (rsr/agent-sessions--checkout cwd)))
+                     (checkout (and cwd (not (file-remote-p cwd))
+                                    (rsr/agent-sessions--checkout cwd)))
                      (repo (rsr/agent-sessions--cv-repo repo)))
           ;; Its repository; else the one its directory is in; else, outside
           ;; git, its keel group, which is what the dashboard showed.  Never
@@ -557,7 +563,9 @@ becomes that root's `file:' link.  Unknown kinds are `other'."
               (path (cond (orgit (expand-file-name orgit))
                           ((string-prefix-p "file:" target)
                            (substring target 5 (string-search "::" target 5)))))
-              (root-kind (and path (rsr/agent-sessions--checkout-kind path))))
+              ;; A remote one is not looked at: that would connect to its host.
+              (root-kind (and path (not (file-remote-p path))
+                              (rsr/agent-sessions--checkout-kind path))))
          (cond (root-kind (cons (symbol-name root-kind)
                                 (concat "file:" (rsr/agent-sessions--canonical-path path))))
                ((string-prefix-p "file:" target) (cons "file" target))
@@ -652,7 +660,9 @@ every repository of the log, of a member, of a folder and of CANDIDATES."
                                     (rsr/agent-sessions--cv-later-repo-p cv a b)
                                   la)))))
     (dolist (repo repos)
-      (let* ((base (if (consp repo) (cdr repo) (rsr/agent-sessions--repo-name repo)))
+      (let* ((base (cond ((consp repo) (cdr repo))
+                         ((file-remote-p repo) (file-name-nondirectory (directory-file-name repo)))
+                         (t (rsr/agent-sessions--repo-name repo))))
              (live (rsr/agent-sessions--cv-live-p cv repo))
              ;; A live workspace already at this home (made by the additive
              ;; schema) is this repository's, under the name it has.

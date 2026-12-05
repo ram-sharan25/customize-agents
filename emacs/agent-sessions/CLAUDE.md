@@ -1308,7 +1308,10 @@ tries again. A reload that fails closes the handle the old code held. The
 change takes every schema-3 release: the first had no `registered_folders`,
 and keel's record had no `ended` before it gained one (keel's own
 `rsr/agent-keel--db-columns` adds it, on the changeover's handle); a shape
-no release wrote stops it. Before the old
+no release wrote stops it. It never reaches another host: a remote code
+link, repository or terminal directory is kept as written, not resolved or
+read for a checkout (that would connect, or ask, inside the transaction); a
+remote code link stays a `file`. Before the old
 tables go, every one of their rows is checked against where it went, and
 every saved-version history a sent file had must be reachable from an
 attachment; one unaccounted for undoes the lot. What becomes what:
