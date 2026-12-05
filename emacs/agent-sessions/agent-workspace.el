@@ -279,7 +279,12 @@ Deferred window hooks must not treat that selection as a direct landing.")
 (defun rsr/agent-workspace--save-screen-soon ()
   "Clear the debounce timer and persist the most recent tracked screen."
   (setq rsr/agent-workspace--screen-timer nil)
-  (rsr/agent-workspace--flush-screen))
+  (if (and rsr/agent-workspace--restoring rsr/agent-workspace--state-now)
+      ;; Nothing may change a stored screen mid-restore, but nothing else will
+      ;; ask again: an equal capture afterwards re-arms no timer.
+      (setq rsr/agent-workspace--screen-timer
+            (run-at-time 1 nil #'rsr/agent-workspace--save-screen-soon))
+    (rsr/agent-workspace--flush-screen)))
 
 (defun rsr/agent-workspace--track ()
   "Track the selected frame's last two screens for the current workspace."

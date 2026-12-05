@@ -637,6 +637,23 @@ and (EVENT SID NAME) sends the terminal's hook NAME for agent session SID."
                   ((symbol-function 'rsr/agent-keel--buffer-for-owner-id) #'ignore))
           (should (eq t (rsr/agent-keel-kill-terminal "kill-owner"))))))))
 
+(ert-deftest rsr/agent-workspace-save-skipped-while-restoring-is-retried ()
+  (rsr/agent-workspace-test--with-db
+    (let ((id (rsr/agent-workspace--create "A"))
+          (state '(root (buffer . "kept"))))
+      (rsr/agent-workspace--set-current id)
+      (setq rsr/agent-workspace--state-now state
+            rsr/agent-workspace--state-workspace id)
+      (let ((rsr/agent-workspace--restoring t))
+        (rsr/agent-workspace--save-screen-soon)
+        (should-not (rsr/agent-workspace--screen id))
+        (should (timerp rsr/agent-workspace--screen-timer)))
+      (cancel-timer rsr/agent-workspace--screen-timer)
+      (setq rsr/agent-workspace--screen-timer nil)
+      (rsr/agent-workspace--save-screen-soon)
+      (should (equal state (rsr/agent-workspace--screen id)))
+      (should-not rsr/agent-workspace--screen-timer))))
+
 ;;;; The schema and the changeover from schema 3
 
 (ert-deftest rsr/agent-workspace-store-schema-is-version-4 ()
