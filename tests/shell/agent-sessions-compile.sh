@@ -9,7 +9,12 @@
 source "$(dirname "$0")/../skills/lib.sh"
 source "$repo/tests/emacs.sh"
 
-modules=(base wiring db terminals store shared render display commands restore orchestration worktrees hooks)
+modules=(agent-sessions-base agent-sessions-wiring agent-sessions-db
+         agent-sessions-terminals agent-sessions-store
+         agent-workspace agent-attachments
+         agent-sessions-shared agent-sessions-render agent-sessions-display
+         agent-sessions-commands agent-sessions-restore
+         agent-sessions-orchestration agent-sessions-worktrees agent-sessions-hooks)
 src="${AGENT_SESSIONS_SRC:-$repo/emacs/agent-sessions}"
 
 if ! test_emacs_check magit; then
@@ -24,7 +29,7 @@ for f in "$src"/*.el; do
 done
 
 files=()
-for part in "${modules[@]}"; do files+=("agent-sessions-$part.el"); done
+for feature in "${modules[@]}"; do files+=("$feature.el"); done
 files+=(agent-sessions.el)
 
 for file in "${files[@]}"; do

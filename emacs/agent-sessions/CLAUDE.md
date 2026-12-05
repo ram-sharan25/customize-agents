@@ -6,7 +6,7 @@ code says *what* it does; this file records *why*, so the intent survives edits.
 ## Orientation (just enough to navigate)
 
 - `agent-sessions.el` — the entry: it requires the library packages, the
-  thirteen modules below in this order, the keel backend, its layouts and the
+  fifteen modules below in this order, the keel backend, its layouts and the
   spool, then binds the dashboard's keys and defines `rsr/agent-session-setup`,
   `rsr/agent-sessions-list` and `rsr/agent-sessions-reload`. The modules sit
   beside it, each requiring only the ones before it (an upward call is a
@@ -21,6 +21,12 @@ code says *what* it does; this file records *why*, so the intent survives edits.
     detection, `--live-entries`, the terminal advice and primitives, the mail
     model.
   - `agent-sessions-store.el` — notes, manual order, folders, workflow states.
+  - `agent-workspace.el` — the workspace store: workspaces, members (which
+    workspace and folder an agent or terminal is in), the working view,
+    saved screens, the current workspace, history by name.
+  - `agent-attachments.el` — the attachments store: one row per thing
+    attached to a workspace, folder or session, plain or inbox, with
+    pass-up, bring-in and rekeying.
   - `agent-sessions-shared.el` — shared files and links, registered folders,
     Linear and the openers.
   - `agent-sessions-render.el` — row faces, icons, the row insert, the tree

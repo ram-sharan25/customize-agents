@@ -3,22 +3,28 @@
 source "$(dirname "$0")/../skills/lib.sh"
 source "$repo/tests/emacs.sh"
 
-modules=(base wiring db terminals store shared render display commands restore orchestration worktrees hooks)
-checked=${#modules[@]}
+# Feature names, in load order: the thirteen parts of the split, with the
+# workspace and attachments stores between the keyed stores and shared.
+modules=(agent-sessions-base agent-sessions-wiring agent-sessions-db
+         agent-sessions-terminals agent-sessions-store
+         agent-workspace agent-attachments
+         agent-sessions-shared agent-sessions-render agent-sessions-display
+         agent-sessions-commands agent-sessions-restore
+         agent-sessions-orchestration agent-sessions-worktrees agent-sessions-hooks)
 entry="$repo/emacs/agent-sessions/agent-sessions.el"
 previous=0
-for part in "${modules[@]:0:checked}"; do
-  file="$repo/emacs/agent-sessions/agent-sessions-$part.el"
+for feature in "${modules[@]}"; do
+  file="$repo/emacs/agent-sessions/$feature.el"
   if [[ ! -f "$file" ]]; then
-    fail "emacs/agent-sessions/agent-sessions-$part.el: missing"
+    fail "emacs/agent-sessions/$feature.el: missing"
   else
-    require_text "$file" "(provide 'agent-sessions-$part)"
+    require_text "$file" "(provide '$feature)"
   fi
-  line=$(grep -nFx "(require 'agent-sessions-$part)" "$entry" | cut -d: -f1)
+  line=$(grep -nFx "(require '$feature)" "$entry" | cut -d: -f1)
   if [[ -z "$line" ]]; then
-    fail "emacs/agent-sessions/agent-sessions.el: missing require for $part"
+    fail "emacs/agent-sessions/agent-sessions.el: missing require for $feature"
   elif (( line <= previous )); then
-    fail "emacs/agent-sessions/agent-sessions.el: require for $part out of order"
+    fail "emacs/agent-sessions/agent-sessions.el: require for $feature out of order"
   else
     previous=$line
   fi
@@ -34,7 +40,7 @@ if test_emacs_check magit; then
   listed=$("$EMACS_BIN" -Q --batch \
     --eval '(progn (setq package-user-dir (getenv "EMACS_PACKAGE_DIR")) (package-initialize))' \
     -L "$repo/emacs/agent-sessions" -l agent-sessions \
-    --eval '(princ (mapconcat (lambda (m) (substring (symbol-name m) (length "agent-sessions-"))) rsr/agent-sessions--modules " "))' 2>/dev/null)
+    --eval '(princ (mapconcat #'"'"'symbol-name rsr/agent-sessions--modules " "))' 2>/dev/null)
   [[ "$listed" == "${modules[*]}" ]] \
     || fail "rsr/agent-sessions--modules: '$listed' differs from '${modules[*]}'"
   "$EMACS_BIN" -Q --batch \

@@ -25,11 +25,14 @@
 (require 'format-spec)
 (defconst rsr/agent-sessions--modules
   '(agent-sessions-base agent-sessions-wiring agent-sessions-db
-    agent-sessions-terminals agent-sessions-store agent-sessions-shared
-    agent-sessions-render agent-sessions-display agent-sessions-commands
-    agent-sessions-restore agent-sessions-orchestration
-    agent-sessions-worktrees agent-sessions-hooks)
-  "The module features of this package, in load order.")
+    agent-sessions-terminals agent-sessions-store
+    agent-workspace agent-attachments
+    agent-sessions-shared agent-sessions-render agent-sessions-display
+    agent-sessions-commands agent-sessions-restore
+    agent-sessions-orchestration agent-sessions-worktrees agent-sessions-hooks)
+  "The module features of this package, in load order.
+The workspace and attachments stores sit between the keyed stores and the
+shared things, which call them.")
 
 ;; A `require' of a feature already provided does nothing, so loading this file
 ;; into a running Emacs (the way to try a change) would leave the modules
@@ -186,7 +189,8 @@ the keel adoption at startup, and starting the Emacs server
 Loading this file does that itself; this is the command to run for it."
   (interactive)
   (load-file (expand-file-name "agent-sessions.el" rsr/agent-sessions--dir))
-  (message "Reloaded %d agent-sessions files"
-           (1+ (length rsr/agent-sessions--modules))))
+  (message "Reloaded %d agent-sessions files (%d modules and the entry)"
+           (1+ (length rsr/agent-sessions--modules))
+           (length rsr/agent-sessions--modules)))
 
 (provide 'agent-sessions)
