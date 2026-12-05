@@ -5,7 +5,7 @@ source "$repo/tests/emacs.sh"
 
 modules=(base wiring db terminals store shared render display commands restore orchestration worktrees hooks)
 # Extend this count as each group of modules is moved.
-checked=3
+checked=6
 entry="$repo/emacs/agent-sessions/agent-sessions.el"
 previous=0
 for part in "${modules[@]:0:checked}"; do
