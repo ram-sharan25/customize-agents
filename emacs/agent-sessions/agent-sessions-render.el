@@ -10,6 +10,8 @@
 (require 'agent-sessions-db)
 (require 'agent-sessions-terminals)
 (require 'agent-sessions-store)
+(require 'agent-workspace)
+(require 'agent-attachments)
 (require 'agent-sessions-shared)
 
 (defface rsr/agent-session-needs-attention
@@ -61,11 +63,17 @@ more.")
              (string-suffix-p ")" label)
              (substring label (length prefix) -1)))))
 
-(defun rsr/agent-sessions--session-at-label (session)
-  "The `@' label of SESSION's worktree; see `rsr/agent-sessions--at-label'."
-  (rsr/agent-sessions--at-label (plist-get session :worktree-path)
-                                (rsr/agent-sessions--session-worktree-name session)
-                                (rsr/agent-sessions--session-branch session)))
+(defun rsr/agent-sessions--session-at-label (session &optional home)
+  "The `@' label of SESSION's worktree, relative to workspace HOME."
+  (let* ((label (rsr/agent-sessions--at-label
+                 (plist-get session :worktree-path)
+                 (rsr/agent-sessions--session-worktree-name session)
+                 (rsr/agent-sessions--session-branch session)))
+         (home (and home (rsr/agent-sessions--canonical-path home)))
+         (repo (rsr/agent-sessions--session-repo session)))
+    (if (and home repo (not (equal repo home)))
+        (concat "@" (rsr/agent-sessions--repo-name repo) ":" (substring label 1))
+      label)))
 
 ;;;; Line icons and part faces
 ;;
@@ -74,9 +82,9 @@ more.")
 ;; a glance.  The faces inherit theme faces, so they follow light and dark
 ;; themes; customize any of them by name.
 
-(defface rsr/agent-session-repo
+(defface rsr/agent-session-workspace
   '((t :inherit (font-lock-keyword-face bold)))
-  "Face for a repo heading.")
+  "Face for a workspace heading.")
 
 (defface rsr/agent-session-agent
   '((t :inherit font-lock-keyword-face))
@@ -235,6 +243,10 @@ indentation conveys the relationship."
                   (if (eq status 'not-running)
                       (propertize title 'font-lock-face 'shadow)
                     title)))
+         (inbox-unread (if-let ((key (rsr/agent-workspace--session-key session)))
+                           (rsr/agent-attachments--unread-count
+                            (rsr/agent-attachments--owner 'session key))
+                         0))
          (branched-from (plist-get session :branched-from))
          (indent (make-string (* 2 (or depth 0)) ?\s))
          ;; A child row draws `└' in its last indent step, so the tie to the
@@ -256,6 +268,7 @@ indentation conveys the relationship."
       (magit-insert-heading
         (rsr/agent-sessions--row-text
          (concat base connector marker title
+                 (if (> inbox-unread 0) (format " ✉%d" inbox-unread) "")
                  (rsr/agent-orchestration--row-badge id)
                  ;; Only when it differs from the one its heading names.
                  (if-let ((label (plist-get entry :at-label)))
@@ -284,11 +297,7 @@ indentation conveys the relationship."
          face))
       (rsr/agent-sessions--insert-note
        (rsr/agent-sessions--session-note-keys session)
-       (concat base indent "    "))
-      (let ((rsr/agent-sessions--attachment-width
-             (rsr/agent-sessions--attachment-name-width session)))
-        (rsr/agent-sessions--insert-links session (concat base indent "    "))
-        (rsr/agent-sessions--insert-files session (concat base indent "    "))))))
+       (concat base indent "    ")))))
 
 (defun rsr/agent-sessions--insert-entries (entries)
   "Insert ENTRIES, nesting any branched session under its parent when present.
@@ -442,129 +451,32 @@ note's identity is its key — not its position or text."
           (insert (propertize (concat indent "  " line "\n")
                               'font-lock-face 'rsr/agent-session-note)))))))
 
-(defun rsr/agent-sessions--link-kind-label (link)
-  "The label naming LINK's kind on its row, e.g. `Linear'."
-  (let ((kind (plist-get link :kind)))
-    (or (cdr (assoc kind rsr/agent-sessions--link-kind-labels)) kind)))
-
-(defun rsr/agent-sessions--attachment-name-width (session)
-  "Width of the name column for SESSION's file and link rows.
-Fits the longest name among them, so a short `Linear' or `brief.md' does not
-push its URL or label off a narrow window."
-  (apply #'max 1
-         (append
-          (mapcar (lambda (link)
-                    (string-width (or (rsr/agent-sessions--link-kind-label link) "")))
-                  (rsr/agent-sessions--session-links session))
-          (mapcar (lambda (file)
-                    (string-width (file-name-nondirectory
-                                   (directory-file-name (plist-get file :path)))))
-                  (rsr/agent-sessions--session-files session)))))
-
-(defun rsr/agent-sessions--insert-link (link indent)
-  "Insert a row for shared external LINK, indented by INDENT."
-  (let* ((url (plist-get link :url))
-         (unvisited (null (plist-get link :visited-at)))
-         (kind-label (rsr/agent-sessions--link-kind-label link)))
-    (push (cons (line-beginning-position)
-                (if unvisited 'needs-attention 'idle))
-          rsr/agent-sessions--row-status)
-    (magit-insert-section (rsr/agent-session-link url t)
-      (magit-insert-heading
-       (rsr/agent-sessions--dress
-        (concat indent (if unvisited "● " "  ")
-                (rsr/agent-sessions--icon 'link)
-                (propertize (format (format "%%-%ds " rsr/agent-sessions--attachment-width)
-                                    kind-label)
-                            'font-lock-face 'rsr/agent-session-link-kind)
-                (propertize (or (plist-get link :label) url)
-                            'font-lock-face 'rsr/agent-session-link)
-                "\n")
-        (if unvisited 'rsr/agent-session-link-unvisited 'default)))
-      (rsr/agent-sessions--insert-note
-       (list (rsr/agent-sessions--link-note-key url))
-       (concat indent "    ")))))
-
-(defun rsr/agent-sessions--insert-links (session indent)
-  "Insert every external link shared with SESSION, indented by INDENT."
-  (dolist (link (rsr/agent-sessions--session-links session))
-    (rsr/agent-sessions--insert-link link indent)))
-
-(defun rsr/agent-sessions--insert-file (file indent)
-  "Insert a row for shared FILE, indented by INDENT.
-INDENT puts the row at the same depth as the session's note — one level in
-from the session row — so it reads as hanging off that session rather than as
-another row beside it.  Its section value is the path:
-stable across renders, unique within a session, and disambiguated from the
-same path under another session by magit's parent chain."
-  (let* ((path (plist-get file :path))
-         (unvisited (null (plist-get file :visited-at)))
-         ;; One stat per file per render.  Affordable at the scale this holds
-         ;; (a handful of paths, all local) and worth it: a file an agent
-         ;; wrote to /tmp and the reaper has since removed should say so
-         ;; rather than fail on RET.
-         (missing (not (file-exists-p path))))
-    ;; Record what this row *shows*, for `N'/`P' — see the docstring of
-    ;; `rsr/agent-sessions--row-status'.  An unopened file is reachable by the
-    ;; attention keys for the same reason it is highlighted like one.
-    (push (cons (line-beginning-position)
-                (if unvisited 'needs-attention 'idle))
-          rsr/agent-sessions--row-status)
-    (magit-insert-section (rsr/agent-session-file path t)
-      (magit-insert-heading
-       (rsr/agent-sessions--dress
-        (concat indent (if unvisited "● " "  ")
-                (rsr/agent-sessions--icon 'file path)
-                (propertize (format (format "%%-%ds " rsr/agent-sessions--attachment-width)
-                                    (file-name-nondirectory (directory-file-name path)))
-                            'font-lock-face 'rsr/agent-session-file-name)
-                (propertize (or (plist-get file :label)
-                                (abbreviate-file-name path))
-                            'font-lock-face 'rsr/agent-session-file-label)
-                (if missing "  (missing)" "")
-                "\n")
-        (if unvisited
-                            'rsr/agent-session-file-unvisited
-                          'rsr/agent-session-file)))
-      (rsr/agent-sessions--insert-note
-       (list (rsr/agent-sessions--file-note-key path))
-       (concat indent "    ")))))
-
-(defun rsr/agent-sessions--insert-files (session indent)
-  "Insert a row for every file shared with SESSION, indented by INDENT."
-  (dolist (file (rsr/agent-sessions--session-files session))
-    (rsr/agent-sessions--insert-file file indent)))
-
-(defun rsr/agent-sessions--repo-heading-name (entries)
-  "The name the heading of the repo ENTRIES belong to shows.
-The repo's own name, which for a keel pane outside git is its group."
-  (or (plist-get (plist-get (car entries) :session) :repo) "?"))
-
-(defun rsr/agent-sessions--shared-at-label (entries)
+(defun rsr/agent-sessions--shared-at-label (entries &optional home)
   "The `@' label most of ENTRIES share, or nil when ENTRIES is empty.
-A folder heading shows it, so its rows need repeat only a different one."
+HOME is the workspace's home repository used as the reference root."
   (let (counts)
     (dolist (e entries)
-      (let ((label (rsr/agent-sessions--session-at-label (plist-get e :session))))
+      (let ((label (rsr/agent-sessions--session-at-label (plist-get e :session) home)))
         (setf (alist-get label counts 0 nil #'equal)
               (1+ (alist-get label counts 0 nil #'equal)))))
     (car (car (sort (nreverse counts) (lambda (a b) (> (cdr a) (cdr b))))))))
 
-(defun rsr/agent-sessions--label-entries (entries)
+(defun rsr/agent-sessions--label-entries (entries &optional home)
   "ENTRIES, each carrying the `@' label its row shows as `:at-label'.
+HOME is the workspace's home repository used as the reference root.
 A row shows its label only when it differs from the one its heading shows:
-its folder's, or for a row in no folder, its repo's."
+its folder's, or for a row in no folder, its workspace's."
   (let ((shared (mapcar (lambda (group)
                           (cons (car group)
                                 (rsr/agent-sessions--shared-at-label
-                                 (cdr group))))
+                                 (cdr group) home)))
                         (seq-group-by (lambda (e)
                                         (rsr/agent-sessions--folder-for-session
                                          (plist-get e :session)))
                                       entries))))
     (mapcar (lambda (e)
               (let* ((session (plist-get e :session))
-                     (label (rsr/agent-sessions--session-at-label session))
+                     (label (rsr/agent-sessions--session-at-label session home))
                      (folder-label
                       (cdr (assoc (rsr/agent-sessions--folder-for-session session)
                                   shared))))
@@ -572,78 +484,118 @@ its folder's, or for a row in no folder, its repo's."
                         e)))
             entries)))
 
-(defun rsr/agent-sessions--build-tree (entries)
-  "Group live ENTRIES into repos, each named by `--repo-heading-name'.
-The repo's name is the heading; an agent outside any git repository is grouped
-by its keel group, or with its parent (`rsr/agent-sessions--buffer-repo-info')."
-  (let* ((repos
-          (mapcar
-           (lambda (rentries)
-             (let ((session (plist-get (car rentries) :session)))
-               (list :name (rsr/agent-sessions--repo-heading-name rentries)
-                     :root (rsr/agent-sessions--session-repo session)
-                     :entries (rsr/agent-sessions--label-entries rentries))))
-           (mapcar #'cdr
-                   (seq-group-by
-                    (lambda (e)
-                      (rsr/agent-sessions--session-repo (plist-get e :session)))
-                    entries))))
-         (sorted
-          (mapcar
-           (lambda (repo)
-             (let ((items (plist-get repo :entries)))
-               (plist-put repo :entries
-                          (if rsr/agent-sessions-sort-by-activity
-                              (rsr/agent-sessions--by-recency
-                               #'rsr/agent-sessions--entry-time items)
-                            (rsr/agent-sessions--apply-manual-order
-                             (rsr/agent-sessions--sessions-scope
-                              (rsr/agent-sessions--repo-key repo) "")
-                             #'rsr/agent-sessions--entry-order-key
-                             (rsr/agent-sessions--sort-entries items))))))
-           repos)))
-    (if rsr/agent-sessions-sort-by-activity
-        (rsr/agent-sessions--by-recency
-         (lambda (repo) (rsr/agent-sessions--entries-time
-                         (plist-get repo :entries))) sorted)
-      (rsr/agent-sessions--apply-manual-order
-       rsr/agent-sessions--repos-scope #'rsr/agent-sessions--repo-key
-       (sort sorted (lambda (a b) (string< (plist-get a :name)
-                                          (plist-get b :name))))))))
+(defun rsr/agent-sessions--entry-workspace-id (entry)
+  "Return ENTRY's workspace id from the in-memory member cache, or nil.
+Rendering never writes a member row."
+  (let ((session (plist-get entry :session)))
+    (seq-some (lambda (key)
+                (and (hash-table-p rsr/agent-sessions--workspace-assignments)
+                     (gethash key rsr/agent-sessions--workspace-assignments)))
+              (rsr/agent-sessions--member-keys session))))
 
-(defun rsr/agent-sessions--insert-repo (repo)
-  (magit-insert-section (rsr/agent-session-repo
-                         (list :name (plist-get repo :name)
-                               :root (plist-get repo :root)))
-    (magit-insert-heading
-      (rsr/agent-sessions--icon 'repo)
-      (propertize (plist-get repo :name) 'font-lock-face 'rsr/agent-session-repo)
-      ;; The worktree of the rows in no folder, which have no heading of
-      ;; their own to name it.
-      (if-let ((label (rsr/agent-sessions--shared-at-label
-                       (rsr/agent-sessions--folder-entries
-                        (list :id nil) (plist-get repo :entries)))))
-          (propertize (concat "  " label)
-                      'font-lock-face 'rsr/agent-session-worktree-name)
-        ""))
-    (rsr/agent-sessions--insert-note
-     (list (rsr/agent-sessions--repo-note-key repo))
-     "  ")
-    ;; Sessions in no folder sit directly under the repo, before the folders:
-    ;; after them they would read as the last folder's rows.
-    (rsr/agent-sessions--insert-folder (list :id nil) (plist-get repo :entries))
-    (dolist (folder (rsr/agent-sessions--apply-manual-order
-                     (rsr/agent-sessions--folders-scope
-                      (rsr/agent-sessions--repo-key repo))
-                     #'rsr/agent-sessions--folder-key
-                     (sort (copy-sequence
-                            (rsr/agent-sessions--folders-for-repo
-                             (rsr/agent-sessions--repo-key repo)))
-                           (lambda (a b)
-                             (string-lessp (plist-get a :name)
-                                           (plist-get b :name))))))
-      (rsr/agent-sessions--insert-folder folder (plist-get repo :entries)))
-    (insert "\n")))
+(defun rsr/agent-sessions--build-tree (entries)
+  "Build tree nodes for every live workspace, grouping ENTRIES into them.
+Each node is (:workspace PLIST :entries ENTRIES :folders FOLDERS).
+Workspaces are in manual order, else most recently used first (`used_at')."
+  (rsr/agent-sessions--load-folders)
+  (let ((by-ws (make-hash-table :test 'eql)))
+    (dolist (e entries)
+      (when-let ((ws-id (rsr/agent-sessions--entry-workspace-id e)))
+        (push e (gethash ws-id by-ws))))
+    (let ((nodes
+           (mapcar
+            (lambda (ws)
+              (let* ((id (plist-get ws :id))
+                     (home (plist-get ws :home))
+                     (raw (nreverse (gethash id by-ws)))
+                     (labeled (rsr/agent-sessions--label-entries raw home))
+                     (sorted
+                      (if rsr/agent-sessions-sort-by-activity
+                          (rsr/agent-sessions--by-recency
+                           #'rsr/agent-sessions--entry-time labeled)
+                        (rsr/agent-sessions--apply-manual-order
+                         (rsr/agent-sessions--sessions-scope (format "%s" id) "")
+                         #'rsr/agent-sessions--entry-order-key
+                         (rsr/agent-sessions--sort-entries labeled))))
+                     (folders
+                      (rsr/agent-sessions--apply-manual-order
+                       (rsr/agent-sessions--folders-scope id)
+                       #'rsr/agent-sessions--folder-key
+                       (sort (copy-sequence (rsr/agent-sessions--folders-for-workspace id))
+                             (lambda (a b)
+                               (string-lessp (plist-get a :name)
+                                             (plist-get b :name)))))))
+                (list :workspace ws :entries sorted :folders folders)))
+            (rsr/agent-workspace--live))))
+      (if rsr/agent-sessions-sort-by-activity
+          (rsr/agent-sessions--by-recency
+           (lambda (node)
+             (rsr/agent-sessions--entries-time (plist-get node :entries)))
+           nodes)
+        (rsr/agent-sessions--apply-manual-order
+         rsr/agent-sessions--workspaces-scope
+         (lambda (node)
+           (rsr/agent-sessions--workspace-key (plist-get node :workspace)))
+         nodes)))))
+
+(defun rsr/agent-sessions--workspace-unread-count (id folders entries)
+  "Return unread inbox count over workspace ID, FOLDERS, and ENTRIES' members."
+  (let ((keys (delete-dups
+               (delq nil
+                     (append (mapcar (lambda (m) (plist-get m :key))
+                                     (rsr/agent-workspace--members id))
+                             (mapcar (lambda (e)
+                                       (rsr/agent-workspace--session-key
+                                        (plist-get e :session)))
+                                     entries))))))
+    (+ (rsr/agent-attachments--unread-count
+        (rsr/agent-attachments--owner 'workspace id))
+       (cl-loop for f in folders
+                sum (rsr/agent-attachments--unread-count
+                     (rsr/agent-attachments--owner 'folder (plist-get f :id))))
+       (cl-loop for k in keys
+                sum (rsr/agent-attachments--unread-count
+                     (rsr/agent-attachments--owner 'session k))))))
+
+(defun rsr/agent-sessions--insert-workspace (node)
+  "Insert workspace tree NODE into the dashboard buffer."
+  (let* ((ws (plist-get node :workspace))
+         (id (plist-get ws :id))
+         (name (plist-get ws :name))
+         (home (plist-get ws :home))
+         (entries (plist-get node :entries))
+         (folders (plist-get node :folders))
+         (current-p (eql id rsr/agent-workspace-current))
+         (in-view-p (memq id (rsr/agent-workspace--working-view)))
+         (attention-p (seq-some (lambda (e)
+                                  (rsr/agent-sessions--attention-p
+                                   (plist-get (plist-get e :session) :status)))
+                                entries))
+         (unread (rsr/agent-sessions--workspace-unread-count id folders entries)))
+    (magit-insert-section (rsr/agent-session-workspace (list :id id :name name))
+      (magit-insert-heading
+        (rsr/agent-sessions--icon 'workspace)
+        (if current-p "● " "")
+        (propertize name 'font-lock-face 'rsr/agent-session-workspace)
+        (if in-view-p (propertize " [view]" 'font-lock-face 'shadow) "")
+        (if attention-p (propertize " !" 'font-lock-face 'warning) "")
+        (if (> unread 0) (propertize (format " ✉%d" unread) 'font-lock-face 'warning) "")
+        (if-let ((label (rsr/agent-sessions--shared-at-label
+                         (rsr/agent-sessions--folder-entries
+                          (list :id nil) entries)
+                         home)))
+            (propertize (concat "  " label)
+                        'font-lock-face 'rsr/agent-session-worktree-name)
+          ""))
+      (rsr/agent-sessions--insert-note
+       (list (rsr/agent-sessions--workspace-note-key ws))
+       "  ")
+      ;; Sessions in no folder sit directly under the workspace, before the folders:
+      ;; after them they would read as the last folder's rows.
+      (rsr/agent-sessions--insert-folder (list :id nil) entries id home)
+      (dolist (folder folders)
+        (rsr/agent-sessions--insert-folder folder entries id home))
+      (insert "\n"))))
 
 (defun rsr/agent-sessions--folder-entries (folder entries)
   "Return live ENTRIES assigned to FOLDER, including No folder."
@@ -653,37 +605,35 @@ by its keel group, or with its parent (`rsr/agent-sessions--buffer-repo-info')."
                         (plist-get entry :session))))
               entries))
 
-(defun rsr/agent-sessions--insert-folder (folder entries)
-  "Render FOLDER containing live ENTRIES within its repo.
-A folder no live session is in is skipped: it stays saved, offered by the
-`+' and `F' pickers, and shows again once a session joins it.  The nil folder
-(sessions in no folder) gets no heading; its section is kept so `+' and
-reordering still find the group."
+(defun rsr/agent-sessions--insert-folder (folder entries &optional workspace-id home)
+  "Render FOLDER containing live ENTRIES within its workspace.
+Empty real folders are shown dimmed so `F' and reordering reach them.  The nil
+folder (sessions in no folder) gets no heading and is skipped when empty."
   (let* ((id (plist-get folder :id))
-         (members (rsr/agent-sessions--folder-entries folder entries))
-         (repo-key (rsr/agent-sessions--session-repo
-                    (plist-get (car entries) :session))))
-    (when members
+         (members (rsr/agent-sessions--folder-entries folder entries)))
+    (when (or id members)
       (magit-insert-section (rsr/agent-session-folder id)
         (when id
-          (magit-insert-heading
-            "  "
-            (rsr/agent-sessions--icon 'folder)
-            ;; A not-running row is listed but not counted.
-            (propertize (format "%s (%d)" (plist-get folder :name)
-                                (length (seq-remove (lambda (e) (plist-get e :lost))
-                                                    members)))
-                        'font-lock-face 'magit-section-heading)
-            (if-let ((label (rsr/agent-sessions--shared-at-label members)))
-                (propertize (concat "  " label)
-                            'font-lock-face 'rsr/agent-session-worktree-name)
-              "")))
-        (rsr/agent-sessions--insert-entries
-         (if rsr/agent-sessions-sort-by-activity
-             members
-           (rsr/agent-sessions--apply-manual-order
-            (rsr/agent-sessions--folder-sessions-scope repo-key id)
-            #'rsr/agent-sessions--entry-order-key members)))))))
+          (let ((count (length (seq-remove (lambda (e) (plist-get e :lost))
+                                           members))))
+            (magit-insert-heading
+              "  "
+              (rsr/agent-sessions--icon 'folder)
+              ;; A not-running row is listed but not counted.
+              (propertize (format "%s (%d)" (plist-get folder :name) count)
+                          'font-lock-face (if members 'magit-section-heading 'shadow))
+              (if-let ((label (and members
+                                   (rsr/agent-sessions--shared-at-label members home))))
+                  (propertize (concat "  " label)
+                              'font-lock-face 'rsr/agent-session-worktree-name)
+                ""))))
+        (when members
+          (rsr/agent-sessions--insert-entries
+           (if rsr/agent-sessions-sort-by-activity
+               members
+             (rsr/agent-sessions--apply-manual-order
+              (rsr/agent-sessions--folder-sessions-scope workspace-id id)
+              #'rsr/agent-sessions--entry-order-key members))))))))
 
 (defun rsr/agent-sessions--refresh ()
   (interactive)
@@ -715,11 +665,11 @@ reordering still find the group."
           rsr/agent-sessions--row-buffers nil)
     (magit-insert-section (rsr/agent-sessions-root)
       (let ((entries (rsr/agent-sessions--live-entries)))
-        (let ((repos (rsr/agent-sessions--build-tree entries)))
-          (if (null repos)
+        (let ((nodes (rsr/agent-sessions--build-tree entries)))
+          (if (null nodes)
               (insert "No active sessions.\n")
-            (dolist (repo repos)
-              (rsr/agent-sessions--insert-repo repo))))))
+            (dolist (node nodes)
+              (rsr/agent-sessions--insert-workspace node))))))
     (setq rsr/agent-sessions--row-status (nreverse rsr/agent-sessions--row-status))
     ;; Freshly inserted sections carry the visibility magit cached for them
     ;; (e.g. a note folded with TAB) in their `hidden' slot, but nothing has
@@ -757,13 +707,12 @@ reordering still find the group."
 (defun rsr/agent-sessions--overview-depth (section parent-depth)
   "Return SECTION's hierarchy depth, inheriting it for auxiliary sections."
   (pcase (oref section type)
-    ('rsr/agent-session-repo 0)
+    ('rsr/agent-session-workspace 0)
     ;; The headingless group of sessions in no folder has no line to fold to,
-    ;; so it takes its repo's depth and its rows fold with the repo's other
-    ;; children.
+    ;; so it takes its workspace's depth and its rows fold with the workspace's
+    ;; other children.
     ('rsr/agent-session-folder (if (oref section value) 1 parent-depth))
     ('rsr/agent-session-row 2)
-    ((or 'rsr/agent-session-file 'rsr/agent-session-link) 3)
     (_ parent-depth)))
 
 (defun rsr/agent-sessions--overview-max-level ()

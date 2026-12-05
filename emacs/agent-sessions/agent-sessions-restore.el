@@ -347,7 +347,7 @@ terminal's owner (\"keel:ID\") or its old terminal id."
 (defun rsr/agent-sessions--section-name (section)
   "The name a repo or folder SECTION shows."
   (pcase (oref section type)
-    ('rsr/agent-session-repo (plist-get (oref section value) :name))
+    ('rsr/agent-session-workspace (plist-get (oref section value) :name))
     (_ (or (plist-get (rsr/agent-sessions--folder (oref section value)) :name)
            "this folder"))))
 
@@ -377,7 +377,7 @@ worktree has since been deleted says so instead of failing in a shell."
                     (rsr/agent-keel-lost-p (oref section value)))))
     (cond
      (lost (rsr/agent-sessions--restart-lost-rows (list lost)))
-     ((memq type '(rsr/agent-session-repo rsr/agent-session-folder))
+     ((memq type '(rsr/agent-session-workspace rsr/agent-session-folder))
       (if-let* ((losts (rsr/agent-sessions--lost-rows-under section)))
           (rsr/agent-sessions--restart-lost-rows losts)
         (message "Nothing to restart under %s"

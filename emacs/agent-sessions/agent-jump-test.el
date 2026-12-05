@@ -27,6 +27,7 @@ and the `attachments' columns it started with: the jump adds no migration."
           (rsr/agent-sessions--folders-loaded-p nil)
           (rsr/agent-sessions--folders nil)
           (rsr/agent-sessions--folder-assignments nil)
+          (rsr/agent-sessions--workspace-assignments nil)
           (rsr/agent-sessions--order nil)
           (rsr/agent-sessions--notes nil)
           (rsr/agent-sessions--states nil)
@@ -244,7 +245,7 @@ A registration is a plan or code folder attachment of the session."
                   (cl-letf (((symbol-function 'rsr/agent-sessions--live-entries)
                              (lambda () entries)))
                     (rsr/agent-sessions--refresh)
-                    (rsr/agent-jump-test--goto 'rsr/agent-session-repo)
+                    (rsr/agent-jump-test--goto 'rsr/agent-session-workspace)
                     (let ((place (rsr/agent-jump--place)))
                       (should (equal (list main) (plist-get place :workspaces)))
                       (should-not (plist-get place :folders))
@@ -273,12 +274,14 @@ A registration is a plan or code folder attachment of the session."
                           (setq entries (list (list :id "t2" :session other
                                                     :title "Other")))
                           (rsr/agent-sessions--refresh)
-                          (rsr/agent-jump-test--goto 'rsr/agent-session-repo)
+                          (rsr/agent-jump-test--goto 'rsr/agent-session-workspace)
                           (should-not (plist-get (rsr/agent-jump--place) :workspaces))
                           (rsr/agent-jump-test--goto 'rsr/agent-session-folder
                                                      (plist-get folder :id))
                           (should-not (plist-get (rsr/agent-jump--place)
                                                  :workspaces)))))
+                    (dolist (w (rsr/agent-workspace--live))
+                      (rsr/agent-workspace--end (plist-get w :id)))
                     (setq entries nil)
                     (rsr/agent-sessions--refresh)
                     (goto-char (point-min))
@@ -290,10 +293,12 @@ A registration is a plan or code folder attachment of the session."
   (rsr/agent-jump-test--with-db
     (rsr/agent-jump-test--with-dirs (main)
       (let* ((main (rsr/agent-jump-test--checkout main))
+             (ws (rsr/agent-workspace--for-home main))
              (rsr/agent-keel--lost
               (list (list :id "t7" :agent-sid "sid7" :cwd main :group "g"
                           :kind 'agent :title "Lost")))
              (dashboard (generate-new-buffer " *jump-dashboard*")))
+        (rsr/agent-workspace--member-set "sid7" ws)
         (unwind-protect
             (with-current-buffer dashboard
               (rsr/agent-sessions-mode)
@@ -1297,6 +1302,7 @@ one is the one a vertical UI preselects."
           (let ((session (list :buffer terminal :agent-session-id "x"
                                :agent-type "codex" :status 'stopped)))
             (rsr/agent-jump-test--with-session "t1" session
+              (rsr/agent-workspace--member-set "x" (rsr/agent-workspace--create "W"))
               (dolist (row '(("pr" "https://example.com/1") ("plan" "file:/tmp/jump-plan/")))
                 (rsr/agent-jump-test--seed "session" "x" (car row) (cadr row) nil 1))
               (with-current-buffer dashboard
@@ -1304,13 +1310,13 @@ one is the one a vertical UI preselects."
                 (cl-letf (((symbol-function 'rsr/agent-sessions--live-entries)
                            (lambda () (list (list :id "t1" :session session :title "T")))))
                   (rsr/agent-sessions--refresh))
-                (let ((text (buffer-string)))
-                  (should (= 1 (with-temp-buffer (insert text) (goto-char (point-min))
-                                                 (how-many "PR"))))
-                  (should (= 1 (with-temp-buffer (insert text) (goto-char (point-min))
-                                                 (how-many "https://example.com/1"))))
+                (let ((text (buffer-string))
+                      (links (rsr/agent-sessions--session-links session)))
+                  (should (= 1 (length links)))
+                  (should (equal "https://example.com/1" (plist-get (car links) :url)))
+                  (should-not (string-match-p "https://example.com/1" text))
                   (should-not (string-match-p "/tmp/jump-plan" text)))
-                (should (= 2 (length rsr/agent-sessions--row-status)))
+                (should (= 1 (length rsr/agent-sessions--row-status)))
                 (should (eq 'rsr/agent-workflow-open-menu
                             (lookup-key rsr/agent-sessions-mode-map (kbd "O")))))))
         (kill-buffer terminal)

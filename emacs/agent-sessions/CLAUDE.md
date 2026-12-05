@@ -374,16 +374,14 @@ past a sibling of its parent's group may not visibly move it — the nesting win
 Manual order is disabled while `s` (recency) is active; those two orderings
 would fight, and recency should stay a temporary lens.
 
-**Folders belong to repos.** The tree is repo → folder → session; there is no
-second view and no key switches it. Sessions in no folder are listed directly under the repo, before its folders
-and with no heading: a "No folder" heading was noise, alone under every repo
+**Folders belong to workspaces.** The dashboard tree is workspace → folder → session. Sessions in no folder are listed directly under the workspace, before its folders
+and with no heading: a "No folder" heading was noise, alone under every workspace
 that had no folders, and rows placed after the folders would read as the last
 folder's. Their headingless section stays (value nil), as a `:flat` worktree's
 does, so `+` and reordering still find the group. Rows put the worktree
-name first and the branch after the title. `Shift+TAB`
+name first and the branch after the title; sessions in a repository other than the workspace's home prefix their repository name (`@repo:branch`). `Shift+TAB`
 advances one
-hierarchy level at a time: repos, folders, sessions, then files
-and links. At the deepest level it cycles back to repos only. The cycle skips
+hierarchy level at a time: workspaces, folders, sessions. At the deepest level it cycles back to workspaces only. The cycle skips
 absent levels and survives a dashboard refresh.
 Manual TAB expansion of an individual section also survives refresh: Magit's
 visibility cache records it, so a hook-driven render must not reapply the
@@ -400,22 +398,17 @@ in another checkout. `C-c i i`/`C-c i p` (`rsr/agent-keel-agent`) do the
 same from the dashboard; anywhere else there is no point to read, so they open
 in the current directory and then ask for a folder of the repo the dashboard
 will list the agent under.
-A folder no live session is in is hidden, not deleted: it stays in the
-database, the `+` and `F` pickers still offer it, and it shows again once a
-session joins it. Reordering folders works on the visible ones only, since a
-swap with a hidden neighbour would look like no move.
+Empty real folders are shown dimmed (`(0)`) so `F` and reordering reach them.
 `F` on a row moves it to a folder in that repo and creates an unmatched name.
 `F` on a folder heading renames or deletes that repo's folder.
 `F` on a repo heading opens one list of the repo's folders: "+ New folder"
-first, then every folder with its live session count, the empty (hidden) ones
+first, then every folder with its live session count, the empty ones
 dimmed. RET on a folder offers rename or delete; `C-k` deletes the highlighted
 one after a y/n and reopens the list, so the folders closed sessions left
-behind can be cleared in a row. The tree still hides empty folders; the list
-is where they are seen and removed. `C-k` reads Vertico's highlighted
+behind can be cleared in a row. `C-k` reads Vertico's highlighted
 candidate, else the minibuffer text, and leaves `completing-read` by a throw. Folder names may
-repeat in different repos. Since schema 4 a folder belongs to a workspace
-(see "Workspaces and attachments in the store"), and the repo a dashboard
-group shows is that workspace's home; who is in a folder is the member row.
+repeat in different workspaces. Since schema 4 a folder belongs to a workspace
+(see "Workspaces and attachments in the store"), and who is in a folder is the member row.
 A fork (`b`, or an auto-detected one) starts in its parent's folder. The parent's
 folder is copied onto the child's terminal at its first hook, the same moment
 parentage is decided, and is then persisted like any other folder choice. It is
@@ -1277,12 +1270,13 @@ row now, so it survives a restart. When a key becomes more durable (the agent
 reports its id, keel reattaches a pane, `R` restarts a lost row),
 `rsr/agent-sessions--rekey-session` moves the member row and its attachments.
 
+**The dashboard tree is workspaces, folders, rows.** `--build-tree` groups live and lost entries by their member's workspace id (`--workspace-assignments` loaded by `--load-folders`; rendering never writes a member), ordered manually or by workspace recency (`used_seq`). Workspace headings carry `● ` when current, ` [view]` when in the working view, ` !` when any row needs attention, and ` ✉N` for unread inbox rows across the workspace, its folders, and its members. Empty folders are shown dimmed; session rows carry ` ✉N` for unread inbox items and no file/link subsections.
+
 **The old functions are adapters until their callers move.**
 `--session-files`, `--share-file`, `--share-link`, `--register-folder`,
 `--session-folder-paths`, `--detach-*`, `--set-*visited`, the `--shared-*-table`
 caches and `--folder-for-session` keep their signatures and return shapes
-over the new store, and the dashboard still groups by repository, a folder's
-`:repo` being its workspace's home. Historical records without a terminal
+over the new store. Historical records without a terminal
 can still reach the repository adapter (`rsr/agent-workspace--ensure-member`,
 `--for-home`); starting a live terminal uses the placement rules above.
 The caches the dashboard draws from are dropped by every write to the store

@@ -194,7 +194,7 @@ tests are about; the jump's lookup is agent-jump-test.el's."
 (ert-deftest rsr/agent-workflow-open-menu-on-headings-uses-their-directory ()
   (let ((dir (file-name-as-directory (file-truename (make-temp-file "worktree-" t)))))
     (let ((default-directory dir)) (call-process "git" nil nil nil "init" "-q"))
-    (rsr/agent-workflow-test--at-section 'rsr/agent-session-repo (list :root dir)
+    (rsr/agent-workflow-test--at-section 'rsr/agent-session-workspace (list :root dir)
       (rsr/agent-workflow-test--recording-openers
         (rsr/agent-workflow-open-folder "code")
         (should (equal opened (list (list 'magit dir))))))))
@@ -221,7 +221,7 @@ sessions under it registered, and asks when there are several."
                  (lambda (_prompt collection &rest _)
                    (setq offered (all-completions "" collection))
                    plans-b)))
-        (rsr/agent-workflow-test--at-section 'rsr/agent-session-repo
+        (rsr/agent-workflow-test--at-section 'rsr/agent-session-workspace
             (list :root heading-dir)
           (dolist (id '("t-h1" "t-h2"))
             (let ((row (magit-section)))
@@ -325,7 +325,7 @@ sessions under it registered, and asks when there are several."
 
 (ert-deftest rsr/agent-workflow-assign-folder-refuses-a-heading ()
   (rsr/agent-workflow-test--with-db
-    (rsr/agent-workflow-test--at-section 'rsr/agent-session-repo (list :root "/tmp/")
+    (rsr/agent-workflow-test--at-section 'rsr/agent-session-workspace (list :root "/tmp/")
       (rsr/agent-workflow-test--recording-openers
         (should-not (rsr/agent-workflow-assign-folder "code"))
         (should (eq (car (car opened)) 'message))))))

@@ -14,6 +14,7 @@
           (rsr/agent-sessions--folders-cache-version nil)
           (rsr/agent-sessions--folders nil)
           (rsr/agent-sessions--folder-assignments nil)
+          (rsr/agent-sessions--workspace-assignments nil)
           (rsr/agent-sessions--order nil))
      (unwind-protect (progn ,@body)
        (when (sqlitep rsr/agent-sessions--db)
@@ -97,8 +98,8 @@
            (rsr/agent-sessions--shared-files nil)
            (rsr/agent-sessions--shared-links nil))
       (unwind-protect
-          (let* ((folder (rsr/agent-sessions--folder-create
-                          "Tasks" (rsr/agent-workspace--for-home root)))
+          (let* ((ws (rsr/agent-workspace--create "sample-repo" root))
+                 (folder (rsr/agent-sessions--folder-create "Tasks" ws))
                  (session (list :buffer terminal :agent-session-id "render"
                                 :agent-type "codex" :status 'stopped
                                 :repo "sample-repo" :repo-root root
@@ -147,7 +148,8 @@
            (b (generate-new-buffer " *loose-b*"))
            (dashboard (generate-new-buffer " *loose-dashboard*"))
            (rsr/agent-sessions-icons nil)
-           (folder (rsr/agent-sessions--folder-create "Tasks" (rsr/agent-workspace--for-home repo)))
+           (ws (rsr/agent-workspace--create "repo" repo))
+           (folder (rsr/agent-sessions--folder-create "Tasks" ws))
            (filed (list :buffer a :repo "repo" :repo-root root
                         :worktree-name "wt" :worktree-path root
                         :agent-session-id "filed"))
@@ -158,6 +160,7 @@
                           (list :id "loose" :title "Loose task" :session loose))))
       (unwind-protect
           (progn
+            (rsr/agent-workspace--member-set "loose" ws)
             (rsr/agent-sessions--folder-set filed (plist-get folder :id))
             (with-current-buffer dashboard
               (rsr/agent-sessions-mode)
@@ -197,13 +200,17 @@
                                           :worktree-name "long-worktree-name"
                                           :worktree-path root)))))
       (unwind-protect
-          (with-current-buffer dashboard
-            (rsr/agent-sessions-mode)
-            (progn
+          (let ((ws (rsr/agent-workspace--create "repo" root)))
+            (with-current-buffer a (setq-local rsr/agent-session-id "a"))
+            (with-current-buffer b (setq-local rsr/agent-session-id "b"))
+            (rsr/agent-workspace--member-set "a" ws)
+            (rsr/agent-workspace--member-set "b" ws)
+            (with-current-buffer dashboard
+              (rsr/agent-sessions-mode)
               (cl-letf (((symbol-function 'rsr/agent-sessions--live-entries)
                          (lambda () entries)))
                 (rsr/agent-sessions--refresh)
-                ;; The repo heading names one worktree; only the row in the
+                ;; The workspace heading names one worktree; only the row in the
                 ;; other one names its own, after the title.
                 (let* ((text (buffer-string))
                        (heading (and (string-match "^repo  \\(@[^\n]+\\)$" text)
@@ -255,8 +262,8 @@
                 (cl-letf (((symbol-function 'rsr/agent-sessions--live-entries)
                            (lambda () entries)))
                   (rsr/agent-sessions--refresh)
-                  ;; A folder no session is in is hidden, not deleted.
-                  (should-not (string-match-p "Empty" (buffer-string)))
+                  ;; Empty folders are shown dimmed so F works on them.
+                  (should (string-match-p "Empty (0)" (buffer-string)))
                   (should (rsr/agent-sessions--folder (plist-get _empty :id)))
                   (should (< (save-excursion (goto-char (point-min))
                                              (search-forward "One (2)"))
@@ -296,20 +303,18 @@
     (rsr/agent-sessions-mode)
     (let ((inhibit-read-only t))
       (magit-insert-section (rsr/agent-sessions-root)
-        (magit-insert-section (rsr/agent-session-repo '(:name "repo"))
-          (magit-insert-heading "repo")
+        (magit-insert-section (rsr/agent-session-workspace '(:id 1 :name "ws"))
+          (magit-insert-heading "ws")
           (magit-insert-section (rsr/agent-session-folder 1)
             (magit-insert-heading "folder")
             (magit-insert-section (rsr/agent-session-row "s")
               (magit-insert-heading "session")
-              (magit-insert-section (rsr/agent-session-file "/tmp/file" t)
-                (magit-insert-heading "file"))
-              (magit-insert-section (rsr/agent-session-link "https://example.com" t)
-                (magit-insert-heading "link")))))))
-    (let* ((repo (car (oref magit-root-section children)))
-           (folder (car (oref repo children)))
+              (magit-insert-section (rsr/agent-session-note '("session" "s"))
+                (magit-insert-heading "note")))))))
+    (let* ((ws (car (oref magit-root-section children)))
+           (folder (car (oref ws children)))
            (session (car (oref folder children)))
-           (attachments (oref session children)))
+           (note (car (oref session children))))
       (cl-labels ((visible (heading)
                     (save-excursion
                       (goto-char (point-min))
@@ -320,96 +325,90 @@
         (should (eq (lookup-key rsr/agent-sessions-mode-map (kbd "<S-tab>"))
                     #'rsr/agent-sessions-toggle-overview))
         (rsr/agent-sessions--show-overview-level 0)
-        (should (oref repo hidden))
-        (should (visible "repo"))
+        (should (oref ws hidden))
+        (should (visible "ws"))
         (should-not (visible "folder"))
         (rsr/agent-sessions-toggle-overview)
         (should (= rsr/agent-sessions--overview-level 1))
-        (should-not (oref repo hidden))
+        (should-not (oref ws hidden))
         (should (oref folder hidden))
         (should (visible "folder"))
         (should-not (visible "session"))
         (rsr/agent-sessions-toggle-overview)
         (should (= rsr/agent-sessions--overview-level 2))
         (should-not (oref folder hidden))
-        (should (oref session hidden))
-        (should (visible "session"))
-        (should-not (visible "file"))
-        (rsr/agent-sessions-toggle-overview)
-        (should (= rsr/agent-sessions--overview-level 3))
         (should-not (oref session hidden))
-        (should (cl-every (lambda (section) (not (oref section hidden)))
-                          attachments))
-        (should (visible "file"))
-        (should (visible "link"))
+        (should-not (oref note hidden))
+        (should (visible "session"))
+        (should (visible "note"))
         (rsr/agent-sessions-toggle-overview)
         (should (= rsr/agent-sessions--overview-level 0))
-        (should (oref repo hidden))))))
+        (should (oref ws hidden))))))
 
 (ert-deftest rsr/folders-shift-tab-skips-absent-attachment-level ()
   (with-temp-buffer
     (rsr/agent-sessions-mode)
     (let ((inhibit-read-only t))
       (magit-insert-section (rsr/agent-sessions-root)
-        (magit-insert-section (rsr/agent-session-repo '(:name "repo"))
-          (magit-insert-heading "repo")
+        (magit-insert-section (rsr/agent-session-workspace '(:id 1 :name "ws"))
+          (magit-insert-heading "ws")
           (magit-insert-section (rsr/agent-session-folder 1)
             (magit-insert-heading "folder")
             (magit-insert-section (rsr/agent-session-row "s")
               (magit-insert-heading "session"))))))
-    (let* ((repo (car (oref magit-root-section children)))
-           (worktree (car (oref repo children)))
+    (let* ((ws (car (oref magit-root-section children)))
+           (worktree (car (oref ws children)))
            (session (car (oref worktree children))))
       (should (= (rsr/agent-sessions--overview-max-level) 2))
       (rsr/agent-sessions--show-overview-level 0)
       (dotimes (level 2)
         (rsr/agent-sessions-toggle-overview)
         (should (= rsr/agent-sessions--overview-level (1+ level))))
-      (should-not (oref repo hidden))
+      (should-not (oref ws hidden))
       (should-not (oref worktree hidden))
       (should-not (oref session hidden))
       (rsr/agent-sessions-toggle-overview)
       (should (= rsr/agent-sessions--overview-level 0))
-      (should (oref repo hidden)))))
+      (should (oref ws hidden)))))
 
 (ert-deftest rsr/folders-manually-opened-session-survives-refresh ()
   (rsr/folder-test-with-db
     (let* ((root (make-temp-file "repo-visible-" t))
-           (path (make-temp-file "shared-visible-"))
            (terminal (generate-new-buffer " *visible-terminal*"))
            (dashboard (generate-new-buffer " *visible-dashboard*"))
+           (rsr/agent-sessions--notes nil)
            (session (list :buffer terminal :agent-session-id "visible"
                           :repo "repo" :repo-root root :worktree "worktree"
                           :worktree-path root))
            (entry (list :id "visible" :title "Task" :session session)))
       (unwind-protect
-          (with-current-buffer dashboard
-            (rsr/agent-sessions-mode)
-            (progn
+          (let ((ws (rsr/agent-workspace--for-home root)))
+            (rsr/agent-workspace--member-set "visible" ws)
+            (rsr/agent-sessions--note-set '(("session" "visible")) "keep-folded-body\nsecond line")
+            (with-current-buffer dashboard
+              (rsr/agent-sessions-mode)
               (cl-letf (((symbol-function 'rsr/agent-sessions--live-entries)
-                         (lambda () (list entry)))
-                        ((symbol-function 'rsr/agent-sessions--session-files)
-                         (lambda (_) (list (list :path path :visited-at 1)))))
+                         (lambda () (list entry))))
                 (rsr/agent-sessions--refresh)
                 (setq rsr/agent-sessions--overview-level 2)
                 (rsr/agent-sessions--show-overview-level 2)
                 (let* ((repo (car (oref magit-root-section children)))
                        (loose (car (oref repo children)))
-                       (row (car (oref loose children))))
-                  (should (oref row hidden))
-                  ;; Opening one row with TAB must survive an unrelated hook
-                  ;; refresh while the global Shift+TAB level stays at two.
-                  (magit-section-show row))
+                       (row (car (oref loose children)))
+                       (note (car (oref row children))))
+                  (magit-section-hide note)
+                  (should (oref note hidden))
+                  (magit-section-show note))
                 (rsr/agent-sessions--refresh)
                 (let* ((repo (car (oref magit-root-section children)))
                        (loose (car (oref repo children)))
-                       (row (car (oref loose children))))
-                  (should-not (oref row hidden))
+                       (row (car (oref loose children)))
+                       (note (car (oref row children))))
+                  (should-not (oref note hidden))
                   (goto-char (point-min))
-                  (search-forward (file-name-nondirectory path))
+                  (search-forward "second line")
                   (should-not (invisible-p (1- (point))))))))
         (mapc #'kill-buffer (list terminal dashboard))
-        (delete-file path)
         (delete-directory root t)))))
 
 (ert-deftest rsr/folders-action-creates-in-session-repo ()
@@ -592,7 +591,8 @@ reattaches, each giving it a new dashboard id."
            (dashboard (generate-new-buffer " *new-dashboard*"))
            (rsr/agent-sessions-icons nil)
            (rsr/agent-sessions (make-hash-table :test 'equal))
-           (folder (rsr/agent-sessions--folder-create "Tasks" (rsr/agent-workspace--for-home repo)))
+           (folder (rsr/agent-sessions--folder-create
+                    "Tasks" (rsr/agent-workspace--create "main" repo)))
            (session (list :buffer terminal :repo "main" :repo-root root
                           :worktree-name "main" :worktree-path root
                           :agent-session-id "filed"))
@@ -773,15 +773,16 @@ reattaches, each giving it a new dashboard id."
            seen answers)
       (unwind-protect
           (let* ((repo (rsr/agent-sessions--canonical-path root))
-                 (busy (rsr/agent-sessions--folder-create "Busy" (rsr/agent-workspace--for-home repo)))
-                 (_stale (rsr/agent-sessions--folder-create "Stale" (rsr/agent-workspace--for-home repo))))
+                 (ws (rsr/agent-workspace--for-home repo))
+                 (busy (rsr/agent-sessions--folder-create "Busy" ws))
+                 (_stale (rsr/agent-sessions--folder-create "Stale" ws)))
             (rsr/agent-sessions--folder-set session (plist-get busy :id))
             (with-current-buffer dashboard
               (rsr/agent-sessions-mode)
               (let ((inhibit-read-only t))
                 (magit-insert-section (rsr/agent-sessions-root)
-                  (magit-insert-section (rsr/agent-session-repo
-                                         (list :name "demo" :root root))
+                  (magit-insert-section (rsr/agent-session-workspace
+                                         (list :id ws :name "demo"))
                     (magit-insert-heading "demo\n"))))
               (goto-char (point-min))
               ;; First pass: C-k on Stale.  Second pass: RET on the new entry.

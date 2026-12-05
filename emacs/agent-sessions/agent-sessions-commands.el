@@ -14,6 +14,7 @@
 (require 'agent-sessions-shared)
 (require 'agent-sessions-render)
 (require 'agent-sessions-display)
+(require 'agent-workspace)
 
 (defun rsr/agent-sessions--note-target-at-point ()
   "Return (KEYS . LABEL) for the note-bearing thing at point, or nil.
@@ -24,10 +25,10 @@ re-edits the note point is sitting in."
     (when (and section (eq (oref section type) 'rsr/agent-session-note))
       (setq section (oref section parent)))
     (pcase (and section (oref section type))
-      ('rsr/agent-session-repo
+      ('rsr/agent-session-workspace
        (let ((value (oref section value)))
-         (cons (list (rsr/agent-sessions--repo-note-key value))
-               (or (plist-get value :name) "repo"))))
+         (cons (list (rsr/agent-sessions--workspace-note-key value))
+               (or (plist-get value :name) "workspace"))))
       ('rsr/agent-session-file
        (let ((path (oref section value)))
          (cons (list (rsr/agent-sessions--file-note-key path))
@@ -509,10 +510,11 @@ hides dimmed, with a new-folder entry first; see
          (session (and row (rsr/agent-sessions--session-for-id
                             (oref row value))))
          (section (magit-current-section))
-         (repo-section (rsr/agent-sessions--enclosing-section
-                        'rsr/agent-session-repo))
-         (repo (and repo-section
-                    (rsr/agent-sessions--repo-key (oref repo-section value))))
+         (ws-section (rsr/agent-sessions--enclosing-section
+                      'rsr/agent-session-workspace))
+         (ws (and ws-section
+                  (rsr/agent-workspace--get (plist-get (oref ws-section value) :id))))
+         (repo (and ws (plist-get ws :home)))
          (folder (and section
                       (eq (oref section type) 'rsr/agent-session-folder)
                       (rsr/agent-sessions--folder (oref section value)))))
@@ -541,9 +543,9 @@ hides dimmed, with a new-folder entry first; see
          (when (rsr/agent-sessions--folder-confirm-delete folder)
            (rsr/agent-sessions--refresh)))))
      (t
-      (unless repo (user-error "Select a repo to manage its folders"))
+      (unless repo (user-error "Select a workspace with a repository to manage its folders"))
       (when (rsr/agent-sessions--folder-list
-             repo (plist-get (oref repo-section value) :name))
+             repo (plist-get (oref ws-section value) :name))
         (rsr/agent-sessions--refresh))))))
 
 (defun rsr/agent-session-insert-org-link ()
@@ -642,14 +644,10 @@ several or ASK is non-nil; on a repo heading, asked for when it has several."
          (ctx (rsr/agent-sessions--context-at-point))
          (folder-section (rsr/agent-sessions--enclosing-section
                           'rsr/agent-session-folder))
-         (repo-section (rsr/agent-sessions--enclosing-section
-                        'rsr/agent-session-repo))
-         (repo (and repo-section (oref repo-section value)))
-         (repo-root (plist-get repo :root))
          (workspace (and placement (rsr/agent-workspace--get (plist-get placement :workspace-id))))
-         (worktrees (and (not row) (or repo-root (plist-get workspace :home))
-                         (rsr/agent-sessions--all-worktrees
-                          (or repo-root (plist-get workspace :home)))))
+         (repo-root (plist-get workspace :home))
+         (worktrees (and (not row) repo-root
+                         (rsr/agent-sessions--all-worktrees repo-root)))
          (folder-worktrees (and folder-section worktrees (not ask)
                                 (rsr/agent-sessions--section-worktrees
                                  folder-section worktrees)))

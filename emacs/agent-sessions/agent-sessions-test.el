@@ -21,8 +21,13 @@
           (rsr/agent-sessions--shared-links nil)
           (rsr/agent-sessions--registered-folders nil)
           (rsr/agent-sessions--folders-loaded-p nil)
+          (rsr/agent-sessions--folders-cache-version nil)
           (rsr/agent-sessions--folders nil)
-          (rsr/agent-sessions--folder-assignments nil))
+          (rsr/agent-sessions--folder-assignments nil)
+          (rsr/agent-sessions--workspace-assignments nil)
+          (rsr/agent-sessions--order nil)
+          (rsr/agent-workspace-current nil)
+          (rsr/agent-workspace--current-name nil))
      (unwind-protect
          (progn ,@body)
        (when (sqlitep rsr/agent-sessions--db)
@@ -317,9 +322,7 @@ events that followed left it there for the rest of the turn."
                  (lambda (_) nil))
                 ((symbol-function 'rsr/agent-orchestration--row-badge)
                  (lambda (_) ""))
-                ((symbol-function 'rsr/agent-sessions--insert-note) #'ignore)
-                ((symbol-function 'rsr/agent-sessions--insert-links) #'ignore)
-                ((symbol-function 'rsr/agent-sessions--insert-files) #'ignore))
+                ((symbol-function 'rsr/agent-sessions--insert-note) #'ignore))
         (rsr/agent-sessions--insert-session entry)
         (should (string-match-p "●" (buffer-string)))
         (should (string-match-p "Investigate the issue" (buffer-string)))
@@ -337,9 +340,7 @@ events that followed left it there for the rest of the turn."
                  (lambda (_) nil))
                 ((symbol-function 'rsr/agent-orchestration--row-badge)
                  (lambda (_) ""))
-                ((symbol-function 'rsr/agent-sessions--insert-note) #'ignore)
-                ((symbol-function 'rsr/agent-sessions--insert-links) #'ignore)
-                ((symbol-function 'rsr/agent-sessions--insert-files) #'ignore))
+                ((symbol-function 'rsr/agent-sessions--insert-note) #'ignore))
         (rsr/agent-sessions--insert-session entry 1 t)
         (should (string-match-p "\\`    └ ○ " (buffer-string)))))))
 
@@ -358,19 +359,6 @@ events that followed left it there for the rest of the turn."
   (should (equal (rsr/agent-sessions--row-title "⠐ Fix the view") "Fix the view"))
   (should (equal (rsr/agent-sessions--row-title "Fix * this") "Fix * this"))
   (should (equal (rsr/agent-sessions--row-title nil) "")))
-
-(ert-deftest rsr/agent-sessions-attachment-column-fits-names ()
-  (cl-letf (((symbol-function 'rsr/agent-sessions--session-links)
-             (lambda (_) (list (list :kind "linear" :url "https://x"))))
-            ((symbol-function 'rsr/agent-sessions--session-files)
-             (lambda (_) (list (list :path "/tmp/brief.md")))))
-    (should (= (rsr/agent-sessions--attachment-name-width nil)
-               (max (length "brief.md")
-                    (length (rsr/agent-sessions--link-kind-label
-                             (list :kind "linear")))))))
-  (cl-letf (((symbol-function 'rsr/agent-sessions--session-links) #'ignore)
-            ((symbol-function 'rsr/agent-sessions--session-files) #'ignore))
-    (should (= (rsr/agent-sessions--attachment-name-width nil) 1))))
 
 (ert-deftest rsr/agent-sessions-status-glyph-per-status ()
   (should (equal (rsr/agent-sessions--status-glyph 'running) "●"))
@@ -462,14 +450,129 @@ it groups by its keel group."
         (when (buffer-live-p b) (kill-buffer b)))
       (delete-directory plans t)))))
 
-(ert-deftest rsr/agent-sessions-repo-heading-is-the-repo-name ()
-  "A repo's heading is its own name, \"?\" when it has none."
-  (should (equal (rsr/agent-sessions--repo-heading-name
-                  (list (list :session (list :repo "tina"))))
-                 "tina"))
-  (should (equal (rsr/agent-sessions--repo-heading-name
-                  (list (list :session (list :repo nil))))
-                 "?")))
+(ert-deftest rsr/agent-sessions-tree-workspace-heading-is-its-name ()
+  "Two workspaces render in used order, current marked with a bullet."
+  (rsr/agent-sessions-test--with-temp-db
+    (let* ((a (rsr/agent-workspace--create "Alpha"))
+           (b (rsr/agent-workspace--create "Beta"))
+           (buf-a (generate-new-buffer " *tree-a*"))
+           (buf-b (generate-new-buffer " *tree-b*"))
+           (dashboard (generate-new-buffer " *tree-dashboard*"))
+           (rsr/agent-sessions-icons nil)
+           (rsr/agent-sessions--order nil))
+      (unwind-protect
+          (progn
+            (rsr/agent-workspace--member-set "sid-a" a)
+            (rsr/agent-workspace--member-set "sid-b" b)
+            (rsr/agent-workspace--touch b)
+            (rsr/agent-workspace--touch a)
+            (rsr/agent-workspace--set-current b)
+            (let ((entries (list (list :id "ta" :title "Task A"
+                                       :session (list :buffer buf-a :agent-session-id "sid-a"
+                                                      :agent-type "claude" :status 'stopped))
+                                 (list :id "tb" :title "Task B"
+                                       :session (list :buffer buf-b :agent-session-id "sid-b"
+                                                      :agent-type "codex" :status 'stopped)))))
+              (with-current-buffer dashboard
+                (rsr/agent-sessions-mode)
+                (let ((inhibit-read-only t))
+                  (erase-buffer)
+                  (magit-insert-section (rsr/agent-sessions-root)
+                    (dolist (node (rsr/agent-sessions--build-tree entries))
+                      (rsr/agent-sessions--insert-workspace node))))
+                (let ((text (buffer-string))
+                      (sections (oref magit-root-section children)))
+                  (should (= 2 (length sections)))
+                  (should (eq 'rsr/agent-session-workspace (oref (car sections) type)))
+                  (should (equal (list :id a :name "Alpha") (oref (car sections) value)))
+                  (should (equal (list :id b :name "Beta") (oref (cadr sections) value)))
+                  (should (< (string-match "Alpha" text)
+                             (string-match "● Beta" text)))
+                  (should-not (string-match-p "● Alpha" text))))))
+        (mapc #'kill-buffer (list buf-a buf-b dashboard))))))
+
+(ert-deftest rsr/agent-sessions-tree-unread-inbox-shows-on-row-and-workspace ()
+  "An agent with an unread inbox row shows ✉N on its row and workspace heading."
+  (rsr/agent-sessions-test--with-temp-db
+    (let* ((w (rsr/agent-workspace--create "InboxWS"))
+           (buf (generate-new-buffer " *tree-inbox*"))
+           (dashboard (generate-new-buffer " *tree-inbox-dash*"))
+           (rsr/agent-sessions-icons nil)
+           (file (make-temp-file "tree-inbox-")))
+      (unwind-protect
+          (progn
+            (rsr/agent-workspace--member-set "sid-in" w)
+            (rsr/agent-attachments--attach
+             (rsr/agent-attachments--owner 'session "sid-in")
+             'file (concat "file:" file) "Summary" 'inbox)
+            (let ((entries (list (list :id "tin" :title "Reader"
+                                       :session (list :buffer buf :agent-session-id "sid-in"
+                                                      :agent-type "claude" :status 'stopped)))))
+              (with-current-buffer dashboard
+                (rsr/agent-sessions-mode)
+                (cl-letf (((symbol-function 'rsr/agent-sessions--live-entries)
+                           (lambda () entries)))
+                  (rsr/agent-sessions--refresh))
+                (let ((lines (split-string (buffer-string) "\n" t)))
+                  (should (string-match-p "^InboxWS .*✉1" (nth 0 lines)))
+                  (should (string-match-p "Reader ✉1" (nth 1 lines)))
+                  (should-not (string-match-p (regexp-quote (file-name-nondirectory file))
+                                              (buffer-string)))))))
+        (mapc #'kill-buffer (list buf dashboard))
+        (delete-file file)))))
+
+(ert-deftest rsr/agent-sessions-tree-lost-row-is-under-workspace ()
+  "A lost row renders under its workspace and empty folders show dimmed."
+  (rsr/agent-sessions-test--with-temp-db
+    (let* ((w (rsr/agent-workspace--create "LostWS"))
+           (folder (rsr/agent-sessions--folder-create "EmptyFolder" w))
+           (dashboard (generate-new-buffer " *tree-lost-dash*"))
+           (rsr/agent-sessions-icons nil))
+      (unwind-protect
+          (progn
+            (ignore folder)
+            (rsr/agent-workspace--member-set "keel:o-lost" w)
+            (let ((entries (list (list :id "o-lost" :lost t :title "Dormant"
+                                       :session (list :buffer nil :status 'not-running
+                                                      :lost t :owner-id "o-lost")))))
+              (with-current-buffer dashboard
+                (rsr/agent-sessions-mode)
+                (cl-letf (((symbol-function 'rsr/agent-sessions--live-entries)
+                           (lambda () entries)))
+                  (rsr/agent-sessions--refresh))
+                (let ((text (buffer-string)))
+                  (should (string-match-p "^LostWS" text))
+                  (should (string-match-p "◌ Dormant" text))
+                  (should (string-match-p "EmptyFolder (0)" text))
+                  (goto-char (point-min))
+                  (search-forward "EmptyFolder (0)")
+                  (should (eq 'shadow (get-text-property (match-beginning 0) 'font-lock-face)))))))
+        (kill-buffer dashboard)))))
+
+(ert-deftest rsr/agent-sessions-tree-working-view-and-attention ()
+  "A workspace in the working view shows [view] and attention shows !."
+  (rsr/agent-sessions-test--with-temp-db
+    (let* ((w (rsr/agent-workspace--create "ActiveWS"))
+           (buf (generate-new-buffer " *tree-view*"))
+           (dashboard (generate-new-buffer " *tree-view-dash*"))
+           (rsr/agent-sessions-icons nil))
+      (unwind-protect
+          (progn
+            (rsr/agent-workspace--member-set "sid-v" w)
+            (rsr/agent-workspace--working-view-set w t)
+            (let ((entries (list (list :id "tv" :title "Waiting"
+                                       :session (list :buffer buf :agent-session-id "sid-v"
+                                                      :agent-type "claude" :status 'needs-attention)))))
+              (with-current-buffer dashboard
+                (rsr/agent-sessions-mode)
+                (cl-letf (((symbol-function 'rsr/agent-sessions--live-entries)
+                           (lambda () entries)))
+                  (rsr/agent-sessions--refresh))
+                (let ((heading (car (split-string (buffer-string) "\n" t))))
+                  (should (string-match-p "ActiveWS" heading))
+                  (should (string-match-p "\\[view\\]" heading))
+                  (should (string-match-p "!" heading))))))
+        (mapc #'kill-buffer (list buf dashboard))))))
 
 (ert-deftest rsr/agent-sessions-folder-heading-names-the-shared-worktree ()
   "A row repeats its `@' label only when it differs from its folder's."
@@ -1330,12 +1433,16 @@ The row moves to the durable id and keeps pointing at them."
                                                    WHERE category = 'inbox'")))
             (with-current-buffer dashboard
               (rsr/agent-sessions-mode)
-              (cl-letf (((symbol-function 'rsr/agent-sessions--live-entries)
-                         (lambda () (list (list :id "t-9" :session session :title "T"))))
-                        ((symbol-function 'message) #'ignore))
-                (rsr/agent-sessions--refresh)
-                (goto-char (point-min))
-                (search-forward (file-name-nondirectory source))
+              (let ((inhibit-read-only t))
+                (erase-buffer)
+                (magit-insert-section (rsr/agent-sessions-root)
+                  (magit-insert-section (rsr/agent-session-row "t-9")
+                    (magit-insert-heading "T\n")
+                    (magit-insert-section (rsr/agent-session-file source t)
+                      (magit-insert-heading (concat (file-name-nondirectory source) "\n"))))))
+              (goto-char (point-min))
+              (search-forward (file-name-nondirectory source))
+              (cl-letf (((symbol-function 'message) #'ignore))
                 (rsr/agent-sessions-kill)))
             (should (equal '((0)) (sqlite-select (rsr/agent-sessions--db)
                                                  "SELECT COUNT(*) FROM attachments")))
@@ -1539,13 +1646,9 @@ must not see each other's files."
       (rsr/agent-sessions--share-link
        session "pr" "https://github.com/org/repo/pull/2" "PR 2")
       (should (= 4 (length (rsr/agent-sessions--session-links session))))
-      (with-temp-buffer
-        (rsr/agent-sessions-mode)
-        (let ((inhibit-read-only t)
-              (rsr/agent-sessions--row-status nil))
-          (rsr/agent-sessions--insert-links session "  ")
-          (dolist (label '("EX-1" "EX-2" "PR 1" "PR 2"))
-            (should (string-match-p (regexp-quote label) (buffer-string))))))
+      (should (equal '("EX-1" "EX-2" "PR 1" "PR 2")
+                     (mapcar (lambda (link) (plist-get link :label))
+                             (rsr/agent-sessions--session-links session))))
       (should (equal '((2))
                      (sqlite-select
                       (rsr/agent-sessions--db)
@@ -2102,14 +2205,14 @@ Emacs 29 names the prompt builder `project--keymap-prompt'; 30 renamed it
 
 (ert-deftest rsr/agent-sessions-icon-off-or-unknown ()
   (let ((rsr/agent-sessions-icons nil))
-    (should (equal (rsr/agent-sessions--icon 'repo) "")))
+    (should (equal (rsr/agent-sessions--icon 'workspace) "")))
   (let ((rsr/agent-sessions-icons t))
     (when (require 'nerd-icons nil t)
       ;; An agent the table does not list falls back to the generic agent icon.
       (should (equal (rsr/agent-sessions--icon "someagent")
                      (rsr/agent-sessions--icon 'agent)))
       (should (plist-get (car (get-text-property 0 'font-lock-face
-                                                 (rsr/agent-sessions--icon 'repo)))
+                                                 (rsr/agent-sessions--icon 'workspace)))
                          :family)))))
 
 ;;; Which agent is on screen beside the dashboard
@@ -2130,6 +2233,7 @@ shows nothing of the dashboard's; BODY points it at a terminal itself."
             (rsr/agent-sessions--folders-cache-version nil)
             (rsr/agent-sessions--folders nil)
             (rsr/agent-sessions--folder-assignments nil)
+            (rsr/agent-sessions--workspace-assignments nil)
             (rsr/agent-sessions--order nil)
             (rsr/agent-sessions-icons nil)
             (rsr/agent-sessions--states nil)
@@ -2149,6 +2253,9 @@ shows nothing of the dashboard's; BODY points it at a terminal itself."
              (switch-to-buffer dashboard)
              (set-window-buffer (split-window-right) other)
              (with-current-buffer dashboard (rsr/agent-sessions-mode))
+             (let ((ws (rsr/agent-workspace--for-home root)))
+               (rsr/agent-workspace--member-set "alpha" ws)
+               (rsr/agent-workspace--member-set "beta" ws))
              (cl-letf (((symbol-function 'rsr/agent-sessions--live-entries)
                         (lambda () (list (funcall entry "alpha" a status-a)
                                          (funcall entry "beta" b 'stopped)))))

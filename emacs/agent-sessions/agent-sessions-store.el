@@ -24,11 +24,11 @@
 (defun rsr/agent-sessions--sessions-scope (repo-key worktree-key)
   (list "sessions" repo-key worktree-key))
 
-(defun rsr/agent-sessions--folders-scope (repo-key)
-  (list "folders" repo-key))
+(defun rsr/agent-sessions--folders-scope (workspace-id)
+  (list "folders" (format "%s" workspace-id)))
 
-(defun rsr/agent-sessions--folder-sessions-scope (repo-key folder-id)
-  (list "folder-sessions" repo-key (format "%s" (or folder-id "none"))))
+(defun rsr/agent-sessions--folder-sessions-scope (workspace-id folder-id)
+  (list "folder-sessions" (format "%s" workspace-id) (format "%s" (or folder-id "none"))))
 
 (defun rsr/agent-sessions--folder-key (folder)
   (format "%s" (or (plist-get folder :id) "none")))
@@ -142,9 +142,9 @@ than displacing anything the user placed deliberately."
                 (puthash (list kind key) note table))
               table))))
 
-(defun rsr/agent-sessions--repo-note-key (repo)
-  "Note key for REPO, a plist with :root/:name (a repo section's value)."
-  (list "repo" (rsr/agent-sessions--repo-key repo)))
+(defun rsr/agent-sessions--workspace-note-key (workspace)
+  "Note key for WORKSPACE, a plist with :id (a workspace section's value)."
+  (list "workspace" (rsr/agent-sessions--workspace-key workspace)))
 
 (defun rsr/agent-sessions--session-note-keys (session)
   "Note keys to try for SESSION, most durable identity first.
@@ -204,12 +204,14 @@ its folder id, nil for none."
   (when (and rsr/agent-sessions--folders-loaded-p
              (or (not (eql rsr/agent-sessions--folders-cache-version
                            rsr/agent-sessions--schema-version))
+                 (not (hash-table-p rsr/agent-sessions--workspace-assignments))
                  (seq-some (lambda (folder) (not (plist-member folder :workspace-id)))
                            rsr/agent-sessions--folders)))
     (setq rsr/agent-sessions--folders-loaded-p nil))
   (unless rsr/agent-sessions--folders-loaded-p
     (let ((db (rsr/agent-sessions--db))
-          (assignments (make-hash-table :test 'equal)))
+          (assignments (make-hash-table :test 'equal))
+          (workspaces (make-hash-table :test 'equal)))
       (setq rsr/agent-sessions--folders
             (mapcar (lambda (row) (list :id (nth 0 row) :workspace-id (nth 1 row)
                                         :name (nth 2 row) :repo (nth 3 row)))
@@ -217,10 +219,12 @@ its folder id, nil for none."
                                          FROM folders f JOIN workspaces w ON w.id = f.workspace_id
                                         WHERE w.ended_at IS NULL
                                         ORDER BY f.name COLLATE NOCASE")))
-      (pcase-dolist (`(,key ,folder-id)
-                     (sqlite-select db "SELECT key, folder_id FROM members"))
-        (puthash key folder-id assignments))
+      (pcase-dolist (`(,key ,workspace-id ,folder-id)
+                     (sqlite-select db "SELECT key, workspace_id, folder_id FROM members"))
+        (puthash key folder-id assignments)
+        (puthash key workspace-id workspaces))
       (setq rsr/agent-sessions--folder-assignments assignments
+            rsr/agent-sessions--workspace-assignments workspaces
             rsr/agent-sessions--folders-loaded-p t
             rsr/agent-sessions--folders-cache-version
             rsr/agent-sessions--schema-version))))
@@ -276,8 +280,12 @@ whose member row is not written yet still has its choice on the buffer."
                                                   'none))))
                         (rsr/agent-sessions--member-keys session))))
     (if key
-        (rsr/agent-sessions--folder-fits
-         (gethash key rsr/agent-sessions--folder-assignments) repo)
+        (let* ((ws-id (and (hash-table-p rsr/agent-sessions--workspace-assignments)
+                           (gethash key rsr/agent-sessions--workspace-assignments)))
+               (folder-id (gethash key rsr/agent-sessions--folder-assignments))
+               (folder (and folder-id (rsr/agent-sessions--folder folder-id))))
+          (and folder (or (null ws-id) (eql (plist-get folder :workspace-id) ws-id))
+               folder))
       (and (buffer-live-p buf)
            (rsr/agent-sessions--folder-fits
             (buffer-local-value 'rsr/agent-session--folder-id buf) repo)))))

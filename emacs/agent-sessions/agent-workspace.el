@@ -126,13 +126,17 @@
                   (list key workspace-id folder-id (rsr/agent-sessions--now)))
   ;; The dashboard reads who is in which folder from memory, written through.
   (when (hash-table-p rsr/agent-sessions--folder-assignments)
-    (puthash key folder-id rsr/agent-sessions--folder-assignments)))
+    (puthash key folder-id rsr/agent-sessions--folder-assignments))
+  (when (hash-table-p rsr/agent-sessions--workspace-assignments)
+    (puthash key workspace-id rsr/agent-sessions--workspace-assignments)))
 
 (defun rsr/agent-workspace--member-remove (key)
   "Remove the membership row for session KEY."
   (sqlite-execute (rsr/agent-sessions--db) "DELETE FROM members WHERE key = ?" (list key))
   (when (hash-table-p rsr/agent-sessions--folder-assignments)
-    (remhash key rsr/agent-sessions--folder-assignments)))
+    (remhash key rsr/agent-sessions--folder-assignments))
+  (when (hash-table-p rsr/agent-sessions--workspace-assignments)
+    (remhash key rsr/agent-sessions--workspace-assignments)))
 
 (defun rsr/agent-workspace--member-rekey (old new)
   "Move the OLD member to NEW, keeping NEW's placement if already known."
@@ -464,8 +468,9 @@ Start the shell at repository HOME, or `~/' when creating by name."
 Interactively, rename the workspace heading at point, else current."
   (interactive
    (let* ((section (and (derived-mode-p 'rsr/agent-sessions-mode) (magit-current-section)))
-          (id (or (and section (eq (oref section type) 'rsr/agent-session-workspace)
-                       (oref section value))
+          (val (and section (eq (oref section type) 'rsr/agent-session-workspace)
+                    (oref section value)))
+          (id (or (if (consp val) (plist-get val :id) val)
                   (rsr/agent-workspace--require-current))))
      (list id (read-string "Workspace name: " (plist-get (rsr/agent-workspace--get id) :name)))))
   (let ((name (string-trim name)))
@@ -506,10 +511,8 @@ Return nil when neither gives a workspace; terminal creation will fall back."
                       ('rsr/agent-session-folder
                        (when-let* ((folder (rsr/agent-sessions--folder value)))
                          (list :workspace-id (plist-get folder :workspace-id) :folder-id value)))
-                      ('rsr/agent-session-workspace (list :workspace-id value))
-                      ('rsr/agent-session-repo
-                       (when-let* ((row (rsr/agent-workspace--by-home (plist-get value :root))))
-                         (list :workspace-id (plist-get row :id)))))))
+                      ('rsr/agent-session-workspace
+                       (list :workspace-id (if (consp value) (plist-get value :id) value))))))
             (setq section (oref section parent)))
           placement))
       (rsr/agent-workspace--buffer-member (current-buffer))

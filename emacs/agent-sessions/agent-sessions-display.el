@@ -98,12 +98,12 @@ replace; see `rsr/agent-sessions--display-buffer-ace-if-several'."
                  ((buffer-live-p buf)
                   (rsr/agent-sessions--show-terminal buf))
                  (t (message "No session at point.")))))
-        ('rsr/agent-session-repo
-         (let* ((value (oref section value))
-                (dir (plist-get value :root)))
+        ('rsr/agent-session-workspace
+         (let* ((id (plist-get (oref section value) :id))
+                (dir (plist-get (rsr/agent-workspace--get id) :home)))
            (if (and dir (file-directory-p dir))
                (rsr/agent-sessions--switch-project dir)
-             (message "No worktree directory at point."))))
+             (message "No repository directory for this workspace."))))
         (_ (message "Nothing to do here.")))))))
 
 (defun rsr/agent-sessions-display ()
@@ -370,9 +370,11 @@ Return nil on the last file.  Point may be inside a file's note."
                          (path (plist-get session :worktree-path)))
                (throw 'found (list :path path
                                    :name (plist-get session :worktree)))))
-            ('rsr/agent-session-repo
-             (throw 'found (list :path (plist-get value :root)
-                                 :name (plist-get value :name))))))
+            ('rsr/agent-session-workspace
+             (let* ((value (oref section value))
+                    (ws (rsr/agent-workspace--get (plist-get value :id))))
+               (throw 'found (list :path (plist-get ws :home)
+                                   :name (plist-get value :name)))))))
         (setq section (oref section parent)))
       nil)))
 
@@ -450,9 +452,6 @@ Off, rows stay in creation order whatever their status."
                "Rows needing attention move to the top"
              "Rows keep a fixed order")))
 
-(defun rsr/agent-sessions--attention-p (status)
-  (memq status '(needs-attention error)))
-
 (defun rsr/agent-sessions-next-attention ()
   "Move to the next session or visible attachment that needs attention."
   (interactive)
@@ -470,34 +469,24 @@ in its group in current display order, and KEY its own key.  The group is
 re-derived from the live tree rather than scraped from the buffer, so the keys
 are exactly what the next render will order."
   (let* ((section (magit-current-section))
-         (repos (rsr/agent-sessions--build-tree (rsr/agent-sessions--live-entries)))
-         (repo-sec (rsr/agent-sessions--enclosing-section 'rsr/agent-session-repo))
-         (rkey (and repo-sec (rsr/agent-sessions--repo-key (oref repo-sec value))))
-         (repo (and rkey (seq-find (lambda (r)
-                                     (equal rkey (rsr/agent-sessions--repo-key r)))
-                                   repos))))
+         (nodes (rsr/agent-sessions--build-tree (rsr/agent-sessions--live-entries)))
+         (ws-sec (rsr/agent-sessions--enclosing-section 'rsr/agent-session-workspace))
+         (ws-id (and ws-sec (plist-get (oref ws-sec value) :id)))
+         (wkey (and ws-sec (rsr/agent-sessions--workspace-key (oref ws-sec value))))
+         (node (and ws-id (seq-find (lambda (n)
+                                      (eql ws-id (plist-get (plist-get n :workspace) :id)))
+                                    nodes))))
     (pcase (and section (oref section type))
-      ('rsr/agent-session-repo
-       (list rsr/agent-sessions--repos-scope
-             (mapcar #'rsr/agent-sessions--repo-key repos)
-             rkey))
+      ('rsr/agent-session-workspace
+       (list rsr/agent-sessions--workspaces-scope
+             (mapcar (lambda (n)
+                       (rsr/agent-sessions--workspace-key (plist-get n :workspace)))
+                     nodes)
+             wkey))
       ('rsr/agent-session-folder
-       (when repo
-         (let ((folders (rsr/agent-sessions--apply-manual-order
-                         (rsr/agent-sessions--folders-scope rkey)
-                         #'rsr/agent-sessions--folder-key
-                         ;; Only the folders on screen: an empty one is
-                         ;; hidden, and swapping with it would look like no
-                         ;; move.  Its saved slot survives the splice.
-                         (sort (seq-filter
-                                (lambda (folder)
-                                  (rsr/agent-sessions--folder-entries
-                                   folder (plist-get repo :entries)))
-                                (rsr/agent-sessions--folders-for-repo rkey))
-                               (lambda (a b)
-                                 (string-lessp (plist-get a :name)
-                                               (plist-get b :name)))))))
-           (list (rsr/agent-sessions--folders-scope rkey)
+       (when node
+         (let ((folders (plist-get node :folders)))
+           (list (rsr/agent-sessions--folders-scope ws-id)
                  (mapcar #'rsr/agent-sessions--folder-key folders)
                  (format "%s" (or (oref section value) "none"))))))
       ('rsr/agent-session-row
@@ -505,21 +494,21 @@ are exactly what the next render will order."
               ;; A not-running row is no live session; its entry has one.
               (session (or (rsr/agent-sessions--session-for-id id)
                            (plist-get (seq-find (lambda (e) (equal (plist-get e :id) id))
-                                                (plist-get repo :entries))
+                                                (plist-get node :entries))
                                       :session))))
-         (when (and repo session)
+         (when (and node session)
            (let* ((folder-id (rsr/agent-sessions--folder-for-session session))
                   (folder (or (rsr/agent-sessions--folder folder-id)
                               (list :id nil :name "No folder")))
                   (members (rsr/agent-sessions--folder-entries
-                            folder (plist-get repo :entries))))
-             (list (rsr/agent-sessions--folder-sessions-scope rkey folder-id)
+                            folder (plist-get node :entries))))
+             (list (rsr/agent-sessions--folder-sessions-scope ws-id folder-id)
                    (mapcar #'rsr/agent-sessions--entry-order-key
                            (if rsr/agent-sessions-sort-by-activity
                                members
                              (rsr/agent-sessions--apply-manual-order
                               (rsr/agent-sessions--folder-sessions-scope
-                               rkey folder-id)
+                               ws-id folder-id)
                               #'rsr/agent-sessions--entry-order-key
                               members)))
                    (rsr/agent-sessions--session-order-key session))))))

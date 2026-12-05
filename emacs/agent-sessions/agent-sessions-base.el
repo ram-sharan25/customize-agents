@@ -709,7 +709,7 @@ on-screen mark (`rsr/agent-sessions--mark-on-screen') moves between renders
 and must find the rows that were drawn, not look them up again.")
 
 (defconst rsr/agent-sessions--icon-specs
-  '((repo nerd-icons-octicon "nf-oct-repo" rsr/agent-session-repo)
+  '((workspace nerd-icons-octicon "nf-oct-repo" rsr/agent-session-workspace)
     (worktree nerd-icons-octicon "nf-oct-file_directory" font-lock-function-name-face)
     (folder nerd-icons-mdicon "nf-md-folder_star" font-lock-function-name-face)
     (note nerd-icons-mdicon "nf-md-note_text_outline" rsr/agent-session-note)
@@ -750,25 +750,27 @@ buckets carries information, whereas a row moving because a tool ran does not.")
 ;; `M-n' / `M-p' nudge the thing at point within its group, overriding the
 ;; automatic order of `--build-tree' for that group only.
 
+(defun rsr/agent-sessions--attention-p (status)
+  "Non-nil when STATUS claims the user's attention."
+  (memq status '(needs-attention error)))
+
 (defvar rsr/agent-sessions--order nil
   "Hash table SCOPE -> ordered list of item keys, or nil before first load.
-One scope per group that can be reordered: the repo list, each repo's
-folders, and each folder's sessions.  A scope is a list — (\"folders\"
-REPO-KEY) and friends — rather than a joined string, so no separator character
-can ever appear inside a path component and blur two scopes together.
+One scope per group that can be reordered: the workspace list, each
+workspace's folders, and each folder's sessions.  A scope is a list —
+(\"folders\" WORKSPACE-KEY) and friends — rather than a joined string, so
+no separator character can ever appear inside a path component and blur two
+scopes together.
 
 Item keys are stable identities rather than display labels, which change with
-a branch checkout: a canonical repo root, a canonical worktree path, and — for
-a session — its buffer name, the only session-level identity that can outlive
-a restart.  Backed by the `order_entries' table.")
+a branch checkout: a workspace id, and — for a session — its buffer name or
+keel owner key.  Backed by the `order_entries' table.")
 
-(defconst rsr/agent-sessions--repos-scope '("repos"))
+(defconst rsr/agent-sessions--workspaces-scope '("workspaces"))
 
-(defun rsr/agent-sessions--repo-key (repo)
-  "Manual-order key for REPO: its canonical root, else its display name."
-  (or (rsr/agent-sessions--canonical-path (plist-get repo :root))
-      (plist-get repo :name)
-      "?"))
+(defun rsr/agent-sessions--workspace-key (workspace)
+  "Manual-order key for WORKSPACE: its integer id as a string."
+  (format "%s" (or (plist-get workspace :id) "?")))
 
 ;;; Notes -------------------------------------------------------------------
 ;;
@@ -806,6 +808,8 @@ all a plain terminal has to be identified by.  See
   "List of (:id ID :repo ROOT :name NAME) folders, loaded once from SQLite.")
 (defvar rsr/agent-sessions--folder-assignments nil
   "Hash of agent session id to folder id, loaded with the folder list.")
+(defvar rsr/agent-sessions--workspace-assignments nil
+  "Hash of member key to workspace id, loaded with the folder list.")
 
 (defcustom rsr/agent-sessions-states
   '("TODO" "PLANNING" "PLAN-REVIEW" "IMPLEMENTING" "IMPL-REVIEW" "PR-OPEN"

@@ -6,7 +6,7 @@ Task by task: the key or command, and what you should see.  Keys under =C-c i= a
 
 =C-c i d= (=M-x rsr/agent-sessions-list=).
 
-A side window opens on the left, 45 columns wide, titled =*Agent Sessions*=.  It lists every terminal Emacs knows, as a tree: repository → folder (rows in no folder sit directly under the repository) → session row → the files and links attached to that session.  A worktree is not a heading; it shows as an =@branch= label.  =q= closes the window; the terminals keep running.  Change the side with =rsr/agent-sessions-display-side= (=nil= opens an ordinary window) and the width with =rsr/agent-sessions-window-width=.
+A side window opens on the left, 45 columns wide, titled =*Agent Sessions*=.  It lists every live workspace Emacs knows, as a tree: workspace → folder (rows in no folder sit directly under the workspace; empty folders are shown dimmed) → session row.  Attachments are not drawn under rows; rows and workspace headings carry =✉N= for unread inbox items, and a workspace heading shows =● = when current, = [view]= when in the working view, and =!= when any row needs attention.  A worktree is not a heading; it shows as an =@branch= label.  =q= closes the window; the terminals keep running.  Change the side with =rsr/agent-sessions-display-side= (=nil= opens an ordinary window) and the width with =rsr/agent-sessions-window-width=.
 
 A session row reads: status glyph, title, agent (=claude=, =pi=, …), then the workflow state if it has one.  =✉3= means three unread mails.
 
@@ -67,7 +67,7 @@ From =rsr/agent-sessions-mode-map= (=agent-sessions.el=) and the four keys =agen
 | =C-c C-o=     | Forget the manual order of this group (=C-u=: of every group).                               |
 | =s=           | Toggle sorting by recent activity (rows then move as agents work).                           |
 | =S=           | Toggle lifting rows that need you to the top of their group.                                |
-| =S-TAB=       | Show one more level: repositories, folders, sessions, attachments, then back.   |
+| =S-TAB=       | Show one more level: workspaces, folders, sessions, then back.                |
 | =g=           | Refresh, re-reading git worktrees and branches from disk.                                    |
 | =c=           | The workflow menu with "as child" on: open a stage as a child of the row's session.          |
 | =y=           | Bring in a finished child's findings: pick one; the request is typed into the session.       |

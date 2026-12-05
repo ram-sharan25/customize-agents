@@ -327,6 +327,7 @@ backend, and tears everything down (panes, server, directory, database)."
           (rsr/agent-workspace--screen-timer nil)
           (rsr/agent-sessions--folders-loaded-p nil)
           (rsr/agent-sessions--folder-assignments nil)
+          (rsr/agent-sessions--workspace-assignments nil)
           (rsr/agent-sessions-spool-directory (expand-file-name "spool" dir))
           (rsr/agent-sessions-terminal 'keel)
           (rsr/agent-keel--instance nil)
@@ -2033,6 +2034,7 @@ folder as its default, and is still not nested under it."
 As the startup test makes one: a record under an older owner instance and a
 log row closed by a crash.  The owner must have been listed already."
   (rsr/agent-keel-test--keel-row "o-lost" "fake-0" "myrepo" repo)
+  (rsr/agent-workspace--member-set "sid-lost" (rsr/agent-workspace--for-home repo))
   (sqlite-execute (rsr/agent-sessions--db)
                   "INSERT INTO sessions (emacs_sid, agent_sid, agent_type, worktree,
                      repo, label, title, opened_at, closed_at, close_reason)
@@ -2258,6 +2260,12 @@ log row closed by a crash.  The owner must have been listed already."
 LOG, when given, is the plist (:agent-sid :worktree :repo :title) of its log
 row, closed by a crash.  `rsr/agent-keel-test--reconcile' makes it lost."
   (rsr/agent-keel-test--keel-row owner-id "fake-0" "g1" cwd)
+  (let* ((repo (plist-get log :repo))
+         (ws (if repo (rsr/agent-workspace--for-home repo)
+               (or (plist-get (rsr/agent-workspace--by-name "g1") :id)
+                   (rsr/agent-workspace--create "g1"))))
+         (key (or (plist-get log :agent-sid) (rsr/agent-keel--owner-key owner-id))))
+    (rsr/agent-workspace--member-set key ws))
   (when log
     (sqlite-execute (rsr/agent-sessions--db)
                     "INSERT INTO sessions (emacs_sid, agent_sid, agent_type, worktree,
@@ -2310,7 +2318,7 @@ row, closed by a crash.  `rsr/agent-keel-test--reconcile' makes it lost."
   (set-buffer rsr/agent-sessions-buffer-name)
   (goto-char (point-min))
   (while (not (and (magit-current-section)
-                   (eq (oref (magit-current-section) type) 'rsr/agent-session-repo)))
+                   (eq (oref (magit-current-section) type) 'rsr/agent-session-workspace)))
     (forward-line 1))
   (goto-char (oref (magit-current-section) start)))
 

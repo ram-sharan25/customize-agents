@@ -146,10 +146,12 @@ registered the folder its directory is in; the session level stays SESSION."
                         (buffer-local-value 'default-directory buf)))))))))
 
 (defun rsr/agent-jump--section-workspaces ()
-  "The workspace of the repository section at point, as a list, or nil."
-  (when-let* ((repo (rsr/agent-sessions--enclosing-section 'rsr/agent-session-repo))
-              (main (cdr (rsr/agent-jump--checkout
-                          (plist-get (oref repo value) :root)))))
+  "The workspace of the workspace section at point, as a list, or nil."
+  (when-let* ((ws (rsr/agent-sessions--enclosing-section 'rsr/agent-session-workspace))
+              (home (plist-get (rsr/agent-workspace--get
+                                (plist-get (oref ws value) :id))
+                               :home))
+              (main (cdr (rsr/agent-jump--checkout home))))
     (list main)))
 
 (defun rsr/agent-jump--dashboard-place ()
@@ -169,7 +171,7 @@ registered the folder its directory is in; the session level stays SESSION."
      ((and folder (oref folder value))
       (list :folders (list (oref folder value))
             :workspaces (rsr/agent-jump--section-workspaces)))
-     ((rsr/agent-sessions--enclosing-section 'rsr/agent-session-repo)
+     ((rsr/agent-sessions--enclosing-section 'rsr/agent-session-workspace)
       (list :workspaces (rsr/agent-jump--section-workspaces))))))
 
 (defun rsr/agent-jump--directory-place (dir)

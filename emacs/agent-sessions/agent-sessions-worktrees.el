@@ -15,6 +15,7 @@
 (require 'agent-sessions-commands)
 (require 'agent-sessions-restore)
 (require 'agent-sessions-orchestration)
+(require 'agent-workspace)
 
 (defun rsr/agent-sessions--history-folder-name (agent path)
   "The folder name AGENT's history store gives PATH."
@@ -443,10 +444,13 @@ An explicit `rsr/agent-sessions-worktree-agent' overrides the normal command."
   (let* ((command (if prefix (rsr/agent-sessions-select-agent t)
                     (or rsr/agent-sessions-worktree-agent
                         (rsr/agent-sessions-select-agent))))
-         (repo-section (and (derived-mode-p 'rsr/agent-sessions-mode)
-                            (rsr/agent-sessions--enclosing-section
-                             'rsr/agent-session-repo)))
-         (root (or (and repo-section (plist-get (oref repo-section value) :root))
+         (ws-section (and (derived-mode-p 'rsr/agent-sessions-mode)
+                          (rsr/agent-sessions--enclosing-section
+                           'rsr/agent-session-workspace)))
+         (root (or (and ws-section
+                        (plist-get (rsr/agent-workspace--get
+                                    (plist-get (oref ws-section value) :id))
+                                   :home))
                    (plist-get (rsr/agent-session--repo-info default-directory)
                               :repo-root)
                    (user-error "No repo at point")))
