@@ -141,11 +141,14 @@ KEYS are ordered from most to least durable.  The result is a plist containing
    (secure-hash 'sha256 (prin1-to-string (append key (list path))))
    rsr/agent-sessions-file-snapshot-directory))
 
-(defun rsr/agent-sessions--snapshot-file (key path)
-  "Save PATH as the current submitted version owned by KEY.
-The formerly current copy becomes the previous copy.  Return the new snapshot
-row plist.  A missing cache file is treated like a first share, since a cache
-may be cleared independently of the database."
+(defun rsr/agent-sessions--snapshot-file (key path &optional source)
+  "Save SOURCE (PATH by default) as the current submitted version owned by KEY.
+KEY and PATH name the versions (their `shared_file_snapshots' row); SOURCE is
+the file whose bytes are saved, which differs when PATH is the spelling an
+older row was saved under.  The formerly current copy becomes the previous
+copy.  Return the new snapshot row plist.  A missing cache file is treated
+like a first share, since a cache may be cleared independently of the
+database."
   (let* ((existing (rsr/agent-sessions--file-snapshot-row (list key) path))
          (old-current (plist-get existing :current-path))
          (directory (rsr/agent-sessions--file-snapshot-cache-directory key path))
@@ -161,7 +164,7 @@ may be cleared independently of the database."
           ;; fails, the last successful submission remains intact.
           (setq incoming
                 (make-temp-file (expand-file-name ".incoming-" directory)))
-          (copy-file path incoming t)
+          (copy-file (or source path) incoming t)
           (set-file-modes incoming #o600)
           (if (and old-current (file-exists-p old-current))
               (progn
@@ -204,8 +207,9 @@ under the row's snapshot pair, so a row that has moved keeps them."
                          (list "session" key)))
          (snapshot-path (or (plist-get existing :snapshot-path) (substring target 5))))
     ;; A row converted from schema 3 names its versions by the path as it was
-    ;; spelled then: the same file.
-    (rsr/agent-sessions--snapshot-file snapshot-key snapshot-path)
+    ;; spelled then; that is only their name.  What is saved is the file sent,
+    ;; never what the old spelling points at now.
+    (rsr/agent-sessions--snapshot-file snapshot-key snapshot-path (substring target 5))
     (let ((id (plist-get (rsr/agent-attachments--attach
                           owner 'file target
                           (and label (not (string-empty-p label)) label)
@@ -695,7 +699,7 @@ produced."
              (unless (file-exists-p path)
                (user-error "File no longer exists: %s"
                            (abbreviate-file-name path)))
-             (rsr/agent-sessions--snapshot-file (car keys) snapshot-path)
+             (rsr/agent-sessions--snapshot-file (car keys) snapshot-path path)
              (when (plist-get file :id)
                (rsr/agent-attachments--set-snapshot (plist-get file :id) (car (car keys))
                                                     (cadr (car keys)) snapshot-path))

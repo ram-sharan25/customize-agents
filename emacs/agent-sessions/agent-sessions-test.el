@@ -1375,6 +1375,45 @@ drops, so the list is rebuilt here from `aw-ignored-p' alone."
                      "SELECT COUNT(*) FROM shared_file_snapshots"))))
         (delete-file source)))))
 
+(ert-deftest rsr/agent-sessions-share-file-saves-the-file-sent ()
+  "A row converted from schema 3 names its versions by the path as spelled
+then, here a link.  Sending the file again saves the file sent, wherever that
+link points now or if it is gone."
+  (rsr/agent-sessions-test--with-temp-db
+    (let* ((dir (file-truename (make-temp-file "agent-share-alias-" t)))
+           (a (expand-file-name "a.md" dir))
+           (b (expand-file-name "b.md" dir))
+           (alias (expand-file-name "alias.md" dir))
+           (session (list :agent-session-id "thread-alias"))
+           (db (rsr/agent-sessions--db))
+           (current (lambda ()
+                      (with-temp-buffer
+                        (insert-file-contents
+                         (plist-get (rsr/agent-sessions--file-snapshot-row
+                                     '(("session" "thread-alias")) alias)
+                                    :current-path))
+                        (buffer-string)))))
+      (unwind-protect
+          (progn
+            (rsr/agent-sessions-test--write-file a "submitted\n")
+            (rsr/agent-sessions-test--write-file b "not submitted\n")
+            (make-symbolic-link a alias)
+            (rsr/agent-sessions--share-file session a nil)
+            ;; As the changeover leaves it: versions under the old spelling.
+            (sqlite-execute db "UPDATE shared_file_snapshots SET path = ?" (list alias))
+            (sqlite-execute db "UPDATE attachments SET snapshot_path = ?" (list alias))
+            (setq rsr/agent-sessions--shared-files nil)
+            (delete-file alias)
+            (make-symbolic-link b alias)
+            (rsr/agent-sessions-test--write-file a "submitted again\n")
+            (rsr/agent-sessions--share-file session a nil)
+            (should (equal "submitted again\n" (funcall current)))
+            (delete-file alias)
+            (rsr/agent-sessions-test--write-file a "and again\n")
+            (rsr/agent-sessions--share-file session a nil)
+            (should (equal "and again\n" (funcall current))))
+        (delete-directory dir t)))))
+
 (ert-deftest rsr/agent-sessions-file-snapshots-follow-durable-session-id ()
   "The versions saved before the agent id was known stay with the file.
 The row moves to the durable id and keeps pointing at them."
