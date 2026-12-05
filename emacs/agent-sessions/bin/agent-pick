@@ -137,20 +137,34 @@ def load_blocks(now):
 
 
 def duration(text):
-    """Seconds in 2h19m20s, 90m, 1d, 45s: units in order, each optional."""
-    m = re.fullmatch(r"(?:(\d+)d)?(?:(\d+)h)?(?:(\d+)m)?(?:(\d+)s)?", text)
+    """A timedelta from 2h19m20s, 90m, 1d, 45s: units in order, each optional,
+    spaces and case ignored."""
+    m = re.fullmatch(r"\s*(?:(\d+)\s*d)?\s*(?:(\d+)\s*h)?\s*(?:(\d+)\s*m)?\s*(?:(\d+)\s*s)?\s*",
+                     text, re.IGNORECASE)
     if not m or not any(m.groups()):
         die(f"--for {text!r}: say it like 2h19m20s, 90m or 45s")
     d, h, mi, sec = (int(g or 0) for g in m.groups())
     total = ((d * 24 + h) * 60 + mi) * 60 + sec
     if total <= 0:
         die("--for must be longer than zero")
-    return dt.timedelta(seconds=total)
+    try:
+        return dt.timedelta(seconds=total)
+    except OverflowError:
+        die(f"--for {text!r} is longer than anything a quota lasts")
 
 
 def end_time(until, span, now):
     if (until is None) == (span is None):
         die("--block needs exactly one of --for DURATION or --until TIME")
+    try:
+        t = _end_time(until, span, now)
+        stamp(t)
+    except OverflowError:
+        die("the time the block ends is out of range")
+    return t
+
+
+def _end_time(until, span, now):
     if span is not None:
         return now + duration(span)
     try:

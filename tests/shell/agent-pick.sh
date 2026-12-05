@@ -165,6 +165,10 @@ done
 left=$(blocked_until antigravity); [ "$left" -le 3605 ] || fail "block was not replaced: $left"
 [ "$(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1]))["pi"])' "$blocks")" = 2999-01-01T00:00:00Z ] \
   || fail "offset time or other block lost"
+# Durations may be spaced or mixed case, as pasted from a refusal message.
+rm -f "$blocks"
+"$pick" --catalog "$tmp/catalog.json" --block agy --for "2h 19m 20S" 2> "$err" || fail "spaced duration: $(cat "$err")"
+left=$(blocked_until agy); [ "$left" -ge 8355 ] && [ "$left" -le 8365 ] || fail "spaced duration lasts $left s"
 # A block that has expired is ignored, and is dropped on the next write.
 printf '{"agy": "2020-01-01T00:00:00Z"}\n' > "$blocks"
 picks "--agent agy --model gem-high --effort high" "expired block" --strength 4
@@ -189,6 +193,8 @@ blockbad "no end" --block agy
 blockbad "both ends" --block agy --for 1h --until 2999-01-01T00:00:00Z
 blockbad "bad duration" --block agy --for soon
 blockbad "zero duration" --block agy --for 0s
+blockbad "huge duration" --block agy --for 999999999999d
+blockbad "huge 'until' year" --block agy --until 9999-12-31T23:59:59-23:00
 blockbad "bad time" --block agy --until tomorrow
 blockbad "past time" --block agy --until 2020-01-01T00:00:00Z
 blockbad "--for alone" --for 1h
