@@ -49,7 +49,7 @@ From =rsr/agent-sessions-mode-map= (=agent-sessions.el=) and the four keys =agen
 | =V=           | Show it, or open a link or a shared HTML file in the browser (a Linear link in the Linear app). |
 | =d=           | On a shared file: the last commit that touched it, in Magit; marks it read.                 |
 | =D=           | On a shared file: diff its submitted versions.  On a row: forget its fork parent.            |
-| =w=           | Copy the attachment's path or URL; on a row, its =agent-session:= link.                      |
+| =w=           | Copy the attachment's path or URL; on a row, its =agent-session:= link (an agent) or =agent-terminal:= link (a shell). |
 | =k=           | Row: kill its terminal (asks; see [[*Panes and the =C-b= keys][Panes]]).  Not-running row: forget it, without asking (a restart of it still waiting is cancelled).  Attachment: detach it from the dashboard; the file or link is untouched. |
 | =b=           | Branch (fork) the session at point into a new terminal (Claude, Codex, Pi).                  |
 | =B=           | Record by hand which session this one was branched from.                                     |

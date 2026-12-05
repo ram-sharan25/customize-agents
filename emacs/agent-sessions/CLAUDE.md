@@ -27,7 +27,8 @@ code says *what* it does; this file records *why*, so the intent survives edits.
     saved screens, the current workspace, history by name.
   - `agent-attachments.el` — the attachments store: one row per thing
     attached to a workspace, folder or session, plain or inbox, with
-    pass-up, bring-in and rekeying.
+    pass-up, bring-in and rekeying; and the kind registry (what a thing
+    is, how it is recognised, opened, found missing).
   - `agent-sessions-shared.el` — shared files, links and registered folders
     as views of the attachments store, Linear and the openers.
   - `agent-sessions-render.el` — row faces, icons, the row insert, the tree
@@ -1346,6 +1347,40 @@ attachment; one unaccounted for undoes the lot. What becomes what:
   terminal ran in, or "NAME (no home)". The live
   workspace used last is current, and every live one is in the working view,
   so no alert goes quiet until the user takes one out.
+
+**The kinds are a registry, and the classifier is the only recogniser.**
+`rsr/agent-attachments-kinds` lists, in the order of the keys, each kind's
+letter, label and four functions: `:at-point` (does this Org link belong to
+the kind), `:pick` (read one), `:open` and `:missing-p`. `--classify` takes any
+link, bracketed or not, and returns `(:kind :target :label)`: the first kind
+that accepts the normalised link wins, and the target is the canonical spelling
+(true name, directories with a slash, a search part kept only for a heading),
+so two spellings of one thing are one attachment. `--thing-at-point` captures
+the cursor and hands it to the classifier: on a dashboard row the agent or
+shell, on a workspace heading the home codebase, on a folder heading nothing, in
+a terminal that session, anywhere else `org-store-link`. The Plans and Notes
+folders are read from the config on each call (`PLANS_DIR`, `NOTES_DIR`), so one
+rule decides plan, agenda and note whichever buffer the link came from. A TODO
+heading is `agenda`, a plain heading `note`; a path in `Areas/<Area>/` is `agenda`
+unless it is the Area's hub file; an `orgit:` link at a checkout's root is that
+root, any other `orgit` link a `file`. A `::42` line search is dropped so two
+links into one file are one thing.
+
+**A shell is `agent-terminal:KEY`, KEY its durable member key.** For a keel
+terminal that is `keel:<owner-id>` (it outlives a restart, where the dashboard
+id does not), otherwise the terminal id.  `org-store-link` in a terminal or on
+a row stores it for a shell and `agent-session:` for an agent;
+`rsr/agent-sessions--register-org-links` registers both types, and following
+either shows the one terminal (`--show-terminal` with SINGLE, so no split set
+comes with it).
+
+**Opening is stamped after it succeeds.** `--open` saves the screen
+(`--before-jump`), calls the kind's opener, and only then sets `visited_at` (and
+`read_at` for an unread inbox row), so a `C-g` in the opener, or a target found
+missing, marks nothing. A missing target says so and opens nothing. A link opens
+through `rsr/agent-sessions--open-url`, the same function the dashboard's `RET`
+on a link row uses: a Linear issue to its Org heading, else the app, else the
+browser.
 
 ## Editing
 

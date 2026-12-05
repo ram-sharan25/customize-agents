@@ -3,10 +3,22 @@
 ;;; Code:
 
 (require 'cl-lib)
+(require 'seq)
+(require 'subr-x)
+(require 'org)
+(require 'ol)
 (require 'agent-workspace)
 (require 'agent-sessions-terminals)
 
 (declare-function rsr/agent-sessions--prompt-agent-p "agent-sessions" (entry))
+(declare-function rsr/agent-sessions--open-url "agent-sessions-shared" (url kind &optional linear-fn))
+(declare-function rsr/agent-sessions--org-follow-link "agent-sessions-commands" (link &optional arg))
+(declare-function rsr/agent-sessions--show-terminal "agent-sessions-display" (buf &optional display single))
+(declare-function rsr/agent-sessions--session-title "agent-sessions-terminals" (session))
+(declare-function rsr/agent-sessions--session-for-agent-id "agent-sessions-base" (id))
+(declare-function rsr/agent-sessions--parse-session-link "agent-sessions-commands" (link))
+(declare-function rsr/agent-workflow--open-dir "agent-workflow" (kind dir))
+(declare-function rsr/agent-workflow--select-main-window "agent-workflow" ())
 
 (defun rsr/agent-attachments--file-parts (target)
   "Return (PATH . SEARCH-SUFFIX) for a file TARGET, or nil for other links."
@@ -403,6 +415,401 @@ workspace, in that order.  A failed send leaves the item in the inbox."
         (plist-put row :read-at (number-to-string (rsr/agent-sessions--now)))
         (rsr/agent-attachments--relocate db row owner workspace))
       (rsr/agent-attachments--changed))))
+
+;;;; Kinds: recognising, canonical targets, opening, missing
+
+;; One descriptor per kind of thing that can be attached.  The letters are the
+;; keys of `rsr/agent-jump-map': lowercase finds a kind, uppercase attaches one.
+;; The classifier, the pickers and the opener are the only code that knows
+;; what a kind is; everything else asks the registry.
+
+(defun rsr/agent-attachments--plans-dir ()
+  "The Plans folder, as a directory name (PLANS_DIR in the config file)."
+  (file-name-as-directory (rsr/agent-sessions--config-default "PLANS_DIR")))
+
+(defun rsr/agent-attachments--notes-dir ()
+  "The Notes folder, as a directory name (NOTES_DIR in the config file)."
+  (file-name-as-directory (rsr/agent-sessions--config-default "NOTES_DIR")))
+
+(defun rsr/agent-attachments--split-stored (string)
+  "(LINK . DESCRIPTION) of STRING, an Org link with or without brackets."
+  (if (string-match (concat "\\`" org-link-bracket-re "\\'") string)
+      (cons (match-string 1 string) (match-string 2 string))
+    (list string)))
+
+(defun rsr/agent-attachments--link-file (link)
+  "(PATH . SEARCH) of a `file:' LINK, PATH expanded; nil for other links."
+  (when (string-match "\\`file:\\(.*?\\)\\(?:::\\(.*\\)\\)?\\'" link)
+    (cons (expand-file-name (match-string 1 link)) (match-string 2 link))))
+
+(defun rsr/agent-attachments--normalise (link)
+  "LINK as it is stored: a `file:' link expanded, a directory ending in a
+slash, and its search kept only when it names an Org heading."
+  (pcase (rsr/agent-attachments--link-file link)
+    (`(,path . ,search)
+     (concat "file:"
+             (if (or (string-suffix-p "/" path)
+                     (and (not (file-remote-p path)) (file-directory-p path)))
+                 (file-name-as-directory path)
+               path)
+             (and search (string-match-p "\\`[*#]" search) (concat "::" search))))
+    (_ link)))
+
+(defun rsr/agent-attachments--link-path (link)
+  "The local file a LINK names, or nil: a `file:' path, or an `orgit' repository."
+  (cond ((string-prefix-p "file:" link) (car (rsr/agent-attachments--link-file link)))
+        ((string-match "\\`orgit\\(?:-[a-z]+\\)?:\\(.*?\\)\\(?:::.*\\)?\\'" link)
+         (expand-file-name (match-string 1 link)))))
+
+(defun rsr/agent-attachments--under-p (path dir)
+  "Non-nil when the local PATH is DIR or inside it."
+  (and path dir (not (file-remote-p path))
+       (string-prefix-p (file-name-as-directory (file-truename (expand-file-name dir)))
+                        (file-name-as-directory (file-truename (expand-file-name path)))
+                        )))
+
+(defun rsr/agent-attachments--heading-p (link)
+  "Non-nil when LINK names an Org heading."
+  (or (string-prefix-p "id:" link)
+      (string-match-p "\\`[*#]" (or (cdr (rsr/agent-attachments--link-file link)) ""))))
+
+(defun rsr/agent-attachments--todo-here-p ()
+  "Non-nil when point is in an Org heading with a TODO keyword."
+  (and (derived-mode-p 'org-mode)
+       (not (org-before-first-heading-p))
+       (save-excursion (org-back-to-heading t) (org-get-todo-state))
+       t))
+
+(defun rsr/agent-attachments--todo-heading-p (link)
+  "Non-nil when the Org heading LINK names has a TODO keyword.
+An `id:' link is looked up in the Org id files, else read where point is,
+the heading it was just stored from; a file link's heading is searched in
+the buffer visiting the file, else in the file."
+  (cond
+   ((string-prefix-p "id:" link)
+    (or (when-let ((m (ignore-errors (org-id-find (substring link 3) 'marker))))
+          (prog1 (with-current-buffer (marker-buffer m)
+                   (save-excursion (goto-char m) (rsr/agent-attachments--todo-here-p)))
+            (set-marker m nil)))
+        (rsr/agent-attachments--todo-here-p)))
+   (t
+    (pcase (rsr/agent-attachments--link-file link)
+      (`(,path . ,(and search (guard (string-prefix-p "*" search))))
+       (when (and (not (file-remote-p path)) (file-readable-p path))
+         (let ((find (lambda ()
+                       (save-excursion
+                         (goto-char (point-min))
+                         (when (re-search-forward
+                                (format org-complex-heading-regexp-format
+                                        (regexp-quote (substring search 1)))
+                                nil t)
+                           (rsr/agent-attachments--todo-here-p))))))
+           (if-let ((buf (find-buffer-visiting path)))
+               (with-current-buffer buf (org-with-wide-buffer (funcall find)))
+             (with-temp-buffer
+               (insert-file-contents path)
+               (delay-mode-hooks (org-mode))
+               (funcall find))))))))))
+
+(defun rsr/agent-attachments--area-file-p (path)
+  "Non-nil when PATH is a project file of an Area: `Areas/<Area>/<file>' under
+the Notes folder, but not the Area's hub `<Area>/<Area>.org'."
+  (let* ((areas (expand-file-name "Areas/" (rsr/agent-attachments--notes-dir)))
+         (full (and path (file-truename (expand-file-name path))))
+         (areas (file-truename areas))
+         (area-file (and full (string-prefix-p (file-name-as-directory areas) full)
+                         (substring full (length (file-name-as-directory areas))))))
+    (and area-file
+         (string-match-p "\\`[^/]+/." area-file)
+         (not (string-match-p "\\`\\([^/]+\\)/\\1\\.[^/]*\\'" area-file)))))
+
+(defun rsr/agent-attachments--at-point-plan (link)
+  (rsr/agent-attachments--under-p (rsr/agent-attachments--link-path link)
+                                  (rsr/agent-attachments--plans-dir)))
+
+(defun rsr/agent-attachments--checkout-kind-of (link)
+  "`codebase' or `worktree' when LINK is `file:' of, or `orgit:' at, a checkout root."
+  (when (or (string-prefix-p "file:" link) (string-prefix-p "orgit:" link))
+    (when-let ((path (rsr/agent-attachments--link-path link)))
+      (unless (or (file-remote-p path) (string-search "::" link 5))
+        (rsr/agent-sessions--checkout-kind path)))))
+
+(defun rsr/agent-attachments--at-point-codebase (link)
+  (eq 'codebase (rsr/agent-attachments--checkout-kind-of link)))
+
+(defun rsr/agent-attachments--at-point-worktree (link)
+  (eq 'worktree (rsr/agent-attachments--checkout-kind-of link)))
+
+(defun rsr/agent-attachments--at-point-agent (link)
+  (string-prefix-p "agent-session:" link))
+
+(defun rsr/agent-attachments--at-point-terminal (link)
+  (string-prefix-p "agent-terminal:" link))
+
+(defun rsr/agent-attachments--at-point-agenda (link)
+  (or (and (rsr/agent-attachments--heading-p link)
+           (rsr/agent-attachments--todo-heading-p link))
+      (and (string-prefix-p "file:" link)
+           (rsr/agent-attachments--area-file-p (rsr/agent-attachments--link-path link)))))
+
+(defun rsr/agent-attachments--at-point-note (link)
+  (or (rsr/agent-attachments--heading-p link)
+      (rsr/agent-attachments--under-p (rsr/agent-attachments--link-path link)
+                                      (rsr/agent-attachments--notes-dir))))
+
+(defun rsr/agent-attachments--at-point-issue (link)
+  (string-match-p "\\`https?://linear\\.app/[^/]+/issue/" link))
+
+(defun rsr/agent-attachments--at-point-pr (link)
+  (string-match-p "\\`https?://\\(?:www\\.\\)?github\\.com/[^/]+/[^/]+/pull/" link))
+
+(defun rsr/agent-attachments--at-point-file (link)
+  (or (string-prefix-p "file:" link) (string-match-p "\\`orgit" link)))
+
+(defun rsr/agent-attachments--at-point-other (_link) t)
+
+;; Pickers are Task 18's: each is `rsr/agent-attachments--pick-KIND'.
+
+(defconst rsr/agent-attachments-kinds
+  (mapcar
+   (pcase-lambda (`(,kind ,key ,label))
+     (let ((name (symbol-name kind)))
+       (list :kind kind :key key :label label
+             :at-point (intern (format "rsr/agent-attachments--at-point-%s" name))
+             :pick (intern (format "rsr/agent-attachments--pick-%s" name))
+             :open (intern (format "rsr/agent-attachments--open-%s" name))
+             :missing-p (intern (format "rsr/agent-attachments--missing-%s-p" name)))))
+   '((plan "p" "plan") (codebase "c" "codebase") (worktree "w" "worktree")
+     (agent "a" "agent") (terminal "t" "terminal") (agenda "g" "agenda")
+     (note "n" "note") (issue "i" "issue") (pr "r" "pull request")
+     (file "f" "file") (other "o" "other")))
+  "The kinds of thing that can be attached, in the order of the keys, each a
+plist (:kind SYMBOL :key STRING :label STRING :at-point FN :pick FN :open FN
+:missing-p FN).  :at-point takes an Org link and says whether it is of the
+kind, :pick takes (OWNER) and reads one, :open takes a row and opens it,
+:missing-p takes a row and says whether its target is gone.")
+
+(defun rsr/agent-attachments--kind (kind)
+  "The registry's plist of KIND, a symbol, or nil."
+  (seq-find (lambda (k) (eq (plist-get k :kind) kind)) rsr/agent-attachments-kinds))
+
+(defun rsr/agent-attachments--classify (link &optional label)
+  "Classify LINK, an Org link with or without brackets, as (:kind :target :label).
+The kind is that of the first entry of `rsr/agent-attachments-kinds' whose
+:at-point accepts it; the target is the canonical spelling, so two spellings
+of one thing give one attachment.  LABEL, else the link's description, else nil.
+An `orgit:' link to a checkout's root is that root's `file:' link."
+  (let* ((split (rsr/agent-attachments--split-stored link))
+         (link (rsr/agent-attachments--normalise (car split)))
+         (label (or label (cdr split)))
+         (kind (plist-get (seq-find (lambda (k) (funcall (plist-get k :at-point) link))
+                                    rsr/agent-attachments-kinds)
+                          :kind))
+         (target (if (and (memq kind '(codebase worktree)) (string-prefix-p "orgit:" link))
+                     (concat "file:" (rsr/agent-sessions--canonical-path
+                                      (rsr/agent-attachments--link-path link)))
+                   link)))
+    (list :kind kind :target (rsr/agent-attachments--canonical kind target) :label label)))
+
+;;;; What is at point
+
+(defun rsr/agent-attachments--terminal-buffer (key)
+  "The live terminal buffer a shell's durable KEY names, or nil.
+\"keel:ID\" is the keel owner's terminal ID, which outlives a restart; any
+other key is a terminal id."
+  (let ((buf (if (string-prefix-p "keel:" key)
+                 (rsr/agent-keel--buffer-for-owner-id (substring key 5))
+               (gethash key rsr/agent-session-id->buffer))))
+    (and (buffer-live-p buf) buf)))
+
+(defun rsr/agent-attachments--session-target (session)
+  "The Org link naming SESSION: `agent-session:' for an agent, `agent-terminal:'
+for a shell, or nil without enough to build one."
+  (let* ((sid (plist-get session :agent-session-id))
+         (buf (plist-get session :buffer))
+         (path (or (plist-get session :worktree-path)
+                   (and (buffer-live-p buf) (buffer-local-value 'default-directory buf)))))
+    (if sid
+        (and path (format "agent-session:%s::%s::%s" (plist-get session :agent-type) sid
+                          (file-name-as-directory path)))
+      (when-let ((key (rsr/agent-workspace--session-key session)))
+        (concat "agent-terminal:" key)))))
+
+(defun rsr/agent-attachments--session-thing (session &optional title)
+  "(:kind :target :label) of SESSION, an agent or a shell, or nil."
+  (when-let ((target (rsr/agent-attachments--session-target session)))
+    (list :kind (if (plist-get session :agent-session-id) 'agent 'terminal)
+          :target target
+          :label (or title (rsr/agent-sessions--session-title session)
+                     (let ((buf (plist-get session :buffer)))
+                       (and (buffer-live-p buf) (buffer-name buf)))))))
+
+(defun rsr/agent-attachments--row-session (id)
+  "(SESSION . TITLE) of dashboard row ID: a live session, else the stand-in of
+a not-running row; nil when it is neither."
+  (if-let ((session (rsr/agent-sessions--session-for-id id)))
+      (cons session nil)
+    (when-let ((lost (seq-find (lambda (e) (equal (plist-get e :id) id))
+                               (rsr/agent-keel-lost-entries))))
+      (cons (plist-get lost :session) (plist-get lost :title)))))
+
+(defun rsr/agent-attachments--dashboard-thing ()
+  "What the dashboard or working-view line at point is: the agent or shell of a
+row, the home codebase of a workspace heading; nil on a folder heading."
+  (let ((section (magit-current-section)) thing done)
+    (while (and section (not done))
+      (let ((value (oref section value)))
+        (pcase (oref section type)
+          ('rsr/agent-session-row
+           (setq done t
+                 thing (pcase (rsr/agent-attachments--row-session value)
+                         (`(,session . ,title)
+                          (rsr/agent-attachments--session-thing session title)))))
+          ('rsr/agent-session-folder (setq done t))
+          ('rsr/agent-session-workspace
+           (setq done t)
+           (let ((workspace (rsr/agent-workspace--get (if (consp value) (plist-get value :id) value))))
+             (when-let ((home (plist-get workspace :home)))
+               (setq thing (list :kind 'codebase :target (concat "file:" home)
+                                 :label (plist-get workspace :name))))))))
+      (setq section (oref section parent)))
+    thing))
+
+(defun rsr/agent-attachments--stored-thing ()
+  "What `org-store-link' makes of the cursor, classified, or nil.
+`org-stored-links' is left alone."
+  (when-let ((stored (condition-case nil (org-store-link nil) (user-error nil))))
+    (rsr/agent-attachments--classify stored)))
+
+(defun rsr/agent-attachments--thing-at-point ()
+  "The thing the cursor is on, as (:kind K :target T :label L), or nil.
+On a dashboard or working-view line, the agent or shell of a row and the home
+codebase of a workspace heading (a folder heading is nothing); in a terminal,
+its agent or shell; anywhere else what `org-store-link' stores, classified."
+  (cond
+   ((derived-mode-p 'rsr/agent-sessions-mode) (rsr/agent-attachments--dashboard-thing))
+   ((and rsr/agent-session-id
+         (let ((session (rsr/agent-sessions--session-for-id rsr/agent-session-id)))
+           (and session (rsr/agent-attachments--session-thing session)))))
+   (t (rsr/agent-attachments--stored-thing))))
+
+;;;; Missing
+
+(defun rsr/agent-attachments--target-gone-p (row)
+  "Non-nil when ROW's target is a local file that does not exist."
+  (pcase (rsr/agent-attachments--file-parts (plist-get row :target))
+    (`(,path . ,_) (and (not (file-remote-p path)) (not (file-exists-p path))))))
+
+(dolist (kind '(plan codebase worktree agenda note file))
+  (defalias (intern (format "rsr/agent-attachments--missing-%s-p" kind))
+    #'rsr/agent-attachments--target-gone-p
+    "Non-nil when the row's local file or folder is gone."))
+
+(dolist (kind '(issue pr other))
+  (defalias (intern (format "rsr/agent-attachments--missing-%s-p" kind)) #'ignore
+    "Nothing is missing: the target is a link, which is not checked."))
+
+(defun rsr/agent-attachments--missing-terminal-p (row)
+  "Non-nil when ROW's `agent-terminal:' id has no live buffer."
+  (not (rsr/agent-attachments--terminal-buffer
+        (string-remove-prefix "agent-terminal:" (plist-get row :target)))))
+
+(defun rsr/agent-attachments--missing-agent-p (row)
+  "Non-nil when ROW's `agent-session:' agent is neither live nor in the log."
+  (let ((sid (nth 1 (rsr/agent-sessions--parse-session-link (plist-get row :target)))))
+    (not (and sid
+              (or (rsr/agent-sessions--session-for-agent-id sid)
+                  (rsr/agent-keel-lost-for-agent sid)
+                  (sqlite-select (rsr/agent-sessions--db)
+                                 "SELECT 1 FROM sessions WHERE agent_sid = ? LIMIT 1"
+                                 (list sid)))))))
+
+(defun rsr/agent-attachments--missing-p (row)
+  "Non-nil when the target of attachment ROW is gone.
+A local file that does not exist, a terminal with no live buffer, an agent
+neither live nor in the session log.  A link (issue, pull request, other) is
+never checked, and a remote file is not connected to."
+  (when-let ((kind (rsr/agent-attachments--kind (plist-get row :kind))))
+    (and (funcall (plist-get kind :missing-p) row) t)))
+
+;;;; Opening
+
+(defun rsr/agent-attachments--open-org (target)
+  "Follow Org link TARGET in the selected window, files with `find-file'.
+Not Org's other-window default, so C-x 4 4 and C-x 5 5 decide."
+  (require 'agent-workflow)
+  (rsr/agent-workflow--select-main-window)
+  (let ((org-link-frame-setup (cons '(file . find-file) org-link-frame-setup)))
+    (org-link-open-from-string target)))
+
+(defun rsr/agent-attachments--open-folder (kind target)
+  "Open the directory TARGET names as KIND: Magit for a checkout, else Dired.
+Return nil when TARGET is not a directory."
+  (let ((path (car (rsr/agent-attachments--file-parts target))))
+    (when (and path (string-suffix-p "/" path))
+      (require 'agent-workflow)
+      (rsr/agent-workflow--open-dir (if (memq kind '(codebase worktree)) "code" "plans") path)
+      t)))
+
+(defun rsr/agent-attachments--open-plan (row)
+  (or (rsr/agent-attachments--open-folder 'plan (plist-get row :target))
+      (rsr/agent-attachments--open-org (plist-get row :target))))
+
+(defun rsr/agent-attachments--open-codebase (row)
+  (or (rsr/agent-attachments--open-folder 'codebase (plist-get row :target))
+      (rsr/agent-attachments--open-org (plist-get row :target))))
+
+(defalias 'rsr/agent-attachments--open-worktree #'rsr/agent-attachments--open-codebase)
+
+(defun rsr/agent-attachments--open-agent (row)
+  (rsr/agent-sessions--org-follow-link (plist-get row :target)))
+
+(defun rsr/agent-attachments--open-terminal (row)
+  (let ((buf (rsr/agent-attachments--terminal-buffer
+              (string-remove-prefix "agent-terminal:" (plist-get row :target)))))
+    (unless buf (user-error "That terminal is gone"))
+    (rsr/agent-sessions--show-terminal buf nil t)))
+
+(defun rsr/agent-attachments--open-issue (row)
+  (rsr/agent-sessions--open-url (plist-get row :target) 'issue))
+
+(defun rsr/agent-attachments--open-pr (row)
+  (rsr/agent-sessions--open-url (plist-get row :target) 'pr))
+
+(defun rsr/agent-attachments--open-agenda (row)
+  (rsr/agent-attachments--open-org (plist-get row :target)))
+
+(defalias 'rsr/agent-attachments--open-note #'rsr/agent-attachments--open-agenda)
+(defalias 'rsr/agent-attachments--open-file #'rsr/agent-attachments--open-agenda)
+
+(defun rsr/agent-attachments--open-other (row)
+  (let ((target (plist-get row :target)))
+    (if (string-match-p "\\`https?://" target)
+        (browse-url target)
+      (rsr/agent-attachments--open-org target))))
+
+(defun rsr/agent-attachments--open (row)
+  "Open attachment ROW by its kind; non-nil when something opened.
+The workspace screen is saved first, a missing target opens nothing and says
+so, and the visit is stamped after a successful open (`visited_at', and
+`read_at' for an unread inbox row): a refused or quit open stamps none.  A
+derived row, with no id, stamps nothing.  Opening a session lands in its
+workspace by the usual landing rule and restores no screen."
+  (let ((kind (rsr/agent-attachments--kind (plist-get row :kind))))
+    (cond
+     ((null kind) (user-error "Unknown kind: %s" (plist-get row :kind)))
+     ((rsr/agent-attachments--missing-p row)
+      (message "Missing: %s" (plist-get row :target))
+      nil)
+     (t
+      (rsr/agent-workspace--before-jump)
+      (funcall (plist-get kind :open) row)
+      (when-let ((id (plist-get row :id)))
+        (let ((now (rsr/agent-sessions--now)))
+          (rsr/agent-attachments--set id 'visited_at now)
+          (when (and (eq (plist-get row :category) 'inbox) (null (plist-get row :read-at)))
+            (rsr/agent-attachments--set id 'read_at now))))
+      t))))
 
 (provide 'agent-attachments)
 ;;; agent-attachments.el ends here

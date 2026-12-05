@@ -168,11 +168,9 @@ the keel adoption at startup, and starting the Emacs server
   (unless rsr/agent-sessions--heartbeat-timer
     (setq rsr/agent-sessions--heartbeat-timer
           (run-with-timer 60 60 #'rsr/agent-sessions--db-heartbeat)))
-  ;; `agent-session:' Org links that resume/jump to a session.
+  ;; `agent-session:' and `agent-terminal:' Org links that resume/jump to a session or shell.
   (with-eval-after-load 'ol
-    (org-link-set-parameters "agent-session"
-                             :follow #'rsr/agent-sessions--org-follow-link
-                             :store #'rsr/agent-sessions--org-store-link))
+    (rsr/agent-sessions--register-org-links))
   ;; C-x p a: switch between / create agent sessions for the current project.
   (with-eval-after-load 'project
     (define-key project-prefix-map (kbd "a") #'rsr/agent-session-switch-or-new))

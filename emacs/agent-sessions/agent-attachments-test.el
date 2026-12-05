@@ -3,6 +3,9 @@
 (require 'cl-lib)
 (require 'ert)
 (require 'agent-attachments)
+(require 'agent-sessions)
+(require 'org)
+(require 'org-id)
 
 (defmacro rsr/agent-attachments-test--with-db (&rest body)
   "Run BODY in a temp directory with a fresh workspace W and session S."
@@ -292,3 +295,360 @@ and any it carried from an earlier merge, stay reachable from it."
 
 (provide 'agent-attachments-test)
 ;;; agent-attachments-test.el ends here
+
+;;;; The kind registry
+
+(defmacro rsr/agent-attachments-test--with-dirs (names &rest body)
+  "Bind each of NAMES to a fresh canonical temporary directory around BODY."
+  (declare (indent 1))
+  `(let ,(mapcar (lambda (name)
+                   `(,name (file-name-as-directory
+                            (file-truename (make-temp-file ,(format "att-%s-" name) t)))))
+                 names)
+     (unwind-protect (progn ,@body)
+       (dolist (dir (list ,@names)) (delete-directory dir t)))))
+
+(defun rsr/agent-attachments-test--git (dir &rest args)
+  "Run git ARGS in DIR, failing the test unless it succeeds."
+  (let ((default-directory (file-name-as-directory dir))
+        (process-environment (append '("GIT_AUTHOR_NAME=t" "GIT_AUTHOR_EMAIL=t@t"
+                                       "GIT_COMMITTER_NAME=t" "GIT_COMMITTER_EMAIL=t@t"
+                                       "GIT_CONFIG_GLOBAL=/dev/null")
+                                     process-environment)))
+    (should (eq 0 (apply #'call-process "git" nil nil nil args)))))
+
+(defun rsr/agent-attachments-test--repo (base)
+  "Make REPO/main with a linked worktree REPO/feature under BASE.
+Return (MAIN . WORKTREE), canonical directory names."
+  (let ((main (expand-file-name "repo/main" base))
+        (wt (expand-file-name "repo/feature" base)))
+    (make-directory main t)
+    (rsr/agent-attachments-test--git main "init" "-q" "-b" "main")
+    (write-region "x" nil (expand-file-name "file.txt" main))
+    (rsr/agent-attachments-test--git main "add" "file.txt")
+    (rsr/agent-attachments-test--git main "commit" "-q" "-m" "init")
+    (rsr/agent-attachments-test--git main "worktree" "add" "-q" "-b" "feature" wt)
+    (cons (file-name-as-directory (file-truename main))
+          (file-name-as-directory (file-truename wt)))))
+
+(defmacro rsr/agent-attachments-test--with-config (plans notes &rest body)
+  "Run BODY with PLANS and NOTES as the configured Plans and Notes folders."
+  (declare (indent 2))
+  `(cl-letf (((symbol-function 'rsr/agent-sessions-config)
+              (lambda (key) (pcase key ("PLANS_DIR" (directory-file-name ,plans))
+                                       ("NOTES_DIR" (directory-file-name ,notes))))))
+     ,@body))
+
+(ert-deftest rsr/agent-attachments-kind-registry ()
+  (should (equal '(plan codebase worktree agent terminal agenda note issue pr file other)
+                 (mapcar (lambda (k) (plist-get k :kind)) rsr/agent-attachments-kinds)))
+  (should (equal '("p" "c" "w" "a" "t" "g" "n" "i" "r" "f" "o")
+                 (mapcar (lambda (k) (plist-get k :key)) rsr/agent-attachments-kinds)))
+  (dolist (kind rsr/agent-attachments-kinds)
+    (should (stringp (plist-get kind :label)))
+    (dolist (slot '(:at-point :pick :open :missing-p))
+      (should (symbolp (plist-get kind slot)))
+      (should (plist-get kind slot)))
+    (should (eq kind (rsr/agent-attachments--kind (plist-get kind :kind)))))
+  (should-not (rsr/agent-attachments--kind 'nonsense)))
+
+(ert-deftest rsr/agent-attachments-kind-classify-rules ()
+  (rsr/agent-attachments-test--with-dirs (base plans notes)
+    (rsr/agent-attachments-test--with-config plans notes
+      (let* ((repo (rsr/agent-attachments-test--repo base))
+             (main (car repo)) (wt (cdr repo))
+             (org (expand-file-name "todo.org" base))
+             (area (expand-file-name "Areas/Craft/" notes)))
+        (make-directory (expand-file-name "x" plans))
+        (write-region "" nil (expand-file-name "x/plan.org" plans))
+        (make-directory area t)
+        (write-region "* TODO One\n* Two\n" nil org)
+        (dolist (case
+                 `(("agent-session:claude::sid::/tmp/" agent "agent-session:claude::sid::/tmp/")
+                   ("agent-terminal:keel:abc" terminal "agent-terminal:keel:abc")
+                   ("https://linear.app/acme/issue/ENG-1/t" issue "https://linear.app/acme/issue/ENG-1/t")
+                   ("https://github.com/o/r/pull/9" pr "https://github.com/o/r/pull/9")
+                   ("https://github.com/o/r/issues/9" other "https://github.com/o/r/issues/9")
+                   (,(concat "file:" plans "x") plan ,(concat "file:" plans "x/"))
+                   (,(concat "file:" plans "x/plan.org") plan ,(concat "file:" plans "x/plan.org"))
+                   (,(concat "file:" area "thing.org") agenda ,(concat "file:" area "thing.org"))
+                   (,(concat "file:" area "Craft.org") note ,(concat "file:" area "Craft.org"))
+                   (,(concat "file:" notes "Resources/x.org") note
+                    ,(concat "file:" notes "Resources/x.org"))
+                   (,(concat "file:" (directory-file-name wt)) worktree ,(concat "file:" wt))
+                   (,(concat "file:" main) codebase ,(concat "file:" main))
+                   (,(concat "orgit:" main) codebase ,(concat "file:" main))
+                   (,(concat "orgit:" wt) worktree ,(concat "file:" wt))
+                   (,(concat "file:" main "file.txt") file ,(concat "file:" main "file.txt"))
+                   (,(concat "file:" main "file.txt::42") file ,(concat "file:" main "file.txt"))
+                   (,(concat "orgit-rev:" main "::abc") file ,(concat "orgit-rev:" main "::abc"))
+                   (,(concat "file:" org "::*One") agenda ,(concat "file:" (file-truename org) "::*One"))
+                   (,(concat "file:" org "::*Two") note ,(concat "file:" (file-truename org) "::*Two"))
+                   ("man:ls" other "man:ls")
+                   ("https://flask.palletsprojects.com/" other "https://flask.palletsprojects.com/")))
+          (let ((got (rsr/agent-attachments--classify (car case))))
+            (should (equal (list (cadr case) (nth 2 case))
+                           (list (plist-get got :kind) (plist-get got :target))))))
+        ;; A bracketed Org link carries its description as the label.
+        (should (equal "My plan"
+                       (plist-get (rsr/agent-attachments--classify
+                                   (concat "[[file:" plans "x/][My plan]]"))
+                                  :label)))
+        (should (equal "Given"
+                       (plist-get (rsr/agent-attachments--classify "man:ls" "Given") :label)))
+        ;; An id link is read where point is: a TODO heading is agenda.
+        (cl-letf (((symbol-function 'org-id-find) #'ignore))
+         (with-temp-buffer
+          (insert "* TODO Task\n")
+          (org-mode)
+          (goto-char (point-min))
+          (should (eq 'agenda (plist-get (rsr/agent-attachments--classify "id:ABC") :kind))))
+        (with-temp-buffer
+          (insert "* Plain\n")
+          (org-mode)
+          (goto-char (point-min))
+          (should (eq 'note (plist-get (rsr/agent-attachments--classify "id:ABC") :kind)))))))))
+
+(defun rsr/agent-attachments-test--shell (id)
+  "A live shell buffer registered under terminal ID."
+  (let ((buf (generate-new-buffer (format " *att-shell-%s*" id))))
+    (puthash id buf rsr/agent-session-id->buffer)
+    (with-current-buffer buf (setq-local rsr/agent-session-id id))
+    buf))
+
+(ert-deftest rsr/agent-attachments-kind-thing-in-a-terminal ()
+  (rsr/agent-attachments-test--with-db
+    (rsr/agent-attachments-test--with-dirs (dir)
+      (let ((shell (rsr/agent-attachments-test--shell "t9"))
+            (agent (generate-new-buffer " *att-agent*")))
+        (unwind-protect
+            (progn
+              (with-current-buffer shell (setq default-directory dir))
+              (with-current-buffer shell
+                (should (equal (list :kind 'terminal :target "agent-terminal:t9"
+                                     :label (buffer-name shell))
+                               (rsr/agent-attachments--thing-at-point))))
+              (with-current-buffer agent (setq default-directory dir))
+              (let ((session (list :buffer agent :agent-type "claude" :agent-session-id "sid1"
+                                   :worktree-path dir)))
+                (puthash "t1" agent rsr/agent-session-id->buffer)
+                (puthash "t1" session rsr/agent-sessions)
+                (with-current-buffer agent (setq-local rsr/agent-session-id "t1"))
+                (unwind-protect
+                    (with-current-buffer agent
+                      (let ((thing (rsr/agent-attachments--thing-at-point)))
+                        (should (eq 'agent (plist-get thing :kind)))
+                        (should (equal (format "agent-session:claude::sid1::%s" dir)
+                                       (plist-get thing :target)))))
+                  (remhash "t1" rsr/agent-session-id->buffer)
+                  (remhash "t1" rsr/agent-sessions))))
+          (remhash "t9" rsr/agent-session-id->buffer)
+          (mapc #'kill-buffer (list shell agent)))))))
+
+(ert-deftest rsr/agent-attachments-kind-org-link-of-a-shell ()
+  "`org-store-link' in a shell terminal gives agent-terminal:ID; following it shows the buffer."
+  (rsr/agent-attachments-test--with-db
+    (let ((shell (rsr/agent-attachments-test--shell "t8"))
+          (org-link-parameters (copy-tree org-link-parameters))
+          shown)
+      (unwind-protect
+          (progn
+            (rsr/agent-sessions--register-org-links)
+            (with-current-buffer shell
+              (let ((stored (org-store-link nil)))
+                (should (string-match "\\[\\[agent-terminal:t8\\]" stored))))
+            (cl-letf (((symbol-function 'rsr/agent-sessions--show-terminal)
+                       (lambda (buf &rest _) (setq shown buf))))
+              (org-link-open-from-string "agent-terminal:t8"))
+            (should (eq shown shell))
+            (should-error (org-link-open-from-string "agent-terminal:gone")
+                          :type 'user-error))
+        (remhash "t8" rsr/agent-session-id->buffer)
+        (kill-buffer shell)))))
+
+(defmacro rsr/agent-attachments-test--with-dashboard (&rest body)
+  "Run BODY in a dashboard buffer, with empty folder caches and no live entries."
+  (declare (indent 0))
+  `(let ((rsr/agent-sessions--folders-loaded-p nil)
+         (rsr/agent-sessions--folders nil)
+         (rsr/agent-sessions--folder-assignments nil)
+         (rsr/agent-sessions--workspace-assignments nil)
+         (rsr/agent-sessions--order nil)
+         (rsr/agent-sessions--notes nil)
+         (rsr/agent-sessions--states nil)
+         (rsr/agent-sessions-icons nil)
+         (dashboard (generate-new-buffer " *att-dashboard*")))
+     (unwind-protect (with-current-buffer dashboard (rsr/agent-sessions-mode) ,@body)
+       (kill-buffer dashboard))))
+
+(defun rsr/agent-attachments-test--goto (type &optional value)
+  "Move point to the first section of TYPE (with VALUE when given)."
+  (let (found)
+    (cl-labels ((walk (section)
+                  (unless found
+                    (when (and (eq (oref section type) type)
+                               (or (null value) (equal value (oref section value))))
+                      (setq found section))
+                    (mapc #'walk (oref section children)))))
+      (walk magit-root-section))
+    (should found)
+    (goto-char (oref found start))))
+
+(ert-deftest rsr/agent-attachments-kind-thing-on-the-dashboard ()
+  (rsr/agent-attachments-test--with-db
+    (rsr/agent-attachments-test--with-dirs (base)
+      (let* ((main (car (rsr/agent-attachments-test--repo base)))
+             (ws (rsr/agent-workspace--for-home main))
+             (terminal (generate-new-buffer " *att-terminal*"))
+             (session (list :buffer terminal :agent-session-id "sid1" :agent-type "codex"
+                            :status 'stopped :repo "repo" :repo-root main :worktree-path main))
+             (entries (list (list :id "t1" :session session :title "Task")))
+             folder)
+        (unwind-protect
+            (progn
+              (puthash "t1" terminal rsr/agent-session-id->buffer)
+              (puthash "t1" session rsr/agent-sessions)
+              (with-current-buffer terminal (setq-local rsr/agent-session-id "t1"))
+              (rsr/agent-attachments-test--with-dashboard
+                (setq folder (rsr/agent-sessions--folder-create "Task" ws))
+                (rsr/agent-workspace--member-set "sid1" ws (plist-get folder :id))
+                (cl-letf (((symbol-function 'rsr/agent-sessions--live-entries)
+                           (lambda () entries)))
+                  (rsr/agent-sessions--refresh)
+                  (rsr/agent-attachments-test--goto 'rsr/agent-session-row)
+                  (let ((thing (rsr/agent-attachments--thing-at-point)))
+                    (should (eq 'agent (plist-get thing :kind)))
+                    (should (equal (format "agent-session:codex::sid1::%s" main)
+                                   (plist-get thing :target))))
+                  (rsr/agent-attachments-test--goto 'rsr/agent-session-workspace)
+                  (let ((thing (rsr/agent-attachments--thing-at-point)))
+                    (should (eq 'codebase (plist-get thing :kind)))
+                    (should (equal (concat "file:" main) (plist-get thing :target))))
+                  (rsr/agent-attachments-test--goto 'rsr/agent-session-folder
+                                                    (plist-get folder :id))
+                  (should-not (rsr/agent-attachments--thing-at-point)))))
+          (remhash "t1" rsr/agent-session-id->buffer)
+          (remhash "t1" rsr/agent-sessions)
+          (kill-buffer terminal))))))
+
+(ert-deftest rsr/agent-attachments-kind-missing ()
+  (rsr/agent-attachments-test--with-db
+    (rsr/agent-attachments-test--with-dirs (dir)
+      (let ((shell (rsr/agent-attachments-test--shell "t7"))
+            (file (expand-file-name "here.txt" dir)))
+        (unwind-protect
+            (progn
+              (write-region "" nil file)
+              (cl-flet ((missing (kind target) (rsr/agent-attachments--missing-p
+                                                (list :kind kind :target target))))
+                (should-not (missing 'file (concat "file:" file)))
+                (should (missing 'file (concat "file:" dir "gone.txt::*H")))
+                (should-not (missing 'plan (concat "file:" dir)))
+                (should-not (missing 'issue "https://linear.app/a/issue/E-1"))
+                (should-not (missing 'terminal "agent-terminal:t7"))
+                (should (missing 'terminal "agent-terminal:t-dead"))
+                (should (missing 'terminal "agent-terminal:keel:nowhere"))
+                (should (missing 'agent "agent-session:claude::unknown::/tmp/"))
+                ;; An agent the log knows is not missing, running or not.
+                (sqlite-execute (rsr/agent-sessions--db)
+                                "INSERT INTO sessions (emacs_sid, agent_type, agent_sid, worktree, opened_at)
+                                 VALUES ('e', 'claude', 'logged', '/tmp', 1)")
+                (should-not (missing 'agent "agent-session:claude::logged::/tmp/"))))
+          (remhash "t7" rsr/agent-session-id->buffer)
+          (kill-buffer shell))))))
+
+(ert-deftest rsr/agent-attachments-kind-open-stamps-and-reads ()
+  (rsr/agent-attachments-test--with-db
+    (let ((opened nil)
+          (plain (plist-get (rsr/agent-attachments--attach
+                             s 'other "https://example.invalid/a" "A") :id))
+          (sent (plist-get (rsr/agent-attachments--attach
+                            s 'other "https://example.invalid/b" "B" 'inbox "sender") :id)))
+      (cl-letf (((symbol-function 'browse-url) (lambda (url &rest _) (push url opened)))
+                ((symbol-function 'rsr/agent-workspace--before-jump) #'ignore))
+        (should (rsr/agent-attachments--open (rsr/agent-attachments--row plain)))
+        (let ((row (rsr/agent-attachments--row plain)))
+          (should (plist-get row :visited-at))
+          (should-not (plist-get row :read-at)))
+        (should (rsr/agent-attachments--open (rsr/agent-attachments--row sent)))
+        (let ((row (rsr/agent-attachments--row sent)))
+          (should (plist-get row :visited-at))
+          (should (plist-get row :read-at)))
+        (should (equal '("https://example.invalid/b" "https://example.invalid/a") opened))
+        ;; Quitting the opener stamps nothing.
+        (let ((quiet (plist-get (rsr/agent-attachments--attach
+                                 s 'other "https://example.invalid/c") :id)))
+          (cl-letf (((symbol-function 'browse-url) (lambda (&rest _) (signal 'quit nil))))
+            (should (eq 'quit (condition-case nil
+                                  (rsr/agent-attachments--open (rsr/agent-attachments--row quiet))
+                                (quit 'quit)))))
+          (should-not (plist-get (rsr/agent-attachments--row quiet) :visited-at)))
+        ;; A derived row (no id) opens and stamps nothing.
+        (should (rsr/agent-attachments--open
+                 (list :id nil :derived t :kind 'other :target "https://example.invalid/d")))))))
+
+(ert-deftest rsr/agent-attachments-kind-open-by-kind ()
+  (rsr/agent-attachments-test--with-db
+    (rsr/agent-attachments-test--with-dirs (base)
+      (let* ((repo (rsr/agent-attachments-test--repo base))
+             (main (car repo))
+             (file (expand-file-name "note.org" base))
+             calls)
+        (write-region "hello" nil file)
+        (sqlite-execute (rsr/agent-sessions--db)
+                        "INSERT INTO sessions (emacs_sid, agent_type, agent_sid, worktree, opened_at)
+                         VALUES ('e', 'claude', 's', '/tmp', 1)")
+        (cl-letf (((symbol-function 'rsr/agent-workspace--before-jump) #'ignore)
+                  ((symbol-function 'dired) (lambda (d &rest _) (push (list 'dired d) calls)))
+                  ((symbol-function 'magit-status) (lambda (d &rest _) (push (list 'magit d) calls)))
+                  ((symbol-function 'rsr/agent-sessions--org-follow-link)
+                   (lambda (l &rest _) (push (list 'agent l) calls)))
+                  ((symbol-function 'rsr/agent-sessions--show-terminal)
+                   (lambda (b &rest _) (push (list 'terminal b) calls)))
+                  ((symbol-function 'rsr/agent-sessions--open-url)
+                   (lambda (url kind &rest _) (push (list 'url url kind) calls))))
+          (let ((shell (rsr/agent-attachments-test--shell "t5")))
+            (unwind-protect
+                (progn
+                  (rsr/agent-attachments--open (list :kind 'plan :target (concat "file:" base)))
+                  (rsr/agent-attachments--open (list :kind 'codebase :target (concat "file:" main)))
+                  (rsr/agent-attachments--open (list :kind 'agent :target "agent-session:claude::s::/tmp/"))
+                  (rsr/agent-attachments--open (list :kind 'terminal :target "agent-terminal:t5"))
+                  (rsr/agent-attachments--open (list :kind 'issue :target "https://linear.app/a/issue/E-1"))
+                  (rsr/agent-attachments--open (list :kind 'pr :target "https://github.com/o/r/pull/1"))
+                  (should (equal `((url "https://github.com/o/r/pull/1" pr)
+                                   (url "https://linear.app/a/issue/E-1" issue)
+                                   (terminal ,shell)
+                                   (agent "agent-session:claude::s::/tmp/")
+                                   (magit ,main)
+                                   (dired ,base))
+                                 calls))
+                  ;; A file opens in the selected window with find-file.
+                  (rsr/agent-attachments--open (list :kind 'file :target (concat "file:" file)))
+                  (should (equal file (buffer-file-name))))
+              (when (get-file-buffer file) (kill-buffer (get-file-buffer file)))
+              (remhash "t5" rsr/agent-session-id->buffer)
+              (kill-buffer shell))))))))
+
+(ert-deftest rsr/agent-attachments-kind-missing-opens-nothing ()
+  (rsr/agent-attachments-test--with-db
+    (let ((id (plist-get (rsr/agent-attachments--attach s 'file "file:/nonexistent/zzz.txt") :id)))
+      (should-not (rsr/agent-attachments--open (rsr/agent-attachments--row id)))
+      (should-not (plist-get (rsr/agent-attachments--row id) :visited-at)))))
+
+(ert-deftest rsr/agent-attachments-kind-open-url ()
+  "One opener for links: a Linear issue to its heading, anything else to the browser."
+  (let (calls)
+    (cl-letf (((symbol-function 'rsr/agent-sessions--show-linear-heading)
+               (lambda (url _display) (push (list 'heading url) calls)))
+              ((symbol-function 'browse-url) (lambda (url &rest _) (push (list 'browse url) calls))))
+      (rsr/agent-sessions--open-url "https://linear.app/a/issue/ENG-1/x" 'issue)
+      (rsr/agent-sessions--open-url "https://linear.app/a/issue/ENG-2/x" "linear"
+                                    (lambda (url) (push (list 'app url) calls)))
+      (rsr/agent-sessions--open-url "https://github.com/o/r/pull/3" 'pr)
+      (rsr/agent-sessions--open-url "https://linear.app/a/" 'issue)
+      (should (equal '((browse "https://linear.app/a/")
+                       (browse "https://github.com/o/r/pull/3")
+                       (app "https://linear.app/a/issue/ENG-2/x")
+                       (heading "https://linear.app/a/issue/ENG-1/x"))
+                     calls)))))

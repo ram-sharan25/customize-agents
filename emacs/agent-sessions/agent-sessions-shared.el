@@ -580,6 +580,20 @@ into the drawer, which Org then no longer parses as a property drawer."
             (when window (recenter 0)))))
       (set-marker marker nil))))
 
+(defun rsr/agent-sessions--open-url (url kind &optional linear-fn)
+  "Open URL, a link of KIND: the one way a link opens, from the dashboard and
+from an attachment.
+A Linear issue (KIND `linear' or `issue') goes to LINEAR-FN, called with URL,
+when given; else, for a URL with an issue id, to its Org heading in
+`rsr/agent-sessions-linear-org-file' shown in the selected window, else to
+`rsr/agent-sessions-linear-app' (see `rsr/agent-sessions--show-linear-heading').
+Every other link opens with `browse-url'."
+  (let ((linear (member (format "%s" kind) '("linear" "issue"))))
+    (cond ((and linear linear-fn) (funcall linear-fn url))
+          ((and linear (rsr/agent-sessions--linear-issue-id url))
+           (rsr/agent-sessions--show-linear-heading url #'pop-to-buffer-same-window))
+          (t (browse-url url)))))
+
 (defun rsr/agent-sessions--open-link-at-point (&optional linear-fn)
   "Open the shared external link at point and clear its highlight.
 A Linear link goes to LINEAR-FN, called with its URL, when given; every
@@ -592,9 +606,7 @@ other link opens with `browse-url'."
                 (equal (plist-get candidate :url) url))
               t)
          (rsr/agent-sessions--refresh-if-visible))
-       (if (and linear-fn (equal (plist-get link :kind) "linear"))
-           (funcall linear-fn url)
-         (browse-url url))))))
+       (rsr/agent-sessions--open-url url (plist-get link :kind) linear-fn)))))
 
 (defun rsr/agent-sessions--open-file-at-point (display-fn)
   "Open the shared file at point with DISPLAY-FN, clearing its highlight.

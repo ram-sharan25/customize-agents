@@ -849,8 +849,11 @@ resume it via `rsr/agent-session-start'.  This is the target of the
       (rsr/agent-session-start worktree-path agent-type session-id))))
 
 (defun rsr/agent-sessions--store-link-for (session)
-  "Store an `elisp:' resume link for SESSION via `org-link-store-props'.
-Return non-nil on success, nil when SESSION lacks the info to build a link."
+  "Store an Org link for SESSION via `org-link-store-props'.
+An agent gets an `agent-session:' resume link; a shell, which has no agent
+session id, an `agent-terminal:' link to its durable key (a keel terminal's
+owner id, which survives a restart).  Return non-nil on success, nil when
+SESSION lacks the info to build a link."
   (when session
     (let* ((path (or (plist-get session :worktree-path)
                      (let ((buf (plist-get session :buffer)))
@@ -858,19 +861,19 @@ Return non-nil on success, nil when SESSION lacks the info to build a link."
                             (buffer-local-value 'default-directory buf)))))
            (agent (plist-get session :agent-type))
            (sid (plist-get session :agent-session-id))
-           (branch (and path
+           (link (rsr/agent-attachments--session-target session))
+           (branch (and path sid
                         (ignore-errors
                           (let ((default-directory path))
                             (magit-get-current-branch)))))
            (title (rsr/agent-sessions--session-title session)))
-      (when (and path sid)
+      (when link
         (org-link-store-props
-         :type "agent-session"
-         :link (format "agent-session:%s::%s::%s"
-                       agent sid (file-name-as-directory path))
-         :description (if branch
-                          (format "%s %s %s" branch agent (or title sid))
-                        (format "%s %s" agent (or title sid))))
+         :type (if sid "agent-session" "agent-terminal")
+         :link link
+         :description (cond ((not sid) (format "shell %s" (or title (buffer-name (plist-get session :buffer)))))
+                            (branch (format "%s %s %s" branch agent (or title sid)))
+                            (t (format "%s %s" agent (or title sid)))))
         t))))
 
 (defun rsr/agent-sessions--store-file-link (path)
@@ -918,10 +921,29 @@ the confirmation prompt Org shows before running arbitrary elisp."
      (rsr/agent-session-open worktree agent session-id))
     (_ (error "Malformed agent-session link: %s" link))))
 
+(defun rsr/agent-sessions--org-follow-terminal-link (key &optional _arg)
+  "Follow an `agent-terminal:' link: show the shell whose durable KEY it names.
+KEY is a terminal id, or \"keel:ID\" for a keel terminal (its owner's id).
+Signal a user error when no live terminal has it."
+  (let ((buf (rsr/agent-attachments--terminal-buffer key)))
+    (unless buf (user-error "That terminal is gone"))
+    (rsr/agent-sessions--show-terminal buf nil t)))
+
+(defun rsr/agent-sessions--register-org-links ()
+  "Register the `agent-session' and `agent-terminal' Org link types.
+Storing a link in a terminal or on a dashboard row is the `agent-session'
+type's; both types follow to the session or the shell."
+  (org-link-set-parameters "agent-session"
+                           :follow #'rsr/agent-sessions--org-follow-link
+                           :store #'rsr/agent-sessions--org-store-link)
+  (org-link-set-parameters "agent-terminal"
+                           :follow #'rsr/agent-sessions--org-follow-terminal-link))
+
 (defun rsr/agent-sessions--org-store-link (&optional _interactive)
   "Store a link for the dashboard row at point, or for the session around point.
 A shared file or external URL stores its ordinary link; a session row (or a
-terminal buffer with a live session) stores an `agent-session:' resume link."
+terminal buffer) stores an `agent-session:' resume link for an agent and an
+`agent-terminal:' link for a shell."
   (cond
    ((and (derived-mode-p 'rsr/agent-sessions-mode)
          (rsr/agent-sessions--link-at-point))
@@ -938,8 +960,8 @@ terminal buffer with a live session) stores an `agent-session:' resume link."
        (cond ((derived-mode-p 'rsr/agent-sessions-mode)
               (rsr/agent-sessions--session-at-point))
              ((buffer-local-value 'rsr/agent-session-id terminal)
-              (gethash (buffer-local-value 'rsr/agent-session-id terminal)
-                       rsr/agent-sessions))))))))
+              (rsr/agent-sessions--session-for-id
+               (buffer-local-value 'rsr/agent-session-id terminal)))))))))
 
 (provide 'agent-sessions-commands)
 
