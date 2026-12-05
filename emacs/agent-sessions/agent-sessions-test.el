@@ -3192,6 +3192,23 @@ that outlives a restart, and one row with the same shell attached by key."
                        (rsr/agent-sessions-share-attach "t1" "terminal" "ghost" "" "")))
         (should-not (rsr/agent-sessions-test--attachments "thread-1"))))))
 
+;;;; Short targets
+
+(ert-deftest rsr/agent-sessions-share-attach-short-targets-do-not-crash ()
+  "A target under five characters is attached or refused with a message, never
+an `args-out-of-range' that emacsclient would report as an unreachable Emacs."
+  (rsr/agent-sessions-test--with-temp-db
+    (let ((sessions (rsr/agent-sessions-test--target-sessions)))
+      (rsr/agent-sessions-test--with-share-sessions sessions
+        (should (equal "Attached other: x"
+                       (rsr/agent-sessions-share-attach "t1" "other" "x" "" "")))
+        (should (equal "No such agent: "
+                       (rsr/agent-sessions-share-attach "t1" "agent" "" "" "")))
+        (should (equal "No such terminal: t9"
+                       (rsr/agent-sessions-share-attach "t1" "terminal" "t9" "" "")))
+        (should (equal '(("other" "x" nil "attachment" nil))
+                       (rsr/agent-sessions-test--attachments "thread-1")))))))
+
 (provide 'agent-sessions-test)
 ;;; agent-sessions-test.el ends here
 

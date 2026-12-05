@@ -332,8 +332,8 @@ visiting it is refreshed from disk.  Signal `user-error' with the message the
 caller prints.  This is what the CLI, the launcher and the workflow share."
   (pcase-let* ((`(,kind . ,target) (rsr/agent-sessions--share-resolve kind target))
                (label (and label (not (string-empty-p label)) label))
-               (path (substring target 5)))
-    (if (and (eq kind 'file) (eq category 'inbox)
+               (path (car (rsr/agent-attachments--file-parts target))))
+    (if (and path (eq kind 'file) (eq category 'inbox)
              (not (string-search "::" target)) (file-regular-p path))
         (progn
           (rsr/agent-sessions--revert-shared-file-buffer path)
