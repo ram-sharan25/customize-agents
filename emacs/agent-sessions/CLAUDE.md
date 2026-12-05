@@ -1399,6 +1399,37 @@ read as files, so listing runs no process; with no home the codebase is asked
 first. An agent or shell is never offered to itself, and a terminal that is not
 running is not offered; `both` (the `A` key) lists agents and shells together.
 
+**The level is what is under the cursor, else the current workspace.**
+`rsr/agent-attachments--level` gives an owner `(KIND . KEY)` with a string key:
+in a terminal that is a member, that session; on a dashboard or working-view
+line the row, folder or workspace (a workspace heading never changes the
+current workspace); in the list, its own owner; anywhere else the current
+workspace, and nil with no workspace alive. Owners are always conses of a symbol
+and a string, the store takes integer ids (`--owner`, `--owner-id` convert).
+`--below` is OWNER, then a workspace's folders and members or a folder's
+members; `--up` is the inverse. `--read-owner` asks workspace, then folder or
+"[the workspace]", then agent or "[the folder]", skipping a step with nothing to
+choose, with the default's workspace and folder preselected.
+
+**A home repository gives rows nobody attached.** `--derived` computes, for a
+workspace with a home, its codebase and a worktree row per linked worktree
+(`.git/worktrees/*/gitdir`), and for a session in a linked worktree that
+worktree; `:id` nil and `:derived` t, never stored, so a restart cannot lose
+them and a named workspace has none. `--collect` is the stored rows plus the
+derived ones, a derived row dropped when a stored attachment has its target.
+Every list and find goes through it; `k`, `l`, `K` and `m` on a derived row
+refuse, and opening one stamps nothing.
+
+**The list is one section buffer for every level.** `rsr/agent-attachments-list`
+draws "*attachments*" from three buffer-locals (owner, kind, category): a section
+per owner of `--below` (the owner's own first), a section per kind in registry
+order, then that owner's inbox. Narrowing to a kind drops the inbox unless the
+category asks for it. Going up, down or narrowing calls the same function again,
+so the buffer, the offer to attach when a narrowed kind is empty, and the
+heading ("agent A1 in folder F in workspace W") have one path. The list's keys
+are `n`, `p` and the other kind letters, which replace Magit's motion keys in
+this buffer; `g` is agenda, so redraw is `G`.
+
 ## Editing
 
 **A schema addition needs the load-time re-migration to be reachable.**

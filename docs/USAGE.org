@@ -91,6 +91,34 @@ Inherited from =magit-section-mode=: =TAB= folds the section at point, =C-TAB= /
 
 Outside the dashboard: =C-c i l= shows the agent you viewed before this one (again to go back); =C-c i r= sends the selected region, with a remark you type, to an agent; =C-c C-l= in a terminal inserts an Org link (composed by Org, pasted without Enter); first store one with =M-x org-store-link= (=C-c l=) on a dashboard row or in a terminal buffer.
 
+* The attachments list
+
+Everything attached at a level, and below it, is one buffer, =*attachments*=
+(=rsr/agent-attachments-mode=, a Magit-section buffer).  A level is a
+workspace, a folder or an agent or shell; the list shows it first, then what
+is in it: a workspace's folders and members, a folder's members.  Under each
+owner the rows are grouped by kind (plan, codebase, worktree, agent, terminal,
+agenda, note, issue, pull request, file, other), then its inbox.  A workspace
+with a home repository always has that codebase and each linked worktree, drawn
+as "(repository)" rows with nothing attached; they cannot be edited.  A
+target that is gone is dimmed and marked "(missing)"; an inbox item shows
+"unread" until it is opened.
+
+| Key        | Does                                                                          |
+|------------+-------------------------------------------------------------------------------|
+| =RET=      | Row: open it (a link in Linear, the app or the browser; a file in this window; a terminal, showing just it).  Level heading: go down into it. |
+| =^= / =>=  | Up a level (agent to folder to workspace) / down into the heading or row's owner. |
+| =p c w a t g n i r f o= | Narrow to that kind (plan, codebase, worktree, agent, terminal, agenda, note, issue, pull request, file, other); again for everything. |
+| =b=        | Narrow to the inbox.                                                          |
+| =k=        | Remove the row (an inbox item: dismiss it); asks first.  The file or link is untouched. |
+| =y=        | Bring an inbox item in: the agent reads it, and it becomes the agent's attachment. |
+| =l= / =K=  | Relabel / change the kind.                                                    |
+| =m=        | Move the row to another workspace, folder or agent.                           |
+| =+=        | Attach something here: press the kind letter, then pick it.                   |
+| =G= / =q=  | Redraw / quit.                                                                |
+
+Asking for a kind with nothing of it at any level offers to attach one.
+
 * Panes and the =C-b= keys
 
 Every keel terminal is shown in a buffer called a pane.  A pane is a real terminal: type into it as usual.  Inside a pane, =C-b= is a prefix (all nine checked in the harness, AC22):
