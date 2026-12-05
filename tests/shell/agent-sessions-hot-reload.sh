@@ -5,6 +5,8 @@
 # `rsr/agent-sessions-reload' does in a running Emacs.  The keel registrar
 # must then be this checkout's, so a reattach moves the member row to the
 # pane's durable key.  `require' alone does not replace a provided feature.
+# The extensions that sit on the dashboard (agent-jump, agent-workflow) are
+# replaced too, when they were loaded.
 source "$(dirname "$0")/../skills/lib.sh"
 source "$repo/tests/emacs.sh"
 
@@ -21,7 +23,7 @@ else
   out=$(cd "$tmp" && HOT_RELOAD_NEW="$repo/emacs/agent-sessions" "$EMACS_BIN" -Q --batch \
     --eval "$TEST_EMACS_ISOLATE" \
     --eval '(progn (setq package-user-dir (getenv "EMACS_PACKAGE_DIR")) (package-initialize))' \
-    -L "$tmp/emacs/agent-sessions" -l agent-sessions \
+    -L "$tmp/emacs/agent-sessions" -l agent-sessions -l agent-jump \
     --eval '(progn
   (fset (quote rsr/agent-keel-group-of) (lambda (&rest _) "g"))
   (rsr/agent-sessions--db)
@@ -31,9 +33,11 @@ else
   (princ (format "version %s\n" (rsr/agent-sessions--meta-get (rsr/agent-sessions--db)
                                                               "schema_version")))
   (dolist (fn (quote (rsr/agent-keel--register rsr/agent-keel--lost-entry
-                      rsr/agent-keel-show)))
-    (princ (format "%s %s\n" fn (if (string-prefix-p (file-truename (getenv "HOT_RELOAD_NEW"))
-                                                     (file-truename (symbol-file fn (quote defun))))
+                      rsr/agent-keel-show rsr/agent-jump--foreign-code-p
+                      rsr/agent-workflow-menu)))
+    (princ (format "%s %s\n" fn (if (and (symbol-file fn (quote defun))
+                                         (string-prefix-p (file-truename (getenv "HOT_RELOAD_NEW"))
+                                                          (file-truename (symbol-file fn (quote defun)))))
                                     "new" "old"))))
   (let ((buf (generate-new-buffer " *pane*")))
     (with-current-buffer buf (setq-local rsr/agent-keel--id "own-1"))
@@ -43,7 +47,8 @@ else
                                          (sqlite-select (rsr/agent-sessions--db)
                                                         "SELECT key FROM members"))))))' 2>&1)
   for line in 'version 4' 'rsr/agent-keel--register new' 'rsr/agent-keel--lost-entry new' \
-              'rsr/agent-keel-show new' 'member ("keel:own-1")'; do
+              'rsr/agent-keel-show new' 'rsr/agent-jump--foreign-code-p new' \
+              'rsr/agent-workflow-menu new' 'member ("keel:own-1")'; do
     grep -qxF -- "$line" <<<"$out" || fail "hot reload: expected '$line'; got: $(tail -n 8 <<<"$out")"
   done
 fi

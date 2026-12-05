@@ -38,6 +38,10 @@ shared things, which call them.")
   '(agent-sessions-spool agent-sessions-keel agent-sessions-keel-layout)
   "The keel backend's features, in load order: the base requires them first.")
 
+(defconst rsr/agent-sessions--extension-modules '(agent-workflow agent-jump)
+  "The features that use the dashboard and are not required by it, in load order.
+They are loaded again only when they were loaded before.")
+
 ;; A `require' of a feature already provided does nothing, so loading this file
 ;; into a running Emacs (the way to try a change) would leave the modules
 ;; stale, and the schema re-run in agent-sessions-db.el would never reach the
@@ -186,13 +190,24 @@ the keel adoption at startup, and starting the Emacs server
 
 ;;;###autoload (autoload 'rsr/agent-sessions-working-view "agent-sessions-display" "Open the working-view dashboard, listing only workspaces in the working view." t)
 
+;; The extensions sit on the dashboard and require it, so they are replaced
+;; last, once the entry and its modules are new: the workflow keys, then the
+;; jump, which requires them.
+(when load-file-name
+  (dolist (extension rsr/agent-sessions--extension-modules)
+    (when (featurep extension)
+      (load (expand-file-name (format "%s.el" extension)
+                              (file-name-directory load-file-name))
+            nil t))))
+
 (defun rsr/agent-sessions-reload ()
   "Load this file again, which loads every module again, in order.
 Loading this file does that itself; this is the command to run for it."
   (interactive)
   (load-file (expand-file-name "agent-sessions.el" rsr/agent-sessions--dir))
-  (message "Reloaded %d agent-sessions files (%d modules, %d of keel, and the entry)"
-           (+ 1 (length rsr/agent-sessions--modules) (length rsr/agent-sessions--backend-modules))
+  (message "Reloaded %d agent-sessions files (%d modules, %d of keel, the entry and any loaded extension)"
+           (+ 1 (length rsr/agent-sessions--modules) (length rsr/agent-sessions--backend-modules)
+              (length (seq-filter #'featurep rsr/agent-sessions--extension-modules)))
            (length rsr/agent-sessions--modules)
            (length rsr/agent-sessions--backend-modules)))
 
