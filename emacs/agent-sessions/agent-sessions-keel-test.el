@@ -2091,6 +2091,44 @@ log row closed by a crash.  The owner must have been listed already."
             (should (eql (plist-get (rsr/agent-keel--recorded "o-lost") :ended) 1))
             (should-not (rsr/agent-keel-test--kills))))))))
 
+(ert-deftest rsr/agent-keel-a-not-running-row-moves-and-r-keeps-its-place ()
+  "M-n / M-p move a not-running row; R hands its place to the new terminal."
+  (rsr/agent-keel-test--with-ghostel
+    (rsr/agent-keel-test--with-fake-owner
+      (cl-letf (((symbol-function 'process-attributes) #'ignore)
+                ((symbol-function 'rsr/agent-sessions--never-saved-p) #'ignore))
+        (rsr/agent-keel-test--with-dashboard
+          (let* ((repo (rsr/agent-keel-test--repo dir))
+                 (live (rsr/agent-keel-test--open repo))
+                 (live-id (buffer-local-value 'rsr/agent-session-id live))
+                 (lost-id (plist-get (rsr/agent-keel-test--lost-agent repo) :id))
+                 (before (rsr/agent-keel-test--row-ids)))
+            (should (equal (sort (copy-sequence before) #'string<)
+                           (sort (list live-id lost-id) #'string<)))
+            (switch-to-buffer rsr/agent-sessions-buffer-name)
+            (rsr/agent-keel-test--goto-row lost-id)
+            (if (equal (car before) lost-id)
+                (rsr/agent-sessions-move-down)
+              (rsr/agent-sessions-move-up))
+            (let ((moved (rsr/agent-keel-test--row-ids)))
+              (should (equal moved (reverse before)))
+              (should (seq-some (lambda (keys) (member "keel:o-lost" keys))
+                                (hash-table-values (rsr/agent-sessions--order-table))))
+              (rsr/agent-keel-test--goto-row lost-id)
+              (rsr/agent-sessions-restore)
+              (rsr/agent-keel-test--run-restart-timers)
+              (let* ((new (alist-get 'id (car (rsr/agent-keel-test--started "o-lost"))))
+                     (pane (rsr/agent-keel--buffer-for-owner-id new))
+                     (pane-id (buffer-local-value 'rsr/agent-session-id pane))
+                     (keys (apply #'append
+                                  (hash-table-values (rsr/agent-sessions--order-table)))))
+                (should pane)
+                (should (member (buffer-name pane) keys))
+                (should-not (member "keel:o-lost" keys))
+                (should (equal (rsr/agent-keel-test--row-ids)
+                               (mapcar (lambda (id) (if (equal id lost-id) pane-id id))
+                                       moved)))))))))))
+
 ;;; R
 
 (defun rsr/agent-keel-test--lost-terminal (owner-id cwd &rest log)

@@ -323,8 +323,7 @@ terminal's owner (\"keel:ID\") or its old terminal id."
     (when (and new-id old-id (not (equal new-id old-id)))
       (let ((new-key (rsr/agent-workspace--session-key
                       (or (gethash new-id rsr/agent-sessions) (list :buffer buf)))))
-        (dolist (old-key (delq nil (list (and (plist-get lost :owner-id)
-                                              (concat "keel:" (plist-get lost :owner-id)))
+        (dolist (old-key (delq nil (list (rsr/agent-keel--owner-key (plist-get lost :owner-id))
                                          old-id)))
           (rsr/agent-sessions--rekey-session old-key new-key)))
       (rsr/agent-sessions--shared-paths-invalidate)
@@ -333,6 +332,10 @@ terminal's owner (\"keel:ID\") or its old terminal id."
                              keys)))
         (when note (rsr/agent-sessions--note-set keys note))
         (when state (rsr/agent-sessions--state-set keys state)))))
+  ;; The row's manual-order slot, too.
+  (when-let* ((owner-id (plist-get lost :owner-id)))
+    (rsr/agent-sessions--order-rename-member (rsr/agent-keel--owner-key owner-id)
+                                             (buffer-name buf)))
   (rsr/agent-sessions--refresh-if-visible))
 
 (defun rsr/agent-sessions--restore-picked (row)

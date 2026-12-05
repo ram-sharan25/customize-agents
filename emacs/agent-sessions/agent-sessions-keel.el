@@ -95,6 +95,10 @@ as a paste: Enter becomes a newline.  This delay makes them two reads."
 
 (define-error 'rsr/agent-keel-error "keel")
 
+(defun rsr/agent-keel--owner-key (owner-id)
+  "Return the durable key \"keel:OWNER-ID\" for OWNER-ID, or nil."
+  (and owner-id (format "keel:%s" owner-id)))
+
 (defvar rsr/agent-keel--instance nil
   "Instance id from the owner's last `list' reply.
 A changed value means the owner restarted; nil means not yet seen.")
@@ -1044,7 +1048,8 @@ Its session has no buffer and the status `not-running'."
                                    :branch nil
                                    :updated-at nil
                                    :last-event nil
-                                   :lost t))))
+                                   :lost t
+                                   :owner-id (plist-get l :owner-id)))))
           rsr/agent-keel--lost))
 
 (defun rsr/agent-keel-gone-pane-p (buf)

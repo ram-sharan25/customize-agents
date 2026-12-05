@@ -363,7 +363,10 @@ session never displaces a slot the user chose; rewriting a group splices the
 visible keys back into the saved list instead of replacing it, so a repo or
 session whose terminal is closed doesn't lose its remembered slot; and
 keys are stable identities (canonical paths, buffer name for a row) rather than
-display labels, which change on a branch checkout. Reordering acts on the flat
+display labels, which change on a branch checkout. A not-running row has no
+buffer, so its key is `keel:<owner-id>`; `R` renames that key to the restarted
+pane's buffer name in every group, so the row comes back where it was placed.
+Reordering acts on the flat
 per-repo list that `--insert-entries` then nests, so moving a *fork* row
 past a sibling of its parent's group may not visibly move it — the nesting wins.
 Manual order is disabled while `s` (recency) is active; those two orderings

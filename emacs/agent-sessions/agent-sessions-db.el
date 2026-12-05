@@ -336,7 +336,7 @@ open log rows of a running Emacs that keel does not own."
                                                 FROM sessions WHERE emacs_sid = ?
                                                ORDER BY id DESC LIMIT 1"
                                           (list id))))
-                     (key (or sid (concat "keel:" owner)))
+                     (key (or sid (rsr/agent-keel--owner-key owner)))
                      (checkout (and cwd (rsr/agent-sessions--checkout cwd))))
           (rsr/agent-sessions--cv-add-member
            cv key

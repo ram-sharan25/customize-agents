@@ -38,7 +38,7 @@ What this repository does not do, what has not been checked, and what is tied to
 
 * Known defects and gaps
 
-- On a not-running (=◌=) row, =R= and =k= work and =RET= prints a message; =M-n= and =M-p= do nothing.  Most other row keys (=SPC=, =t=, =u=, =m=, =e=, =b=, =B=, =D=, =c=, =y=, =a=, =O=) say =No session at point.= or the like, and =F= acts on the enclosing repository heading instead of the row.
+- On a not-running (=◌=) row, =R=, =k=, =M-n= and =M-p= work and =RET= prints a message.  Most other row keys (=SPC=, =t=, =u=, =m=, =e=, =b=, =B=, =D=, =c=, =y=, =a=, =O=) say =No session at point.= or the like, and =F= acts on the enclosing repository heading instead of the row.
 - Loading new code into a running Emacs can skip one-time database steps.  Restart Emacs after an update; that is the supported way.
 - Mail and spawning need Emacs running.  While it is down, =emacs-agent send= and =done= are held in the spool and delivered at the next start, but =spawn=, =ask=, =send-and-wait=, =check=, =wait=, =list=, =worktrees= and =emacs-share= fail, and =agent-launch= (child sessions) exits 2 (AC18).
 - =rsr/agent-sessions-restore-previous= does nothing under keel but print a message; use =R=.

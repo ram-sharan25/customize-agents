@@ -81,7 +81,7 @@ A pane shown twice is kept in its first window only."
        (let ((buf (get-buffer name)))
          (if (not (rsr/agent-keel-pane-p buf))
              name
-           (setq name (concat "keel:" (buffer-local-value 'rsr/agent-keel--id buf)))
+           (setq name (rsr/agent-keel--owner-key (buffer-local-value 'rsr/agent-keel--id buf)))
            (if (member name seen)
                "keel: shown twice"
              (push name seen)
@@ -365,7 +365,9 @@ whose terminal went with the owner, which `rsr/agent-keel--on-kill' detaches."
       (let ((state (rsr/agent-keel--state-rename
                     state
                     (lambda (name)
-                      (if (equal name (concat "keel:" old)) (concat "keel:" new) name))))
+                      (if (equal name (rsr/agent-keel--owner-key old))
+                          (rsr/agent-keel--owner-key new)
+                        name))))
             (print-length nil) (print-level nil))
         (sqlite-execute (rsr/agent-keel--db-ensure) "UPDATE keel_sets SET state = ? WHERE set_id = ?"
                         (list (prin1-to-string state) set))))))

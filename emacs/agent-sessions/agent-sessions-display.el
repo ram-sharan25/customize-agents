@@ -495,7 +495,12 @@ are exactly what the next render will order."
                  (mapcar #'rsr/agent-sessions--folder-key folders)
                  (format "%s" (or (oref section value) "none"))))))
       ('rsr/agent-session-row
-       (let ((session (rsr/agent-sessions--session-for-id (oref section value))))
+       (let* ((id (oref section value))
+              ;; A not-running row is no live session; its entry has one.
+              (session (or (rsr/agent-sessions--session-for-id id)
+                           (plist-get (seq-find (lambda (e) (equal (plist-get e :id) id))
+                                                (plist-get repo :entries))
+                                      :session))))
          (when (and repo session)
            (let* ((folder-id (rsr/agent-sessions--folder-for-session session))
                   (folder (or (rsr/agent-sessions--folder folder-id)
@@ -503,15 +508,15 @@ are exactly what the next render will order."
                   (members (rsr/agent-sessions--folder-entries
                             folder (plist-get repo :entries))))
              (list (rsr/agent-sessions--folder-sessions-scope rkey folder-id)
-                   (mapcar #'rsr/agent-sessions--entry-buffer-name
+                   (mapcar #'rsr/agent-sessions--entry-order-key
                            (if rsr/agent-sessions-sort-by-activity
                                members
                              (rsr/agent-sessions--apply-manual-order
                               (rsr/agent-sessions--folder-sessions-scope
                                rkey folder-id)
-                              #'rsr/agent-sessions--entry-buffer-name
+                              #'rsr/agent-sessions--entry-order-key
                               members)))
-                   (rsr/agent-sessions--session-buffer-name session))))))
+                   (rsr/agent-sessions--session-order-key session))))))
       ('rsr/agent-session-file
        (let* ((row (rsr/agent-sessions--enclosing-section 'rsr/agent-session-row))
               (session (and row (rsr/agent-sessions--session-for-id

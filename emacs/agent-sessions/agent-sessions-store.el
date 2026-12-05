@@ -87,6 +87,19 @@ OLD has but NEW doesn't is gone and is deleted."
                   AND member = ?"
            (append row (list member))))))))
 
+(defun rsr/agent-sessions--order-rename-member (old new)
+  "Give NEW the slot OLD holds in every group, and forget OLD.
+A stale NEW already in a group is dropped there first, so the group keeps
+one slot for it."
+  (maphash
+   (lambda (scope members)
+     (when (member old members)
+       (let ((renamed (mapcar (lambda (m) (if (equal m old) new m))
+                              (if (equal old new) members (remove new members)))))
+         (puthash scope renamed (rsr/agent-sessions--order-table))
+         (rsr/agent-sessions--order-write-group scope members renamed))))
+   (rsr/agent-sessions--order-table)))
+
 (defun rsr/agent-sessions--order-delete-group (scope)
   "Forget SCOPE's manual order entirely."
   (sqlite-execute (rsr/agent-sessions--db)
@@ -150,7 +163,7 @@ point `rsr/agent-sessions--adopt-agent-id' moves it to the id key."
                      (buffer-local-value 'rsr/agent-keel--id buf)))
          (name (rsr/agent-sessions--session-buffer-name session)))
     (delq nil (list (and sid (list "session" sid))
-                    (and owner (list "session" (concat "keel:" owner)))
+                    (and owner (list "session" (rsr/agent-keel--owner-key owner)))
                     (cond (tid (list "session" tid))
                           ((not (string-empty-p name)) (list "session" name)))))))
 

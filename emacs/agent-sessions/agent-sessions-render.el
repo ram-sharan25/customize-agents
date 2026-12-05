@@ -378,6 +378,18 @@ Items whose TIME-FN returns nil (no activity, e.g. empty worktrees) sort last."
 (defun rsr/agent-sessions--entry-buffer-name (entry)
   (rsr/agent-sessions--session-buffer-name (plist-get entry :session)))
 
+(defun rsr/agent-sessions--session-order-key (session)
+  "SESSION's manual-order key: its buffer name.
+A not-running row has no buffer, so it uses `rsr/agent-keel--owner-key',
+the name layouts use; `rsr/agent-sessions--take-lost-place' hands that slot
+to the restarted terminal's buffer."
+  (if (plist-get session :lost)
+      (or (rsr/agent-keel--owner-key (plist-get session :owner-id)) "")
+    (rsr/agent-sessions--session-buffer-name session)))
+
+(defun rsr/agent-sessions--entry-order-key (entry)
+  (rsr/agent-sessions--session-order-key (plist-get entry :session)))
+
 (defun rsr/agent-sessions--sort-entries (entries)
   "Sort ENTRIES by attention bucket, then oldest-first, then buffer name.
 The attention bucket is skipped when `rsr/agent-sessions-sort-by-attention'
@@ -587,7 +599,7 @@ by its keel group, or with its parent (`rsr/agent-sessions--buffer-repo-info')."
                             (rsr/agent-sessions--apply-manual-order
                              (rsr/agent-sessions--sessions-scope
                               (rsr/agent-sessions--repo-key repo) "")
-                             #'rsr/agent-sessions--entry-buffer-name
+                             #'rsr/agent-sessions--entry-order-key
                              (rsr/agent-sessions--sort-entries items))))))
            repos)))
     (if rsr/agent-sessions-sort-by-activity
@@ -671,7 +683,7 @@ reordering still find the group."
              members
            (rsr/agent-sessions--apply-manual-order
             (rsr/agent-sessions--folder-sessions-scope repo-key id)
-            #'rsr/agent-sessions--entry-buffer-name members)))))))
+            #'rsr/agent-sessions--entry-order-key members)))))))
 
 (defun rsr/agent-sessions--refresh ()
   (interactive)
