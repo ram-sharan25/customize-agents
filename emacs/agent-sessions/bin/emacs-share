@@ -6,6 +6,12 @@
 #   emacs-share link linear|pr URL [LABEL]
 #   emacs-share state STATE|--clear
 #   emacs-share folder plans|code PATH
+#   emacs-share history
+#
+# `history' prints what earlier workspaces of this session's workspace's name
+# held, oldest first, one tab-separated line per thing:
+# ENDED, OWNER, KIND, LABEL, TARGET; and "ENDED<TAB>folder NAME" per folder.
+# It prints "No history" when there is none.
 #
 # `file --to ID' attaches the file to another session's row instead of this
 # one's: an exploration child hands its summary to the parent that opened it
@@ -30,6 +36,7 @@ usage() {
     echo "       emacs-share link linear|pr URL [LABEL]"
     echo "       emacs-share state STATE|--clear"
     echo "       emacs-share folder plans|code PATH"
+    echo "       emacs-share history"
   fi
 }
 
@@ -151,6 +158,17 @@ case "$mode" in
     case "$output" in
       Folder*) printf '%s\n' "$output" ;;
       *) die "$output" ;;
+    esac
+    ;;
+
+  history)
+    [ $# -eq 0 ] || { usage >&2; exit 2; }
+
+    need_session
+    output=$(call "(rsr/agent-sessions-share-history \"$(esc "$EMACS_AGENT_SESSION_ID")\" \"$(esc "$agent_session_id")\")")
+    case "$output" in
+      "No Emacs"*) die "$output" ;;
+      *) printf '%s\n' "$output" ;;
     esac
     ;;
 

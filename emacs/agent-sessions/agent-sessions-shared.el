@@ -470,6 +470,26 @@ first; a task may span several repositories, so code folders accumulate."
     (rsr/agent-sessions--session-folder-paths session kind)))
 
 ;;;###autoload
+;;;###autoload
+(defun rsr/agent-sessions-share-history (terminal-id &optional agent-session-id)
+  "The history of the workspace the calling session is in, as text.
+The `emacs-share history' entry point: an agent in a workspace can read what
+earlier workspaces of its name held.  TERMINAL-ID and AGENT-SESSION-ID resolve
+as in `rsr/agent-sessions-share-link'.  One line per thing, oldest workspace
+first: \"ENDED<TAB>OWNER<TAB>KIND<TAB>LABEL<TAB>TARGET\", and a line
+\"ENDED<TAB>folder NAME\" for each folder.  \"No history\" when there is none."
+  (let ((session (rsr/agent-sessions--session-for-share terminal-id agent-session-id)))
+    (if (null session)
+        (if (and agent-session-id (not (string-empty-p agent-session-id)))
+            (format "No Emacs agent session registered for agent id %s" agent-session-id)
+          (format "No Emacs terminal registered for session id %s" terminal-id))
+      (let* ((key (rsr/agent-workspace--session-key session))
+             (member (and key (rsr/agent-workspace--member key)))
+             (workspace (and member (rsr/agent-workspace--get (plist-get member :workspace-id)))))
+        (if workspace
+            (rsr/agent-attachments--history-lines (plist-get workspace :name))
+          "No history")))))
+
 (defun rsr/agent-sessions-share-folder (session-id kind path &optional
                                                   agent-session-id)
   "Register PATH as the KIND folder of the session in terminal SESSION-ID.

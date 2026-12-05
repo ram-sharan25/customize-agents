@@ -9,8 +9,9 @@
   "Run BODY with workspace W current, folder F in it, agents A1 and A2 in F.
 `w' is W's id, `ws' W's owner, `f', `a1' and `a2' the others' owners."
   (declare (indent 0))
-  `(let* ((default-directory (file-name-as-directory (make-temp-file "jump-" t)))
-          (rsr/agent-sessions-db-file (expand-file-name "test.db"))
+  `(let* ((jump-test-root (file-name-as-directory (make-temp-file "jump-" t)))
+          (default-directory jump-test-root)
+          (rsr/agent-sessions-db-file (expand-file-name "test.db" jump-test-root))
           (rsr/agent-sessions--db nil)
           (rsr/agent-sessions--db-failed nil)
           (rsr/agent-workspace-current nil)
@@ -33,7 +34,9 @@
            ,@body)
        (when (get-buffer "*attachments*") (kill-buffer "*attachments*"))
        (when (sqlitep rsr/agent-sessions--db) (sqlite-close rsr/agent-sessions--db))
-       (delete-directory default-directory t))))
+       ;; Not `default-directory': it is buffer-local, and by now another buffer
+       ;; may be current, one whose directory is the repository's.
+       (delete-directory jump-test-root t))))
 
 (defmacro rsr/agent-jump-test--at (owner &rest body)
   "Run BODY with the level at point being OWNER."
@@ -292,3 +295,15 @@
                  (lambda (p &rest _) (setq prompt p) "")))
         (should-error (call-interactively #'rsr/agent-jump-find-plan) :type 'user-error)
         (should (string-match-p "No workspace" prompt))))))
+
+(ert-deftest rsr/agent-jump-history-shows-the-current-names-history ()
+  (rsr/agent-jump-test--with-tree
+    (rsr/agent-attachments--attach ws 'plan "file:/zz/past/" "Past plan")
+    (rsr/agent-workspace--end w)
+    (setq rsr/agent-workspace-current (rsr/agent-workspace--create "W"))
+    (unwind-protect
+        (progn
+          (rsr/agent-jump-history)
+          (with-current-buffer "*attachments: history*"
+            (should (string-match-p "Past plan" (buffer-string)))))
+      (when (get-buffer "*attachments: history*") (kill-buffer "*attachments: history*")))))

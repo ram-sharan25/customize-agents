@@ -918,6 +918,10 @@ that keeps the row's label and read state: since schema 4 a link is a plain
 attachment of the session (`issue` or `pr`), and attaching the same thing
 again keeps the label it has. A new URL adds a new row.
 
+`emacs-share history` prints what earlier workspaces of the caller's
+workspace name held (see "History is the list over a name's ended
+workspaces").
+
 `emacs-share state STATE|--clear` sets the session's workflow state, the same
 field `t` cycles. The middle of `rsr/agent-sessions-states` is the
 issue-workflow skill's phases, so an agent running it reports each transition
@@ -1379,6 +1383,23 @@ so the buffer, the offer to attach when a narrowed kind is empty, and the
 heading ("agent A1 in folder F in workspace W") have one path. The list's keys
 are `n`, `p` and the other kind letters, which replace Magit's motion keys in
 this buffer; `g` is agenda, so redraw is `G`.
+
+**History is the list over a name's ended workspaces.** A workspace's past is
+kept by name, never by id (a new "W" starts empty, and two ended "W"s are two
+sections). `rsr/agent-attachments-history` draws `*attachments: history*` in
+`rsr/agent-attachments-history-mode`, a child of the list mode with two more keys
+(`a` attaches the row at point to the current workspace again as a plain
+attachment, leaving the history row; `D` asks, then `rsr/agent-workspace--history-clear`
+removes the ended workspaces of that name, their folders and rows). The list
+commands that edit, move or change level check `rsr/agent-attachments--history`
+and say "Not in history", so one keymap serves both buffers; kind narrowing and
+the inbox filter work. An ended workspace's folders are drawn even when empty
+(each a section, "nothing attached"), and `emacs-share history` prints a
+`folder NAME` line for each, so an empty folder is not lost to the reader. The
+text an agent reads (`rsr/agent-sessions-share-history`, which resolves the
+caller as the other share functions do and takes its workspace's current name)
+is one tab-separated line per row, oldest workspace first, built by
+`rsr/agent-attachments--history-lines` beside the buffer.
 
 ## Editing
 

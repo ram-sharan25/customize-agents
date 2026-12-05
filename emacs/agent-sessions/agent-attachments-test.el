@@ -1257,3 +1257,193 @@ agent A2 (\"sid2\") in F; `f' is F's owner, `a1' and `a2' the agents' owners."
           (let ((rows (rsr/agent-attachments--collect (list owner))))
             (should (= 1 (length rows)))
             (should-not (seq-some (lambda (r) (eq 'worktree (plist-get r :kind))) rows))))))))
+
+;;;; History
+
+(defmacro rsr/agent-attachments-test--with-history (&rest body)
+  "Run BODY after workspace \"A\" ended with things in it and a new \"A\" began.
+`old' is the id of the ended workspace, `w' of the new one, `f' the old
+folder F with a row, `empty' the old empty folder E, `a1' the ended agent."
+  (declare (indent 0))
+  `(rsr/agent-attachments-test--with-db
+     (let* ((old w)
+            (ws (rsr/agent-attachments--owner 'workspace old))
+            (f (rsr/agent-attachments-test--folder old))
+            (empty (progn
+                     (sqlite-execute (rsr/agent-sessions--db)
+                                     (format "INSERT INTO %s (workspace_id, name) VALUES (?, 'E')"
+                                             rsr/agent-workspace--folders-table)
+                                     (list old))
+                     (rsr/agent-attachments--owner
+                      'folder (caar (sqlite-select (rsr/agent-sessions--db)
+                                                   "SELECT last_insert_rowid()")))))
+            (a1 s)
+            (rsr/agent-workspace-current nil))
+       (ignore empty)
+       (rsr/agent-attachments--attach ws 'plan "file:/zz/old-ws-plan/" "Old workspace plan")
+       (rsr/agent-attachments--attach f 'plan "file:/zz/old-folder-plan/" "Old folder plan")
+       (rsr/agent-attachments--attach a1 'other "https://example.invalid/old" "Old agent link")
+       (rsr/agent-attachments--attach a1 'file "file:/zz/old-report.txt" "Old report" 'inbox "sender")
+       (rsr/agent-workspace--end old)
+       (let* ((w (rsr/agent-workspace--create "A"))
+              (rsr/agent-workspace-current w))
+         (unwind-protect (progn ,@body)
+           (when (get-buffer "*attachments: history*") (kill-buffer "*attachments: history*")))))))
+
+(defun rsr/agent-attachments-test--history-text ()
+  (with-current-buffer "*attachments: history*"
+    (buffer-substring-no-properties (point-min) (point-max))))
+
+(defun rsr/agent-attachments-test--history-press (key)
+  (with-current-buffer "*attachments: history*"
+    (let ((command (key-binding (kbd key))))
+      (should (commandp command))
+      (call-interactively command))))
+
+(defun rsr/agent-attachments-test--history-goto (regexp)
+  (with-current-buffer "*attachments: history*"
+    (goto-char (point-min))
+    (should (re-search-forward regexp nil t))
+    (beginning-of-line)))
+
+(ert-deftest rsr/agent-attachments-history-shows-the-old-rows-by-workspace-owner-and-kind ()
+  (rsr/agent-attachments-test--with-history
+    (rsr/agent-attachments-history "A")
+    (let ((text (rsr/agent-attachments-test--history-text)))
+      (should (string-match-p "History of A" text))
+      (should (string-match-p "ended 20[0-9][0-9]-" text))
+      (dolist (label '("Old workspace plan" "Old folder plan" "Old agent link" "Old report"))
+        (should (string-match-p label text)))
+      ;; By owner, then kind; the inbox row is shown as it was left.
+      (should (< (string-match "Old workspace plan" text) (string-match "Old folder plan" text)))
+      (should (< (string-match "Old folder plan" text) (string-match "Old agent link" text)))
+      (should (string-match-p "folder F" text))
+      (should (string-match-p "Old report.*unread" text))
+      ;; An empty folder is a section too, though nothing is in it.
+      (should (string-match-p "folder E" text))
+      ;; The new workspace of that name starts empty.
+      (should-not (rsr/agent-attachments--rows
+                   (list (rsr/agent-attachments--owner 'workspace w)))))
+    (should (equal "A" (buffer-local-value 'rsr/agent-attachments--history
+                                           (get-buffer "*attachments: history*"))))
+    ;; Another generation ends: newest first.
+    (rsr/agent-attachments--attach (rsr/agent-attachments--owner 'workspace w)
+                                   'plan "file:/zz/second-gen/" "Second generation")
+    (rsr/agent-workspace--end w)
+    (rsr/agent-workspace--create "A")
+    (rsr/agent-attachments-history "A")
+    (let ((text (rsr/agent-attachments-test--history-text)))
+      (should (< (string-match "Second generation" text) (string-match "Old workspace plan" text))))))
+
+(ert-deftest rsr/agent-attachments-history-folders-survive-a-restart-and-leave-the-live-tree ()
+  (rsr/agent-attachments-test--with-history
+    (sqlite-close (rsr/agent-sessions--db))
+    (setq rsr/agent-sessions--db nil)
+    (should-not (rsr/agent-attachments--folder-ids w))
+    (should (= 2 (length (rsr/agent-attachments--history-folders "A"))))
+    (rsr/agent-attachments-history "A")
+    (should (string-match-p "folder E" (rsr/agent-attachments-test--history-text)))
+    (cl-letf (((symbol-function 'y-or-n-p) (lambda (_) t)))
+      (rsr/agent-attachments-test--history-press "D"))
+    (should-not (rsr/agent-attachments--history-folders "A"))))
+
+(ert-deftest rsr/agent-attachments-history-a-attaches-one-again-to-the-current-workspace ()
+  (rsr/agent-attachments-test--with-history
+    (rsr/agent-attachments-history "A")
+    (rsr/agent-attachments-test--history-goto "Old folder plan")
+    (let (message-text)
+      (cl-letf (((symbol-function 'message) (lambda (fmt &rest args) (setq message-text (apply #'format fmt args)))))
+        (rsr/agent-attachments-test--history-press "a"))
+      (should (string-match-p "attached again" message-text)))
+    (let ((rows (rsr/agent-attachments--rows (list (rsr/agent-attachments--owner 'workspace w)))))
+      (should (= 1 (length rows)))
+      (should (equal "file:/zz/old-folder-plan/" (plist-get (car rows) :target)))
+      (should (equal "Old folder plan" (plist-get (car rows) :label)))
+      (should (eq 'plan (plist-get (car rows) :kind))))
+    ;; The old one is still history; and on nothing, or with no workspace, it refuses.
+    (should (= 4 (length (rsr/agent-attachments--history "A"))))
+    (with-current-buffer "*attachments: history*" (goto-char (point-min)))
+    (should-error (rsr/agent-attachments-test--history-press "a") :type 'user-error)
+    (rsr/agent-attachments-test--history-goto "Old report")
+    (let ((rsr/agent-workspace-current nil))
+      (should-error (rsr/agent-attachments-test--history-press "a") :type 'user-error))))
+
+(ert-deftest rsr/agent-attachments-history-D-clears-one-name-only ()
+  (rsr/agent-attachments-test--with-history
+    (let* ((v (rsr/agent-workspace--create "V"))
+           (owner (rsr/agent-attachments--owner 'workspace v)))
+      (rsr/agent-attachments--attach owner 'plan "file:/zz/v/" "V plan")
+      (rsr/agent-workspace--end v)
+      (rsr/agent-attachments-history "A")
+      (let (asked)
+        ;; Declining keeps everything.
+        (cl-letf (((symbol-function 'y-or-n-p) (lambda (p) (setq asked p) nil)))
+          (rsr/agent-attachments-test--history-press "D"))
+        (should (equal "Clear the history of A? " asked))
+        (should (rsr/agent-attachments--history "A"))
+        (cl-letf (((symbol-function 'y-or-n-p) (lambda (_) t)))
+          (rsr/agent-attachments-test--history-press "D")))
+      (should-not (rsr/agent-attachments--history "A"))
+      (should (= 1 (length (rsr/agent-attachments--history "V"))))
+      (should (string-match-p "No history" (rsr/agent-attachments-test--history-text)))
+      ;; The live workspace A is untouched.
+      (should (rsr/agent-workspace--by-name "A")))))
+
+(ert-deftest rsr/agent-attachments-history-open-and-refusals ()
+  (rsr/agent-attachments-test--with-history
+    (rsr/agent-attachments-history "A")
+    (let (opened)
+      (cl-letf (((symbol-function 'rsr/agent-attachments--open)
+                 (lambda (row) (push (plist-get row :target) opened) t)))
+        (rsr/agent-attachments-test--history-goto "Old agent link")
+        (rsr/agent-attachments-test--history-press "RET"))
+      (should (equal '("https://example.invalid/old") opened)))
+    (rsr/agent-attachments-test--history-goto "Old agent link")
+    (dolist (key '("k" "l" "K" "m" "+" "^"))
+      (should (equal "Not in history"
+                     (cadr (should-error (rsr/agent-attachments-test--history-press key)
+                                         :type 'user-error)))))
+    (with-current-buffer "*attachments: history*"
+      (should (derived-mode-p 'rsr/agent-attachments-mode))
+      (should (eq 'rsr/agent-attachments-history-add (key-binding (kbd "a"))))
+      (should (eq 'rsr/agent-attachments-history-clear (key-binding (kbd "D"))))
+      (should (eq 'quit-window (key-binding (kbd "q")))))))
+
+(ert-deftest rsr/agent-attachments-history-share-history-of-the-callers-workspace ()
+  (rsr/agent-attachments-test--with-history
+    (let ((session (list :buffer nil :agent-session-id "new-agent")))
+      (rsr/agent-workspace--member-set "new-agent" w)
+      (cl-letf (((symbol-function 'rsr/agent-sessions--session-for-share)
+                 (lambda (terminal agent)
+                   (and (equal terminal "t1") (equal agent "new-agent") session))))
+        (let* ((out (rsr/agent-sessions-share-history "t1" "new-agent"))
+               (lines (split-string out "\n" t)))
+          ;; One line per row, tab separated: ENDED OWNER KIND LABEL TARGET.
+          (let ((plan (seq-find (lambda (l) (string-search "Old folder plan" l)) lines)))
+            (should plan)
+            (let ((fields (split-string plan "\t")))
+              (should (= 5 (length fields)))
+              (should (string-match-p "\\`20[0-9][0-9]-" (nth 0 fields)))
+              (should (equal "folder F" (nth 1 fields)))
+              (should (equal "plan" (nth 2 fields)))
+              (should (equal "Old folder plan" (nth 3 fields)))
+              (should (equal "file:/zz/old-folder-plan/" (nth 4 fields)))))
+          (should (seq-find (lambda (l) (string-match-p "\tagent .*\tother\tOld agent link\t" l)) lines))
+          ;; Folders are listed, empty or not.
+          (should (seq-find (lambda (l) (string-match-p "\tfolder E\\'" l)) lines))
+          (should (seq-find (lambda (l) (string-match-p "\tfolder F\\'" l)) lines))
+          ;; Oldest workspace first: add a second generation.
+          (rsr/agent-attachments--attach (rsr/agent-attachments--owner 'workspace w)
+                                         'plan "file:/zz/gen2/" "Gen two")
+          (rsr/agent-workspace--end w)
+          (rsr/agent-workspace--create "A")
+          (rsr/agent-workspace--member-set "new-agent" (plist-get (rsr/agent-workspace--by-name "A") :id))
+          (let ((out (rsr/agent-sessions-share-history "t1" "new-agent")))
+            (should (< (string-match "Old workspace plan" out) (string-match "Gen two" out))))))
+      ;; No history for a workspace with none; an unknown terminal is told so.
+      (rsr/agent-workspace--history-clear "A")
+      (cl-letf (((symbol-function 'rsr/agent-sessions--session-for-share)
+                 (lambda (terminal _) (and (equal terminal "t1") session))))
+        (should (equal "No history" (rsr/agent-sessions-share-history "t1" "")))
+        (should (string-match-p "No Emacs terminal registered"
+                                (rsr/agent-sessions-share-history "nope" "")))))))

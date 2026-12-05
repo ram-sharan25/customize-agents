@@ -1112,6 +1112,9 @@ KIND is a registry kind, or `both' for an agent or a shell."
 (defvar-local rsr/agent-attachments--category nil
   "The category the list is narrowed to (`attachment' or `inbox'), or nil for both.")
 
+(defvar-local rsr/agent-attachments--history nil
+  "The workspace name whose history this buffer lists, or nil in a list of a level.")
+
 (defvar rsr/agent-attachments--entries nil
   "The live entries read for the list being drawn, or nil between draws.")
 
@@ -1228,6 +1231,12 @@ workspace; nil for a workspace or a session that is no member."
                     key)))
     (format "%s %s" (if shell "shell" "agent") title)))
 
+(defun rsr/agent-attachments--folder-name (id)
+  "The name of folder ID, in a live or an ended workspace, or nil."
+  (caar (sqlite-select (rsr/agent-sessions--db)
+                       (format "SELECT name FROM %s WHERE id = ?" rsr/agent-workspace--folders-table)
+                       (list id))))
+
 (defun rsr/agent-attachments--owner-name (owner)
   "OWNER named alone: \"workspace W\", \"folder F\", \"agent TITLE\"."
   (pcase (car owner)
@@ -1235,10 +1244,9 @@ workspace; nil for a workspace or a session that is no member."
                         (or (plist-get (rsr/agent-workspace--get (rsr/agent-attachments--owner-id owner))
                                        :name)
                             (cdr owner))))
-    ('folder (format "folder %s"
-                     (or (plist-get (rsr/agent-sessions--folder (rsr/agent-attachments--owner-id owner))
-                                    :name)
-                         (cdr owner))))
+    ('folder (format "folder %s" (or (rsr/agent-attachments--folder-name
+                                     (rsr/agent-attachments--owner-id owner))
+                                    (cdr owner))))
     (_ (rsr/agent-attachments--session-name (cdr owner)))))
 
 (defun rsr/agent-attachments--owner-description (owner)
@@ -1425,14 +1433,16 @@ letter narrows to that kind (again for all), \\[rsr/agent-attachments-inbox] to 
     (magit-insert-section (rsr/agent-attachments-row row)
       (insert (rsr/agent-attachments--row-text row) "\n"))))
 
-(defun rsr/agent-attachments--insert-owner (owner rows kind-filter show-attachments show-inbox)
-  "Insert OWNER's section: a section per kind in registry order, then its inbox."
+(defun rsr/agent-attachments--insert-owner (owner rows kind-filter show-attachments show-inbox
+                                                  &optional always)
+  "Insert OWNER's section: a section per kind in registry order, then its inbox.
+With ALWAYS, an owner with nothing still gets its heading."
   (let ((mine (seq-filter (lambda (r) (equal owner (rsr/agent-attachments--row-owner r))) rows)))
     (let ((plain (and show-attachments
                       (seq-filter (lambda (r) (eq (plist-get r :category) 'attachment)) mine)))
           (inbox (and show-inbox
                       (seq-filter (lambda (r) (eq (plist-get r :category) 'inbox)) mine))))
-      (when (or plain inbox)
+      (when (or plain inbox always)
         (magit-insert-section (rsr/agent-attachments-owner owner)
           (magit-insert-heading (propertize (rsr/agent-attachments--owner-name owner)
                                             'face 'magit-section-heading))
@@ -1445,6 +1455,7 @@ letter narrows to that kind (again for all), \\[rsr/agent-attachments-inbox] to 
                     (propertize (format "  %s (%d)" (plist-get kind :label) (length of-kind))
                                 'face 'magit-section-secondary-heading))
                   (rsr/agent-attachments--insert-rows of-kind)))))
+          (unless (or plain inbox) (insert "  (nothing attached)\n"))
           (when inbox
             (magit-insert-section (rsr/agent-attachments-kind (cons owner 'inbox))
               (magit-insert-heading
@@ -1462,7 +1473,13 @@ letter narrows to that kind (again for all), \\[rsr/agent-attachments-inbox] to 
 
 (defun rsr/agent-attachments--redraw ()
   "Draw the list buffer from its owner, kind and category.
-Return the rows drawn."
+Return the rows drawn.  A history buffer draws its history."
+  (if rsr/agent-attachments--history
+      (rsr/agent-attachments--history-redraw)
+    (rsr/agent-attachments--redraw-level)))
+
+(defun rsr/agent-attachments--redraw-level ()
+  "Draw the list of a level."
   (let* ((inhibit-read-only t)
          (rsr/agent-attachments--entries (rsr/agent-sessions--live-entries))
          (kind rsr/agent-attachments--kind)
@@ -1536,6 +1553,10 @@ With nothing of KIND at any level, offer to attach one to OWNER."
 (defun rsr/agent-attachments--row-title (row)
   (or (plist-get row :label) (plist-get row :target)))
 
+(defun rsr/agent-attachments--not-in-history ()
+  "Signal that a key does not apply in a history buffer."
+  (when rsr/agent-attachments--history (user-error "Not in history")))
+
 (defun rsr/agent-attachments-redraw ()
   "Draw the attachments list again."
   (interactive)
@@ -1544,6 +1565,7 @@ With nothing of KIND at any level, offer to attach one to OWNER."
 (defun rsr/agent-attachments-up ()
   "Go up a level: from an agent to its folder or workspace, from a folder to its workspace."
   (interactive)
+  (rsr/agent-attachments--not-in-history)
   (if-let ((up (rsr/agent-attachments--up rsr/agent-attachments--owner)))
       (rsr/agent-attachments-list up rsr/agent-attachments--kind rsr/agent-attachments--category)
     (user-error "Already at the top of the workspace")))
@@ -1551,6 +1573,7 @@ With nothing of KIND at any level, offer to attach one to OWNER."
 (defun rsr/agent-attachments-down ()
   "Go down into the level heading at point, or the owner of the row at point."
   (interactive)
+  (rsr/agent-attachments--not-in-history)
   (let ((owner (or (rsr/agent-attachments--section-value 'rsr/agent-attachments-owner)
                    (when-let ((row (rsr/agent-attachments--section-value 'rsr/agent-attachments-row)))
                      (rsr/agent-attachments--row-owner row)))))
@@ -1565,15 +1588,19 @@ With nothing of KIND at any level, offer to attach one to OWNER."
         (when (rsr/agent-attachments--open row)
           (when (buffer-live-p buf)
             (with-current-buffer buf (rsr/agent-attachments--redraw)))))
-    (if (rsr/agent-attachments--section-value 'rsr/agent-attachments-owner)
+    (if (and (not rsr/agent-attachments--history)
+             (rsr/agent-attachments--section-value 'rsr/agent-attachments-owner))
         (rsr/agent-attachments-down)
       (magit-section-toggle (magit-current-section)))))
 
 (defun rsr/agent-attachments--narrow (kind)
   "Narrow the list to KIND, or back to every kind when it already is."
-  (rsr/agent-attachments-list rsr/agent-attachments--owner
-                              (unless (eq kind rsr/agent-attachments--kind) kind)
-                              (and (eq rsr/agent-attachments--category 'inbox) 'inbox)))
+  (if rsr/agent-attachments--history
+      (progn (setq rsr/agent-attachments--kind (unless (eq kind rsr/agent-attachments--kind) kind))
+             (rsr/agent-attachments--redraw))
+    (rsr/agent-attachments-list rsr/agent-attachments--owner
+                                (unless (eq kind rsr/agent-attachments--kind) kind)
+                                (and (eq rsr/agent-attachments--category 'inbox) 'inbox))))
 
 (dolist (kind rsr/agent-attachments-kinds)
   (let ((name (plist-get kind :kind)))
@@ -1585,13 +1612,19 @@ With nothing of KIND at any level, offer to attach one to OWNER."
 (defun rsr/agent-attachments-inbox ()
   "Narrow the attachments list to the inbox, or back to everything."
   (interactive)
-  (rsr/agent-attachments-list rsr/agent-attachments--owner nil
-                              (unless (eq rsr/agent-attachments--category 'inbox) 'inbox)))
+  (if rsr/agent-attachments--history
+      (progn (setq rsr/agent-attachments--kind nil
+                   rsr/agent-attachments--category
+                   (unless (eq rsr/agent-attachments--category 'inbox) 'inbox))
+             (rsr/agent-attachments--redraw))
+    (rsr/agent-attachments-list rsr/agent-attachments--owner nil
+                                (unless (eq rsr/agent-attachments--category 'inbox) 'inbox))))
 
 (defun rsr/agent-attachments-remove ()
   "Remove the attachment at point, after asking; an inbox item is dismissed.
 The thing it points at is untouched."
   (interactive)
+  (rsr/agent-attachments--not-in-history)
   (let* ((row (rsr/agent-attachments--editable-row-at-point))
          (inbox (eq (plist-get row :category) 'inbox)))
     (when (y-or-n-p (format "%s %s from %s? " (if inbox "Dismiss" "Remove")
@@ -1608,6 +1641,7 @@ The thing it points at is untouched."
 of this level, unread first.  It asks which agent should read it unless the
 item is its own session's."
   (interactive)
+  (rsr/agent-attachments--not-in-history)
   (let* ((at (ignore-errors (rsr/agent-attachments--row-at-point)))
          (row (if (and at (eq (plist-get at :category) 'inbox))
                   at
@@ -1633,6 +1667,7 @@ item is its own session's."
 (defun rsr/agent-attachments-relabel ()
   "Change the label of the attachment at point."
   (interactive)
+  (rsr/agent-attachments--not-in-history)
   (let* ((row (rsr/agent-attachments--editable-row-at-point))
          (label (string-trim (read-string "Label: " (plist-get row :label)))))
     (rsr/agent-attachments--set (plist-get row :id) 'label (unless (string-empty-p label) label))
@@ -1641,6 +1676,7 @@ item is its own session's."
 (defun rsr/agent-attachments-rekind ()
   "Change the kind of the attachment at point."
   (interactive)
+  (rsr/agent-attachments--not-in-history)
   (let* ((row (rsr/agent-attachments--editable-row-at-point))
          (labels (mapcar (lambda (k) (cons (plist-get k :label) (plist-get k :kind)))
                          rsr/agent-attachments-kinds))
@@ -1652,6 +1688,7 @@ item is its own session's."
 (defun rsr/agent-attachments-move-row ()
   "Move the attachment at point to another workspace, folder or agent."
   (interactive)
+  (rsr/agent-attachments--not-in-history)
   (let* ((row (rsr/agent-attachments--editable-row-at-point))
          (owner (rsr/agent-attachments--read-owner (rsr/agent-attachments--row-owner row))))
     (rsr/agent-attachments--move (plist-get row :id) owner)
@@ -1660,6 +1697,7 @@ item is its own session's."
 (defun rsr/agent-attachments-attach-here ()
   "Attach something to this level: ask for its kind by letter, then pick it."
   (interactive)
+  (rsr/agent-attachments--not-in-history)
   (let* ((keys (mapconcat (lambda (k) (plist-get k :key)) rsr/agent-attachments-kinds ""))
          (key (char-to-string (read-char-choice (format "Attach kind [%s]: " keys)
                                                 (string-to-list keys))))
@@ -1688,6 +1726,150 @@ item is its own session's."
   (keymap-set map "+" #'rsr/agent-attachments-attach-here)
   (keymap-set map "G" #'rsr/agent-attachments-redraw)
   (keymap-set map "q" #'quit-window))
+
+;;;; History
+
+;; A workspace that ended keeps its folders and things as the history of its
+;; name; a new workspace of that name starts empty.  This lists what the ended
+;; ones held, newest first, and lets one thing be attached again.
+
+(defun rsr/agent-attachments--history-folders (name)
+  "The folders of the ended workspaces named NAME, as (WORKSPACE-ID FOLDER-ID NAME)."
+  (sqlite-select (rsr/agent-sessions--db)
+                 (format "SELECT f.workspace_id, f.id, f.name FROM %s f
+                           JOIN workspaces w ON w.id = f.workspace_id
+                          WHERE w.name = ? AND w.ended_at IS NOT NULL ORDER BY f.id"
+                         rsr/agent-workspace--folders-table)
+                 (list name)))
+
+(defun rsr/agent-attachments--ended-date (workspace)
+  "When WORKSPACE ended, as \"YYYY-MM-DD HH:MM\"."
+  (format-time-string "%Y-%m-%d %H:%M"
+                      (string-to-number (format "%s" (plist-get workspace :ended-at)))))
+
+(defun rsr/agent-attachments--history-owners (workspace rows folders)
+  "The owners of ended WORKSPACE, in order: itself, its FOLDERS, then the
+sessions ROWS name, each once.  FOLDERS are (WORKSPACE-ID FOLDER-ID NAME)."
+  (let ((id (plist-get workspace :id)) owners)
+    (push (rsr/agent-attachments--owner 'workspace id) owners)
+    (dolist (folder folders)
+      (when (eql id (nth 0 folder))
+        (push (rsr/agent-attachments--owner 'folder (nth 1 folder)) owners)))
+    (dolist (row rows)
+      (when (eql id (plist-get row :workspace-id))
+        (cl-pushnew (rsr/agent-attachments--row-owner row) owners :test #'equal)))
+    (nreverse owners)))
+
+(defun rsr/agent-attachments--history-redraw ()
+  "Draw the history buffer: the ended workspaces of its name, newest first."
+  (let* ((inhibit-read-only t)
+         (name rsr/agent-attachments--history)
+         (kind rsr/agent-attachments--kind)
+         (category rsr/agent-attachments--category)
+         (workspaces (rsr/agent-workspace--history name))
+         (rows (seq-filter (lambda (r) (or (null kind) (eq kind (plist-get r :kind))))
+                           (rsr/agent-attachments--history name)))
+         (folders (rsr/agent-attachments--history-folders name))
+         (rsr/agent-attachments--entries (rsr/agent-sessions--live-entries))
+         (line (line-number-at-pos)))
+    (erase-buffer)
+    (magit-insert-section (rsr/agent-attachments-root)
+      (magit-insert-heading
+        (propertize (format "History of %s%s%s" name
+                            (if kind (format "  [%s]" (plist-get (rsr/agent-attachments--kind kind) :label)) "")
+                            (if (eq category 'inbox) "  [inbox]" ""))
+                    'face 'magit-section-heading))
+      (if (null workspaces)
+          (insert "No history\n")
+        (dolist (workspace workspaces)
+          (magit-insert-section (rsr/agent-attachments-workspace (plist-get workspace :id))
+            (magit-insert-heading
+              (propertize (format "ended %s" (rsr/agent-attachments--ended-date workspace))
+                          'face 'magit-section-secondary-heading))
+            (dolist (owner (rsr/agent-attachments--history-owners workspace rows folders))
+              (rsr/agent-attachments--insert-owner
+               owner rows kind (not (eq category 'inbox))
+               (or (eq category 'inbox) (and (null category) (null kind)))
+               (and (eq (car owner) 'folder) (null kind))))
+            (insert "\n")))))
+    (goto-char (point-min))
+    (forward-line (1- line))
+    rows))
+
+(define-derived-mode rsr/agent-attachments-history-mode rsr/agent-attachments-mode "Attachments-History"
+  "Major mode listing what ended workspaces of one name held.
+It is the attachments list over the past: \\<rsr/agent-attachments-history-mode-map>\\[rsr/agent-attachments-visit] opens a row, \\[rsr/agent-attachments-history-add] attaches it again to
+the current workspace, \\[rsr/agent-attachments-history-clear] clears the history of the name, and the keys that edit or move
+say \"Not in history\".")
+
+(defun rsr/agent-attachments-history-add ()
+  "Attach the row at point to the current workspace again; the history keeps it."
+  (interactive)
+  (let ((row (rsr/agent-attachments--row-at-point))
+        (owner (or (rsr/agent-attachments--current-owner) (user-error "No workspace"))))
+    (rsr/agent-attachments--attach owner (plist-get row :kind) (plist-get row :target)
+                                   (plist-get row :label))
+    (message "%s attached again to %s" (rsr/agent-attachments--row-title row)
+             (rsr/agent-attachments--owner-description owner))))
+
+(defun rsr/agent-attachments-history-clear ()
+  "Clear the history of this buffer's name, after asking.  Live workspaces are untouched."
+  (interactive)
+  (let ((name rsr/agent-attachments--history))
+    (when (y-or-n-p (format "Clear the history of %s? " name))
+      (rsr/agent-workspace--history-clear name)
+      (rsr/agent-attachments--redraw)
+      (message "History of %s cleared" name))))
+
+(keymap-set rsr/agent-attachments-history-mode-map "a" #'rsr/agent-attachments-history-add)
+(keymap-set rsr/agent-attachments-history-mode-map "D" #'rsr/agent-attachments-history-clear)
+
+(defun rsr/agent-attachments-history (name)
+  "List what ended workspaces named NAME held, newest first, in \"*attachments: history*\".
+By ended workspace, owner and kind, with its folders even when empty.  RET
+opens a row, a attaches it to the current workspace again, D clears the
+history of NAME."
+  (interactive (list (plist-get (rsr/agent-workspace--get (rsr/agent-workspace--require-current)) :name)))
+  (let ((buf (get-buffer-create "*attachments: history*")))
+    (with-current-buffer buf
+      (unless (derived-mode-p 'rsr/agent-attachments-history-mode)
+        (rsr/agent-attachments-history-mode))
+      (unless (equal name rsr/agent-attachments--history) (goto-char (point-min)))
+      (setq rsr/agent-attachments--history name
+            rsr/agent-attachments--owner nil
+            rsr/agent-attachments--kind nil
+            rsr/agent-attachments--category nil)
+      (rsr/agent-attachments--redraw))
+    (pop-to-buffer-same-window buf)))
+
+(defun rsr/agent-attachments--history-lines (name)
+  "The history of NAME as tab-separated lines, oldest workspace first, in a string.
+Each ended workspace gives a line \"ENDED<TAB>folder NAME\" per folder, then a
+line \"ENDED<TAB>OWNER<TAB>KIND<TAB>LABEL<TAB>TARGET\" per row; \"No history\"
+when there is none."
+  (let* ((workspaces (reverse (rsr/agent-workspace--history name)))
+         (rows (rsr/agent-attachments--history name))
+         (folders (rsr/agent-attachments--history-folders name))
+         (rsr/agent-attachments--entries (rsr/agent-sessions--live-entries))
+         (clean (lambda (text) (replace-regexp-in-string "[\t\n\r]+" " " (or text ""))))
+         lines)
+    (dolist (workspace workspaces)
+      (let ((ended (rsr/agent-attachments--ended-date workspace))
+            (id (plist-get workspace :id)))
+        (dolist (folder folders)
+          (when (eql id (nth 0 folder))
+            (push (format "%s\tfolder %s" ended (funcall clean (nth 2 folder))) lines)))
+        (dolist (row (seq-filter (lambda (r) (eql id (plist-get r :workspace-id))) rows))
+          (push (mapconcat #'identity
+                           (list ended
+                                 (funcall clean (rsr/agent-attachments--owner-name
+                                                 (rsr/agent-attachments--row-owner row)))
+                                 (symbol-name (plist-get row :kind))
+                                 (funcall clean (plist-get row :label))
+                                 (funcall clean (plist-get row :target)))
+                           "\t")
+                lines))))
+    (if lines (mapconcat #'identity (nreverse lines) "\n") "No history")))
 
 (provide 'agent-attachments)
 ;;; agent-attachments.el ends here
