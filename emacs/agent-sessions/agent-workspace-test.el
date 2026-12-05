@@ -1028,6 +1028,53 @@ The fixture's own handle is closed before BODY, as a previous Emacs leaves it."
           (should (equal rows (rsr/agent-workspace-test--rows db)))
           (should (= 1 (length (rsr/agent-workspace-test--backups rsr/agent-sessions-db-file)))))))))
 
+(ert-deftest rsr/agent-workspace-changeover-carries-notes-and-manual-order ()
+  "A note on a repository heading and the user's M-n/M-p order go with the group."
+  (rsr/agent-workspace-test--with-v3
+      "INSERT INTO notes VALUES ('repo', '@ROOT@', 'REPO NOTE', 5);
+INSERT INTO notes VALUES ('repo', rtrim('@ROOT@', '/'), 'SECOND SPELLING', 9);
+INSERT INTO notes VALUES ('repo', '/no/such/repo/', 'ORPHAN', 5);
+INSERT INTO notes VALUES ('worktree', '@WT@', 'WT NOTE', 5);
+INSERT INTO order_entries VALUES ('repos', '', '', '@ROOT@', 3);
+INSERT INTO order_entries VALUES ('repos', '', '', '/no/such/repo/', 0);
+INSERT INTO order_entries VALUES ('folders', '@ROOT@', '', '1', 0);
+INSERT INTO order_entries VALUES ('folder-sessions', '@ROOT@', '1', 'buf-a1', 0);
+INSERT INTO order_entries VALUES ('folder-sessions', '@ROOT@', '1', 'buf-a2', 1);
+INSERT INTO order_entries VALUES ('folder-sessions', '@ROOT@', 'none', 'buf-sh', 0);
+INSERT INTO order_entries VALUES ('sessions', '@ROOT@', '', 'buf-a2', 0);"
+    (let* ((db (rsr/agent-sessions--db))
+           (w (plist-get (car (rsr/agent-workspace--live)) :id))
+           (ws (number-to-string w)))
+      ;; The two spellings of the repository are one workspace: one note.
+      (should (equal (list (list "workspace" ws "REPO NOTE\n\nSECOND SPELLING"))
+                     (sqlite-select db "SELECT kind, key, note FROM notes
+                                         WHERE kind = 'workspace'")))
+      (should (equal "REPO NOTE\n\nSECOND SPELLING"
+                     (gethash (list "workspace" ws) (rsr/agent-sessions--notes-table))))
+      ;; Nothing is invented for a repository with no workspace, and other
+      ;; kinds are left alone.
+      (should (equal '(("repo" "/no/such/repo/" "ORPHAN") ("worktree" "WT NOTE"))
+                     (mapcar (lambda (row) (if (equal (car row) "repo")
+                                               row
+                                             (list (car row) (nth 2 row))))
+                             (sqlite-select db "SELECT kind, key, note FROM notes
+                                                 WHERE kind != 'workspace' ORDER BY kind"))))
+      (should (equal (list (list "folder-sessions" ws "1" "buf-a1" 0)
+                           (list "folder-sessions" ws "1" "buf-a2" 1)
+                           (list "folder-sessions" ws "none" "buf-sh" 0)
+                           (list "folders" ws "" "1" 0)
+                           (list "repos" "" "" "/no/such/repo/" 0)
+                           (list "sessions" ws "" "buf-a2" 0)
+                           (list "workspaces" "" "" ws 3))
+                     (sqlite-select db "SELECT kind, scope_repo, scope_worktree, member, position
+                                          FROM order_entries ORDER BY kind, scope_repo,
+                                                                      scope_worktree, position")))
+      (should (equal '("buf-a1" "buf-a2")
+                     (gethash (rsr/agent-sessions--folder-sessions-scope w 1)
+                              (rsr/agent-sessions--order-table))))
+      (should (equal (list ws) (gethash rsr/agent-sessions--workspaces-scope
+                                        (rsr/agent-sessions--order-table)))))))
+
 (ert-deftest rsr/agent-workspace-changeover-reconciles-identities ()
   (rsr/agent-workspace-test--with-v3
       "INSERT INTO shared_files VALUES ('session', '@PID@-1', '@FILE@', 'early', 61, 61, 62);

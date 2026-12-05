@@ -924,6 +924,89 @@ and with the row the additive schema already holds there."
             (push (list (plist-get c :source) 'attachment id (car owner) (cadr owner))
                   (gethash (plist-get c :table) ledger))))))))
 
+(defun rsr/agent-sessions--cv-workspace (cv repo)
+  "The workspace id schema 3's repository key REPO became, or nil."
+  (when-let ((home (rsr/agent-sessions--cv-home cv repo)))
+    (gethash home (gethash 'ws cv))))
+
+(defun rsr/agent-sessions--cv-notes (cv)
+  "Move the notes of repository headings to their workspaces' keys.
+Two repository keys that became one workspace share one note: the older text
+first, a blank line between, a repeated text once.  A repository with no
+workspace keeps its row, which nothing reads."
+  (let ((db (gethash 'db cv))
+        (merged (make-hash-table :test 'eql))
+        ids)
+    (pcase-dolist (`(,key ,note ,at)
+                   (sqlite-select db "SELECT key, note, updated_at FROM notes
+                                       WHERE kind = 'repo' ORDER BY updated_at, key"))
+      (when-let ((id (rsr/agent-sessions--cv-workspace cv key)))
+        (unless (gethash id merged) (push id ids))
+        (puthash id (cons (cons note at) (gethash id merged)) merged)
+        (sqlite-execute db "DELETE FROM notes WHERE kind = 'repo' AND key = ?" (list key))))
+    (dolist (id (nreverse ids))
+      (let* ((key (number-to-string id))
+             (have (car (sqlite-select db "SELECT note, updated_at FROM notes
+                                            WHERE kind = 'workspace' AND key = ?" (list key))))
+             (parts (append (and have (list (cons (car have) (cadr have))))
+                            (reverse (gethash id merged)))))
+        (sqlite-execute db "INSERT INTO notes (kind, key, note, updated_at)
+                            VALUES ('workspace', ?, ?, ?)
+                            ON CONFLICT(kind, key) DO UPDATE
+                              SET note = excluded.note, updated_at = excluded.updated_at"
+                        (list key
+                              (mapconcat #'identity (delete-dups (mapcar #'car parts)) "\n\n")
+                              (apply #'max (mapcar #'cdr parts))))))))
+
+(defun rsr/agent-sessions--cv-order-row (cv kind repo worktree member)
+  "The (KIND SCOPE-REPO SCOPE-WORKTREE MEMBER) schema 4 keeps for a schema-3 order row.
+Nil when the row's repository or folder has no home in it."
+  (let ((folders (gethash 'folder-map cv)))
+    (cl-flet ((folder (old) (gethash (string-to-number old) folders)))
+      (pcase kind
+        ("repos"
+         (when-let ((id (rsr/agent-sessions--cv-workspace cv member)))
+           (list "workspaces" "" "" (number-to-string id))))
+        ("folders"
+         (when-let ((id (rsr/agent-sessions--cv-workspace cv repo)))
+           (list "folders" (number-to-string id) ""
+                 (if-let ((new (folder member))) (number-to-string new) member))))
+        ("folder-sessions"
+         (if (equal worktree "none")
+             (when-let ((id (rsr/agent-sessions--cv-workspace cv repo)))
+               (list kind (number-to-string id) "none" member))
+           (when-let* ((new (folder worktree))
+                       (id (gethash new (gethash 'folder-ws cv))))
+             (list kind (number-to-string id) (number-to-string new) member))))
+        ("sessions"
+         (when-let ((id (and (string-empty-p worktree)
+                             (rsr/agent-sessions--cv-workspace cv repo))))
+           (list kind (number-to-string id) "" member)))))))
+
+(defun rsr/agent-sessions--cv-order (cv)
+  "Rewrite the manual order's scopes from repository keys to workspace ids.
+Folder ids go through the folder map; where two old items became one, the
+earlier place stays.  A row whose repository or folder has no home stays as
+it was, read by nothing."
+  (let ((db (gethash 'db cv)) moves)
+    (pcase-dolist (`(,kind ,repo ,worktree ,member ,position)
+                   (sqlite-select db "SELECT kind, scope_repo, scope_worktree, member, position
+                                        FROM order_entries
+                                       WHERE kind IN ('repos', 'folders', 'folder-sessions', 'sessions')
+                                       ORDER BY position, member"))
+      (when-let ((new (rsr/agent-sessions--cv-order-row cv kind repo worktree member)))
+        (push (list (list kind repo worktree member) new position) moves)))
+    (setq moves (nreverse moves))
+    (pcase-dolist (`(,old ,_new ,_position) moves)
+      (sqlite-execute db "DELETE FROM order_entries
+                           WHERE kind = ? AND scope_repo = ? AND scope_worktree = ? AND member = ?"
+                      old))
+    (pcase-dolist (`(,_old ,new ,position) moves)
+      (sqlite-execute db "INSERT OR IGNORE INTO order_entries
+                            (kind, scope_repo, scope_worktree, member, position)
+                          VALUES (?, ?, ?, ?, ?)"
+                      (append new (list position))))))
+
 (defun rsr/agent-sessions--cv-verify (cv)
   "Signal unless every row of the old tables went somewhere that exists and
 holds what was written there."
@@ -1025,6 +1108,8 @@ Runs inside the caller's transaction, on DB only; see the commentary above."
       (rsr/agent-sessions--cv-folders cv)
       (rsr/agent-sessions--cv-members cv)
       (rsr/agent-sessions--cv-attachments cv candidates))
+    (rsr/agent-sessions--cv-notes cv)
+    (rsr/agent-sessions--cv-order cv)
     (rsr/agent-sessions--cv-verify cv)
     ;; Every live workspace is in the working view, so no alert is lost until
     ;; the user takes one out; the one used last is current.
@@ -1051,7 +1136,8 @@ Runs inside the caller's transaction, on DB only; see the commentary above."
     (dolist (cache '(rsr/agent-sessions--folders-loaded-p rsr/agent-sessions--folders
                      rsr/agent-sessions--folder-assignments rsr/agent-sessions--shared-files
                      rsr/agent-sessions--shared-links rsr/agent-sessions--registered-folders
-                     rsr/agent-sessions--shared-paths))
+                     rsr/agent-sessions--shared-paths
+                     rsr/agent-sessions--notes rsr/agent-sessions--order))
       (when (boundp cache) (set cache nil)))))
 
 (defun rsr/agent-sessions--db-version (db)

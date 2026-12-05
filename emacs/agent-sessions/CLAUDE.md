@@ -1485,7 +1485,11 @@ with the schema list. Note what it does *not* do: it cannot alter an existing
 table, so a change that is not a pure addition needs a real migration keyed on
 `meta.schema_version`. Shared links moved from one row per kind to one row per
 URL in version 2; folders moved to repos in 3; version 4 is the changeover to
-workspaces ("Workspaces and attachments in the store"). `--db-migrate`
+workspaces ("Workspaces and attachments in the store"); it also moves what
+is keyed by repository to the workspace's key: a `repo` note becomes the
+`workspace` note of that id (two keys of one workspace merge, text joined by a
+blank line), and the order scopes (`repos`, `folders`, `folder-sessions`,
+`sessions`) go by workspace id and the folder's new id. `--db-migrate`
 handles existing databases, including reloads into a running Emacs: the open
 path and the reload both go through `rsr/agent-sessions--db-install`, one
 transaction, so a reload into an Emacs on an older schema changes over
