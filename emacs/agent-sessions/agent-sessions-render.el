@@ -607,6 +607,15 @@ Workspaces are in manual order, else most recently used first (`used_at')."
                         (plist-get entry :session))))
               entries))
 
+(defun rsr/agent-sessions--folder-unread-count (folder workspace-id)
+  "Return the unread inbox count of FOLDER's own items and its members'."
+  (+ (rsr/agent-attachments--unread-count
+      (rsr/agent-attachments--owner 'folder (plist-get folder :id)))
+     (cl-loop for m in (rsr/agent-workspace--members workspace-id)
+              when (eql (plist-get folder :id) (plist-get m :folder-id))
+              sum (rsr/agent-attachments--unread-count
+                   (rsr/agent-attachments--owner 'session (plist-get m :key))))))
+
 (defun rsr/agent-sessions--insert-folder (folder entries &optional workspace-id home)
   "Render FOLDER containing live ENTRIES within its workspace.
 Empty real folders are shown dimmed so `F' and reordering reach them.  The nil
@@ -624,6 +633,10 @@ folder (sessions in no folder) gets no heading and is skipped when empty."
               ;; A not-running row is listed but not counted.
               (propertize (format "%s (%d)" (plist-get folder :name) count)
                           'font-lock-face (if members 'magit-section-heading 'shadow))
+              (let ((unread (rsr/agent-sessions--folder-unread-count folder workspace-id)))
+                (if (> unread 0)
+                    (propertize (format " ✉%d" unread) 'font-lock-face 'warning)
+                  ""))
               (if-let ((label (and members
                                    (rsr/agent-sessions--shared-at-label members home))))
                   (propertize (concat "  " label)

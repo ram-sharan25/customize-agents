@@ -550,6 +550,36 @@ it groups by its keel group."
                   (should (eq 'shadow (get-text-property (match-beginning 0) 'font-lock-face)))))))
         (kill-buffer dashboard)))))
 
+(ert-deftest rsr/agent-sessions-tree-folder-heading-counts-unread-items ()
+  "A folder heading shows ✉N for its own unread items and its members'."
+  (rsr/agent-sessions-test--with-temp-db
+    (let* ((w (rsr/agent-workspace--create "FolderMarkWS"))
+           (f (plist-get (rsr/agent-sessions--folder-create "Tasks" w) :id))
+           (other (plist-get (rsr/agent-sessions--folder-create "Other" w) :id))
+           (buf (generate-new-buffer " *folder-mark*"))
+           (dashboard (generate-new-buffer " *folder-mark-dash*"))
+           (rsr/agent-sessions-icons nil))
+      (unwind-protect
+          (progn
+            (rsr/agent-workspace--member-set "sid-fm" w f)
+            (rsr/agent-attachments--attach
+             (rsr/agent-attachments--owner 'session "sid-fm") 'file "file:/tmp/fm-a" "A" 'inbox)
+            (rsr/agent-attachments--attach
+             (rsr/agent-attachments--owner 'folder f) 'file "file:/tmp/fm-b" "B" 'inbox)
+            (rsr/agent-attachments--attach
+             (rsr/agent-attachments--owner 'folder other) 'file "file:/tmp/fm-c" "C" 'inbox)
+            (let ((entries (list (list :id "tfm" :title "Member"
+                                       :session (list :buffer buf :agent-session-id "sid-fm"
+                                                      :agent-type "claude" :status 'stopped)))))
+              (with-current-buffer dashboard
+                (rsr/agent-sessions-mode)
+                (cl-letf (((symbol-function 'rsr/agent-sessions--live-entries)
+                           (lambda () entries)))
+                  (rsr/agent-sessions--refresh))
+                (should (string-match-p "Tasks (1) +✉2" (buffer-string)))
+                (should (string-match-p "Other (0) +✉1" (buffer-string))))))
+        (mapc #'kill-buffer (list buf dashboard))))))
+
 (ert-deftest rsr/agent-sessions-tree-says-when-a-terminal-has-no-workspace ()
   "A live terminal with no member row is named in the buffer, and no row is written."
   (rsr/agent-sessions-test--with-temp-db
