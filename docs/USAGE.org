@@ -110,6 +110,7 @@ target that is gone is dimmed and marked "(missing)"; an inbox item shows
 | =k=        | Remove the row (an inbox item: dismiss it); asks first.  The file or link is untouched. |
 | =y=        | Bring an inbox item in: the agent reads it, and it becomes the agent's attachment. |
 | =l= / =K=  | Relabel / change the kind.                                                    |
+| ~=~        | On a sent file: diff its latest two versions, as they were when sent (no git needed, uncommitted edits included), and mark it read.  =C-u= ~=~: choose any version, of every history the item holds, to diff against the newest, or each against the next.  A file sent before versions were kept is saved as its first version.  Also works in the history buffer. |
 | =m=        | Move the row to another workspace, folder or agent.                           |
 | =+=        | Attach something here: press the kind letter, then pick it.                   |
 | =G= / =q=  | Redraw / quit.                                                                |

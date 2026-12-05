@@ -553,6 +553,45 @@ Every other link opens with `browse-url'."
            (rsr/agent-sessions--show-linear-heading url #'pop-to-buffer-same-window))
           (t (browse-url url)))))
 
+(defun rsr/agent-sessions--file-other-histories (file key path)
+  "The saved-version histories of FILE besides its own (KEY at PATH).
+FILE is an attachment row.  Rows merged into it left them
+(`rsr/agent-attachments--snapshots'); each is a
+`rsr/agent-sessions--file-snapshot-row' plist."
+  (when-let ((id (plist-get file :id)))
+    (delq nil (mapcar (pcase-lambda (`(,kind ,other-key ,other-path))
+                        (unless (equal (list kind other-key other-path)
+                                       (append key (list path)))
+                          (rsr/agent-sessions--file-snapshot-row
+                           (list (list kind other-key)) other-path)))
+                      (rsr/agent-attachments--snapshots id)))))
+
+(defun rsr/agent-sessions--submitted-versions (histories)
+  "The saved copies of HISTORIES, oldest first: each history's previous copy
+then its current one, the histories in the order they were last saved."
+  (cl-mapcan (lambda (history)
+               (delq nil (list (plist-get history :previous-path)
+                               (plist-get history :current-path))))
+             (sort (copy-sequence histories)
+                   (lambda (a b) (< (or (plist-get a :updated-at) 0)
+                                    (or (plist-get b :updated-at) 0))))))
+
+(defun rsr/agent-sessions--diff-versions (versions buffer)
+  "Fill BUFFER with the diff of each of VERSIONS against the one after it,
+newest first; return BUFFER."
+  (let ((parts (cl-loop for (new old) on (reverse versions) while old
+                        collect (with-temp-buffer
+                                  (diff-no-select old new "-u" t (current-buffer))
+                                  (buffer-string)))))
+    (with-current-buffer buffer
+      (let ((inhibit-read-only t))
+        (erase-buffer)
+        (apply #'insert parts))
+      (diff-mode)
+      (setq buffer-read-only t)
+      (goto-char (point-min)))
+    buffer))
+
 (defface rsr/agent-session-file-unvisited
   '((t :inherit rsr/agent-session-needs-attention))
   "Face for a shared file not opened since the agent last shared it.

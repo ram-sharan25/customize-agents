@@ -1214,9 +1214,25 @@ keeps them. When rows that each had versions merge into one (two agents of a
 folder sent the same file and both passed up, or the changeover merged two
 spellings), the newest history stays the row's own, the one a new send adds
 to, and every other is kept in `attachment_snapshots` beside it, so no sent
-version becomes unreachable; a trigger drops them with the row. Nothing
-diffs them since the dashboard's file rows went; `rsr/agent-attachments--snapshots`
-reads them.
+version becomes unreachable; a trigger drops them with the row.
+
+**The submission diff is a key of the attachments list, on purpose.** Saved
+versions exist so the user can ask "what changed between the last two times an
+agent sent me this file", without git and across uncommitted edits. That was
+the dashboard's `d`/`D` on a file row; when the dashboard stopped drawing file
+rows the diff had no way to be reached, and was briefly deleted. It is `=` in
+`*attachments*` and `*attachments: history*` (`rsr/agent-attachments-submission-diff`),
+the dired and ediff key for a diff; `d` was free too but `D` is the history's
+"clear", and one key serves both buffers. It acts on a stored inbox row of kind
+`file` and refuses anything else. Without a prefix it diffs the newest two
+versions of the item, histories merged (`--submitted-versions`, oldest first,
+each history ordered by when it was last saved); `C-u` asks for any version of
+any history to diff against the newest, or each against the next
+(`--diff-versions`), which is what keeps a merged item's other histories
+reachable. A row with no snapshot saves the file as it is as the first
+version and shows nothing. The row is marked read only once a diff is shown;
+a single version or a cache that lost a file is an error and leaves it
+unread.
 
 **The current workspace is shown in the mode line.** Setup loads the id
 from SQLite and installs one mode-line entry; redisplay reads a cached name.

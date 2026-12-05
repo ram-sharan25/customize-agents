@@ -1447,3 +1447,151 @@ folder F with a row, `empty' the old empty folder E, `a1' the ended agent."
         (should (equal "No history" (rsr/agent-sessions-share-history "t1" "")))
         (should (string-match-p "No Emacs terminal registered"
                                 (rsr/agent-sessions-share-history "nope" "")))))))
+
+;;;; The submission diff
+
+(defmacro rsr/agent-attachments-test--with-versions (&rest body)
+  "Run BODY in a tree with a snapshot directory of its own and a sent file."
+  (declare (indent 0))
+  `(rsr/agent-attachments-test--with-tree
+     (let ((rsr/agent-sessions-file-snapshot-directory (expand-file-name "snaps/")))
+       (unwind-protect (progn ,@body)
+         (when (get-buffer "*Agent submission diff: report.md*")
+           (kill-buffer "*Agent submission diff: report.md*"))))))
+
+(defun rsr/agent-attachments-test--save-version (key path content)
+  "Save CONTENT of PATH as the next version of history KEY; return PATH's true name."
+  (write-region content nil path nil 'silent)
+  (rsr/agent-sessions--snapshot-file key (file-truename path) path)
+  (file-truename path))
+
+(defun rsr/agent-attachments-test--sent-file (owner path histories)
+  "Send PATH to OWNER, an inbox item, naming the first of HISTORIES (KIND KEY) its own."
+  (let* ((id (plist-get (rsr/agent-attachments--attach owner 'file (concat "file:" path) nil 'inbox)
+                        :id)))
+    (when histories
+      (rsr/agent-attachments--set-snapshot id (car (car histories)) (cadr (car histories)) path))
+    id))
+
+(defun rsr/agent-attachments-test--diff (&optional prefix)
+  "Press the diff key on the report row; return (BUFFER . TEXT) of what it showed."
+  (let (shown)
+    (cl-letf (((symbol-function 'pop-to-buffer) (lambda (buffer &rest _) (setq shown buffer))))
+      (rsr/agent-attachments-test--list-goto "report\\.md")
+      (let ((current-prefix-arg prefix))
+        (rsr/agent-attachments-test--press "=")))
+    (and shown (cons shown (with-current-buffer shown (buffer-string))))))
+
+(ert-deftest rsr/agent-attachments-diff-latest-two-then-every-version-with-a-prefix ()
+  "A merged inbox item has two histories; the diff takes the latest two versions,
+and with a prefix argument any of them, across histories, against the newest."
+  (rsr/agent-attachments-test--with-versions
+    (let* ((file (expand-file-name "report.md"))
+           (db (rsr/agent-sessions--db))
+           (path (progn (rsr/agent-attachments-test--save-version '("session" "sid2") file "v1\n")
+                        (rsr/agent-attachments-test--save-version '("session" "sid") file "v2\n")
+                        (rsr/agent-attachments-test--save-version '("session" "sid") file "v3\n")))
+           (a (rsr/agent-attachments-test--sent-file s path '(("session" "sid"))))
+           (a2 (rsr/agent-attachments--owner 'session "sid2"))
+           (b (rsr/agent-attachments-test--sent-file a2 path '(("session" "sid2")))))
+      (sqlite-execute db "UPDATE shared_file_snapshots SET updated_at = 100 WHERE key = 'sid2'")
+      (sqlite-execute db "UPDATE shared_file_snapshots SET updated_at = 200 WHERE key = 'sid'")
+      (rsr/agent-attachments--pass-up "sid" f "One")
+      (rsr/agent-attachments--pass-up "sid2" f "Two")
+      (should-not (rsr/agent-attachments--row b))
+      (should (rsr/agent-attachments--snapshots a))
+      (rsr/agent-attachments-list f)
+      ;; No prefix: version 2 against version 3, and the item is read.
+      (should-not (plist-get (rsr/agent-attachments--row a) :read-at))
+      (pcase-let ((`(,buffer . ,text) (rsr/agent-attachments-test--diff)))
+        (should (string-match-p "^-v2$" text))
+        (should (string-match-p "^\\+v3$" text))
+        (should-not (string-match-p "v1" text))
+        (should (equal "Submitted versions of" (substring (buffer-local-value 'header-line-format buffer) 0 21))))
+      (should (plist-get (rsr/agent-attachments--row a) :read-at))
+      ;; A prefix lists every version of every history; the first against the newest.
+      (let (candidates)
+        (cl-letf (((symbol-function 'completing-read)
+                   (lambda (_prompt collection &rest _)
+                     (setq candidates (mapcar (lambda (c) (if (consp c) (car c) c))
+                                              (all-completions "" collection)))
+                     (car candidates))))
+          (pcase-let ((`(,_ . ,text) (rsr/agent-attachments-test--diff '(4))))
+            (should (string-match-p "^-v1$" text))
+            (should (string-match-p "^\\+v3$" text))))
+        ;; Every version but the newest, and the chain.
+        (should (= 3 (length candidates)))
+        (cl-letf (((symbol-function 'completing-read)
+                   (lambda (_prompt collection &rest _)
+                     (seq-find (lambda (c) (string-match-p "each against" c))
+                               (all-completions "" collection)))))
+          (pcase-let ((`(,_ . ,text) (rsr/agent-attachments-test--diff '(4))))
+            (should (string-match-p "^-v1$" text))
+            (should (string-match-p "^\\+v2$" text))
+            (should (string-match-p "^-v2$" text))
+            (should (string-match-p "^\\+v3$" text))))))))
+
+(ert-deftest rsr/agent-attachments-diff-says-when-a-file-has-one-version ()
+  (rsr/agent-attachments-test--with-versions
+    (let* ((file (expand-file-name "report.md"))
+           (path (rsr/agent-attachments-test--save-version '("session" "sid") file "only\n"))
+           (id (rsr/agent-attachments-test--sent-file s path '(("session" "sid")))))
+      (rsr/agent-attachments-list s)
+      (let ((err (should-error (rsr/agent-attachments-test--diff) :type 'user-error)))
+        (should (string-match-p "only one submitted version" (cadr err))))
+      ;; Nothing was shown, so the item is still unread.
+      (should-not (plist-get (rsr/agent-attachments--row id) :read-at)))))
+
+(ert-deftest rsr/agent-attachments-diff-reports-an-incomplete-cache ()
+  (rsr/agent-attachments-test--with-versions
+    (let* ((file (expand-file-name "report.md"))
+           (path (progn (rsr/agent-attachments-test--save-version '("session" "sid") file "one\n")
+                        (rsr/agent-attachments-test--save-version '("session" "sid") file "two\n")))
+           (id (rsr/agent-attachments-test--sent-file s path '(("session" "sid"))))
+           (snapshot (rsr/agent-sessions--file-snapshot-row '(("session" "sid")) path)))
+      (delete-file (plist-get snapshot :previous-path))
+      (rsr/agent-attachments-list s)
+      (let ((err (should-error (rsr/agent-attachments-test--diff) :type 'user-error)))
+        (should (string-match-p "Submitted-version cache is incomplete" (cadr err))))
+      (should-not (plist-get (rsr/agent-attachments--row id) :read-at)))))
+
+(ert-deftest rsr/agent-attachments-diff-saves-the-first-snapshot-of-an-old-item ()
+  "An item sent before versions were kept saves the file as it is now, and
+shows no diff, so stays unread."
+  (rsr/agent-attachments-test--with-versions
+    (let* ((file (expand-file-name "report.md"))
+           (path (progn (write-region "now\n" nil file nil 'silent) (file-truename file)))
+           (id (rsr/agent-attachments-test--sent-file s path nil))
+           (message nil))
+      (rsr/agent-attachments-list s)
+      (should-not (plist-get (rsr/agent-attachments--row id) :snapshot-key))
+      (cl-letf (((symbol-function 'message) (lambda (fmt &rest args) (setq message (apply #'format fmt args)))))
+        (should-not (rsr/agent-attachments-test--diff)))
+      (should (string-match-p "first submitted snapshot" message))
+      (let ((row (rsr/agent-attachments--row id)))
+        (should (plist-get row :snapshot-key))
+        (should-not (plist-get row :read-at))
+        (let ((snapshot (rsr/agent-sessions--file-snapshot-row
+                         (list (list (plist-get row :snapshot-kind) (plist-get row :snapshot-key)))
+                         (plist-get row :snapshot-path))))
+          (should (equal "now\n" (with-temp-buffer
+                                   (insert-file-contents (plist-get snapshot :current-path))
+                                   (buffer-string)))))))))
+
+(ert-deftest rsr/agent-attachments-diff-refuses-what-was-not-sent ()
+  (rsr/agent-attachments-test--with-versions
+    (write-region "x\n" nil "report.md" nil 'silent)
+    (rsr/agent-attachments--attach s 'file (concat "file:" (file-truename "report.md")) nil)
+    (rsr/agent-attachments-list s)
+    (should-error (rsr/agent-attachments-test--diff) :type 'user-error)))
+
+(ert-deftest rsr/agent-attachments-diff-key-is-bound-in-the-list-and-history ()
+  (rsr/agent-attachments-test--with-tree
+    (rsr/agent-attachments-list (rsr/agent-attachments--owner 'workspace w))
+    (with-current-buffer "*attachments*"
+      (should (eq 'rsr/agent-attachments-submission-diff (key-binding (kbd "=")))))
+    (rsr/agent-attachments-history "A")
+    (unwind-protect
+        (with-current-buffer "*attachments: history*"
+          (should (eq 'rsr/agent-attachments-submission-diff (key-binding (kbd "=")))))
+      (kill-buffer "*attachments: history*"))))

@@ -1732,10 +1732,96 @@ item is its own session's."
   (keymap-set map "y" #'rsr/agent-attachments-list-bring-in)
   (keymap-set map "l" #'rsr/agent-attachments-relabel)
   (keymap-set map "K" #'rsr/agent-attachments-rekind)
+  (keymap-set map "=" #'rsr/agent-attachments-submission-diff)
   (keymap-set map "m" #'rsr/agent-attachments-move-row)
   (keymap-set map "+" #'rsr/agent-attachments-attach-here)
   (keymap-set map "G" #'rsr/agent-attachments-redraw)
   (keymap-set map "q" #'quit-window))
+
+;;;; The submission diff
+
+;; "What changed between the last two times an agent sent me this file."  A
+;; sent file's versions are saved when it is sent (`rsr/agent-sessions--share-file'),
+;; so the diff works without git and across uncommitted edits.  A merged item
+;; keeps the versions of every history that merged into it
+;; (`rsr/agent-attachments--snapshots'), and the diff reaches all of them.
+
+(declare-function rsr/agent-sessions--file-snapshot-row "agent-sessions-shared" (keys path))
+(declare-function rsr/agent-sessions--snapshot-file "agent-sessions-shared" (key path &optional source))
+(declare-function rsr/agent-sessions--file-other-histories "agent-sessions-shared" (file key path))
+(declare-function rsr/agent-sessions--submitted-versions "agent-sessions-shared" (histories))
+(declare-function rsr/agent-sessions--diff-versions "agent-sessions-shared" (versions buffer))
+
+(defun rsr/agent-attachments--version-choices (versions)
+  "VERSIONS, oldest first, as (LABEL . PATH) for all but the newest, then the chain.
+The chain is (LABEL . nil): every version against the next."
+  (let ((total (length versions)) (n 0))
+    (cons (cons "every version, each against the next" nil)
+          (mapcar (lambda (version)
+                    (setq n (1+ n))
+                    (cons (format "%d of %d, saved %s" n total
+                                  (format-time-string
+                                   "%Y-%m-%d %H:%M"
+                                   (file-attribute-modification-time (file-attributes version))))
+                          version))
+                  (butlast versions)))))
+
+(defun rsr/agent-attachments-submission-diff (&optional all)
+  "Diff the latest two versions of the sent file at point, then mark it read.
+The versions are the copies saved when the file was sent, so this needs no git
+and shows uncommitted edits.  With a prefix argument ALL, choose among every
+version of every history the item holds: one is diffed against the newest, or
+each against the next.  A file sent before versions were kept is saved as its
+first version instead.  The item is marked read only once a diff is shown."
+  (interactive "P")
+  (let* ((row (rsr/agent-attachments--row-at-point))
+         (parts (rsr/agent-attachments--file-parts (plist-get row :target)))
+         (path (car parts))
+         (id (plist-get row :id)))
+    (unless (and id path (null (cdr parts)) (eq (plist-get row :kind) 'file)
+                 (eq (plist-get row :category) 'inbox))
+      (user-error "Only a file sent to a session has versions"))
+    (let* ((owner-kind (symbol-name (plist-get row :owner-kind)))
+           (key (if (plist-get row :snapshot-key)
+                    (list (plist-get row :snapshot-kind) (plist-get row :snapshot-key))
+                  (list owner-kind (plist-get row :owner-key))))
+           (snapshot-path (or (plist-get row :snapshot-path) path))
+           (snapshot (rsr/agent-sessions--file-snapshot-row (list key) snapshot-path)))
+      (if (not snapshot)
+          (progn
+            (unless (file-exists-p path)
+              (user-error "File no longer exists: %s" (abbreviate-file-name path)))
+            (rsr/agent-sessions--snapshot-file key snapshot-path path)
+            (rsr/agent-attachments--set-snapshot id (car key) (cadr key) snapshot-path)
+            (rsr/agent-attachments--redraw)
+            (message "Saved current file as its first submitted snapshot"))
+        (let* ((histories (cons snapshot
+                                (rsr/agent-sessions--file-other-histories
+                                 row key snapshot-path)))
+               (versions (rsr/agent-sessions--submitted-versions histories)))
+          (unless (cdr versions)
+            (user-error "File has only one submitted version"))
+          (unless (seq-every-p #'file-exists-p versions)
+            (user-error "Submitted-version cache is incomplete"))
+          (let* ((choices (and all (cddr versions) (rsr/agent-attachments--version-choices versions)))
+                 (choice (and choices
+                              (assoc (completing-read "Diff from: " choices nil t nil nil
+                                                      (car (cadr choices)))
+                                     choices)))
+                 (every (and choice (null (cdr choice))))
+                 (old (if choice (cdr choice) (car (last versions 2))))
+                 (new (car (last versions)))
+                 (buffer-name (format "*Agent submission diff: %s*" (file-name-nondirectory path)))
+                 (buffer (if every
+                             (rsr/agent-sessions--diff-versions versions (get-buffer-create buffer-name))
+                           (diff-no-select old new "-u" t (get-buffer-create buffer-name)))))
+            (with-current-buffer buffer
+              (setq-local header-line-format
+                          (format "Submitted versions of %s" (abbreviate-file-name path))))
+            (when (null (plist-get row :read-at))
+              (rsr/agent-attachments--set id 'read_at (rsr/agent-sessions--now)))
+            (rsr/agent-attachments--redraw)
+            (pop-to-buffer buffer rsr/agent-sessions-other-window-action)))))))
 
 ;;;; History
 

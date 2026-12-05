@@ -110,6 +110,7 @@ Workspace heading markers (=rsr/agent-sessions--insert-workspace=): =● = on th
 | =k=             | Remove attachment (or dismiss an inbox item)                         |
 | =y=             | Bring an inbox item in                                               |
 | =l=             | Relabel the attachment                                               |
+| ~=~             | Diff a sent file's latest two versions, as sent; =C-u= ~=~ chooses any version of every history to diff against the newest, or each against the next. Marks the item read once a diff is shown |
 | =K=             | Change the attachment's kind                                         |
 | =m=             | Move the attachment to another owner                                 |
 | =+=             | Attach a new item here (asks kind letter, then opens its picker)     |
@@ -118,7 +119,7 @@ Workspace heading markers (=rsr/agent-sessions--insert-workspace=): =● = on th
 
 Derived rows (the workspace's home codebase and its linked worktrees) cannot be edited, relabelled, moved, or removed (=k=, =l=, =K=, =m= report that they come from the workspace's repository).
 
-In *history mode* (=C-c s h=): =RET= opens the item, =a= attaches it again to the current workspace, =D= clears history for that workspace name (asks confirmation), and =q= quits. Editing keys (=k=, =l=, =K=, =m=, =+=, =^=) report =Not in history=.
+In *history mode* (=C-c s h=): =RET= opens the item, =a= attaches it again to the current workspace, =D= clears history for that workspace name (asks confirmation), and =q= quits. ~=~ diffs a sent file's versions there too. Editing keys (=k=, =l=, =K=, =m=, =+=, =^=) report =Not in history=.
 
 * Attachment kinds and bring-in
 
@@ -164,7 +165,7 @@ The first time Emacs opens the database after upgrading (or on =M-x rsr/agent-se
 2. *Live workspaces*: each repository with non-ended =keel_terminals= or open =sessions= of a running Emacs becomes a live workspace named after the repository folder, and is added to the working view; the most recently used live workspace becomes current. Live terminals outside git (no repository) become live workspaces without a home, keyed by keel group and named ="<name> (<pane folder>)"= (or ="<name> (no home)"=), never taking a home's name.
 3. *Name collisions*: if two repository homes share a name, the more recently used one keeps it (live or not) and the other is renamed to ="<name> (<parent>)"=; the completion message lists every rename.
 4. *Ended workspaces*: repositories seen only in =folders= or closed =sessions= rows become *ended* workspaces, placing their folders and past items straight into history. Closed sessions outside git pass up to an ended ="(unsorted)"= workspace.
-5. *Members, attachments, and snapshots*: live terminals and open sessions become members in their folders; plain shells (and live keel terminals whose agent quit, leaving a shell) become =keel:<owner-id>= members in no folder; stopped terminals (=◌=) stay as members until you remove them with =k=. Existing =shared_links= and =registered_folders= become plain attachments (closed sessions' items pass up to their folder or workspace); =shared_files= become inbox items preserving read/unread state and snapshots. Duplicate attachments on the same owner merge keeping the newest label, and merged inbox items keep their newest snapshot history in =snapshot_*= and all other histories in =attachment_snapshots= so every saved version stays reachable for =D=.
+5. *Members, attachments, and snapshots*: live terminals and open sessions become members in their folders; plain shells (and live keel terminals whose agent quit, leaving a shell) become =keel:<owner-id>= members in no folder; stopped terminals (=◌=) stay as members until you remove them with =k=. Existing =shared_links= and =registered_folders= become plain attachments (closed sessions' items pass up to their folder or workspace); =shared_files= become inbox items preserving read/unread state and snapshots. Duplicate attachments on the same owner merge keeping the newest label, and merged inbox items keep their newest snapshot history in =snapshot_*= and all other histories in =attachment_snapshots= so every saved version stays reachable for the submission diff (~=~, =rsr/agent-attachments-submission-diff=).
 
 * Upgrading
 
