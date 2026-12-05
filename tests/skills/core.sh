@@ -26,6 +26,8 @@ require_text "$f" "workflow-conventions.md"
 require_heading "$f" "## Code folder in the Emacs dashboard"
 require_text "$f" '`emacs-share folder code <that repository'"'"'s root>`'
 require_text "$f" '`C-c s c`'
+require_text "$f" '`rsr/agent-jump-find-codebase`'
+forbid_text "$f" 'rsr/agent-jump-code'
 forbid_text "$f" '`O c`'
 
 # Explaining code: only a pointer; the rule and its model reply live in the skill.
