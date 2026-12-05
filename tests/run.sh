@@ -17,8 +17,7 @@ status=0
 # if the live one is among them.  Its size and time are compared too, but
 # only reported: the user's running Emacs writes it every minute and on every
 # agent event, so a change alone says nothing about this run.
-live_db="$HOME/.emacs.d/agent-sessions.db"
-[ -d "$HOME/.emacs.d" ] && live_db="$(cd "$HOME/.emacs.d" && pwd -P)/agent-sessions.db"
+live_db=$AGENT_SESSIONS_PROTECTED_DB
 AGENT_SESSIONS_TEST_OPENED=$(mktemp)
 export AGENT_SESSIONS_TEST_OPENED
 trap 'rm -f "$AGENT_SESSIONS_TEST_OPENED"' EXIT

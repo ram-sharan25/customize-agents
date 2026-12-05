@@ -1363,7 +1363,11 @@ reached it was migrated to schema 4 by a half-finished change. Every test
 Emacs (`tests/run.sh`, `tests/shell/*.sh`) first evals `TEST_EMACS_ISOLATE`
 from `tests/emacs.sh`: a temporary `user-emacs-directory`, the database file
 inside it set before the package loads, and `sqlite-open` refusing the live
-file; `run.sh` fails when a test even tried. Bind the database file in a new
+file; `run.sh` fails when a test even tried. The live file is the one of the
+user running the tests, worked out once from the HOME `tests/emacs.sh` is
+first read under and exported as `AGENT_SESSIONS_PROTECTED_DB`: a test Emacs
+the config checks start under a scratch HOME computed its own directory's
+instead, and could open the real one by its path (`tests/shell/test-guard.sh`). Bind the database file in a new
 test anyway, and run a single test file with the same first `--eval`.
 
 Reload into the running server after any change (definitions don't hot-swap):
