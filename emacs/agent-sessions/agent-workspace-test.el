@@ -497,6 +497,52 @@ and (EVENT SID NAME) sends the terminal's hook NAME for agent session SID."
       (should (equal (list w) (mapcar (lambda (row) (plist-get row :id))
                                       (rsr/agent-workspace--live)))))))
 
+(ert-deftest rsr/agent-workspace-startup-prunes-members-nothing-can-show ()
+  "Rows of terminals that died with Emacs end at startup; every other row stays."
+  (rsr/agent-workspace-test--with-db
+    (let* ((a (rsr/agent-workspace--create "A"))
+           (b (rsr/agent-workspace--create "B"))
+           (db (rsr/agent-sessions--db))
+           (live (generate-new-buffer " *prune-live*"))
+           (mine (format "%d-7" (emacs-pid)))
+           (rsr/agent-sessions (make-hash-table :test 'equal))
+           (rsr/agent-session-id->buffer (make-hash-table :test 'equal)))
+      (unwind-protect
+          (progn
+            (sqlite-execute db "CREATE TABLE IF NOT EXISTS keel_terminals (
+  owner_id TEXT PRIMARY KEY, id TEXT NOT NULL, ended INTEGER NOT NULL DEFAULT 0)")
+            (sqlite-execute db "INSERT INTO keel_terminals (owner_id, id) VALUES ('listed', 'tid-k')")
+            (sqlite-execute db "INSERT INTO sessions (emacs_sid, agent_sid, worktree, opened_at)
+                                VALUES ('tid-k', 'sid-keel', '/tmp', 1)")
+            (sqlite-execute db "INSERT INTO sessions (emacs_sid, agent_sid, worktree, title, opened_at)
+                                VALUES ('4000000-2', 'sid-dead', '/tmp', 'The dead', 1)")
+            (with-current-buffer live (setq-local rsr/agent-session-id mine))
+            (puthash mine live rsr/agent-session-id->buffer)
+            (puthash mine (list :buffer live :agent-session-id "sid-live") rsr/agent-sessions)
+            (dolist (key '("4000000-1" "keel:gone" "sid-dead"))
+              (rsr/agent-workspace--member-set key a))
+            (dolist (key '("keel:listed" "sid-keel" "sid-live"))
+              (rsr/agent-workspace--member-set key a))
+            (rsr/agent-workspace--member-set "4000000-3" b)
+            (rsr/agent-workspace--working-view-set a t)
+            (rsr/agent-workspace--working-view-set b t)
+            (rsr/agent-workspace--set-current b)
+            (rsr/agent-attachments--attach (rsr/agent-attachments--owner 'session "sid-dead")
+                                           'file "file:/tmp/left" "left")
+            (rsr/agent-workspace--prune-orphans)
+            (should (equal '("keel:listed" "sid-keel" "sid-live")
+                           (sort (mapcar (lambda (m) (plist-get m :key))
+                                         (rsr/agent-workspace--members a))
+                                 #'string<)))
+            (should (equal (list a) (mapcar (lambda (row) (plist-get row :id))
+                                            (rsr/agent-workspace--live))))
+            (should (eql a rsr/agent-workspace-current))
+            (should (equal '("from The dead: left")
+                           (mapcar (lambda (row) (plist-get row :label))
+                                   (rsr/agent-attachments--rows
+                                    (list (rsr/agent-attachments--owner 'workspace a)))))))
+        (kill-buffer live)))))
+
 ;;;; The schema and the changeover from schema 3
 
 (ert-deftest rsr/agent-workspace-store-schema-is-version-4 ()

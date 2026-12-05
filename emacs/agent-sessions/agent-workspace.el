@@ -377,10 +377,74 @@ Return non-nil only the first time startup begins in this Emacs."
     (rsr/agent-workspace--load-current)
     (setq rsr/agent-workspace--startup-state 'waiting)))
 
+(defun rsr/agent-workspace--live-keys ()
+  "Every member key a live terminal buffer of this Emacs may be filed under."
+  (let (keys)
+    (dolist (buf (buffer-list))
+      (when-let* ((id (buffer-local-value 'rsr/agent-session-id buf)))
+        (dolist (key (rsr/agent-sessions--member-keys
+                      (or (rsr/agent-sessions--session-for-id id) (list :buffer buf))))
+          (push key keys))))
+    keys))
+
+(defun rsr/agent-workspace--orphan-p (key live-keys)
+  "Whether member KEY belongs to nothing that can still show it as a row.
+LIVE-KEYS are the keys of the live terminal buffers.  A keel terminal's
+record, kept or lost, is reconciled by keel; a terminal id of an Emacs still
+running, or an agent session logged open there, is that Emacs's."
+  (let ((db (rsr/agent-sessions--db)))
+    (cond ((member key live-keys) nil)
+          ((string-match-p "\\`[0-9]+-[0-9]+\\'" key)
+           (not (rsr/agent-sessions--emacs-alive-p key)))
+          ((not (rsr/agent-sessions--db-table-p db "keel_terminals"))
+           (not (rsr/agent-workspace--logged-elsewhere-p key)))
+          ((string-prefix-p "keel:" key)
+           (not (sqlite-select db "SELECT 1 FROM keel_terminals WHERE owner_id = ?"
+                               (list (substring key 5)))))
+          (t (not (or (sqlite-select
+                       db "SELECT 1 FROM sessions s JOIN keel_terminals k
+                                   ON s.emacs_sid IN (k.id, k.owner_id)
+                            WHERE s.agent_sid = ?"
+                       (list key))
+                      (rsr/agent-workspace--logged-elsewhere-p key)))))))
+
+(defun rsr/agent-workspace--logged-elsewhere-p (agent-sid)
+  "Whether AGENT-SID is open in the session log of another running Emacs."
+  (seq-some (lambda (row)
+              (and (/= (string-to-number (car row)) (emacs-pid))
+                   (rsr/agent-sessions--emacs-alive-p (car row))))
+            (sqlite-select (rsr/agent-sessions--db)
+                           "SELECT emacs_sid FROM sessions
+                             WHERE agent_sid = ? AND closed_at IS NULL"
+                           (list agent-sid))))
+
+(defun rsr/agent-workspace--prune-orphans ()
+  "End the member rows of terminals that died with Emacs, passing things up.
+Native terminals die with Emacs without running their kill hook, so their rows
+would stay with nothing to show or remove them, and keep their workspaces from
+ever ending.  A row stays when a live terminal, a keel record or another
+running Emacs holds it."
+  (let ((live-keys (rsr/agent-workspace--live-keys)))
+    (pcase-dolist (`(,key)
+                   (sqlite-select (rsr/agent-sessions--db)
+                                  "SELECT key FROM members ORDER BY rowid"))
+      (when (rsr/agent-workspace--orphan-p key live-keys)
+        (rsr/agent-workspace--member-ended
+         key (or (caar (sqlite-select (rsr/agent-sessions--db)
+                                      "SELECT title FROM sessions WHERE agent_sid = ?
+                                        AND title IS NOT NULL ORDER BY id DESC LIMIT 1"
+                                      (list key)))
+                 key))))))
+
 (defun rsr/agent-workspace--startup-restore ()
   "Restore the current workspace once, after terminal adoption and replay."
   (when (eq rsr/agent-workspace--startup-state 'waiting)
     (setq rsr/agent-workspace--startup-state 'done)
+    (condition-case err
+        (rsr/agent-workspace--prune-orphans)
+      (error (display-warning 'agent-workspace
+                              (format "Could not prune the workspace rows: %s"
+                                      (error-message-string err)))))
     (condition-case err
         (rsr/agent-workspace--arrive rsr/agent-workspace-current)
       (error (display-warning 'agent-workspace
