@@ -37,6 +37,9 @@ Rules:
   reading stdin). Your coordinator is an agent and cannot see a TUI prompt; your
   turn would hang until a human noticed. `emacs-agent ask` is how you ask.
 - Failure is still a `done`, with a subject that says so. Never exit silently.
+- Refused for quota ("quota reached", "resets in ...", HTTP 429)? Stop, and
+  `done` with a subject starting `quota refusal` and the reset time quoted
+  exactly, so your coordinator can record it with `agent-pick --block`.
 - After `done`, end your turn and sit at your prompt. Do not poll for more work,
   do not start something unrelated. More work arrives as new input; reply with
   the `Reply:` command included in that mail, which sends an `answer` rather
