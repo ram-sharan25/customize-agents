@@ -435,14 +435,13 @@ and its name recorded in git config, so the name is computed, not assumed."
          ;; A second repository whose folder has the same name, in plain layout.
          (other (rsr/agent-workspace-test--repo (expand-file-name "other/repo" dir) "main"))
          (elsewhere (expand-file-name "elsewhere/" dir))
-         (lost (expand-file-name "lost/" dir)))
+         (lost (rsr/agent-workspace-test--repo (expand-file-name "lost" dir) "main")))
     (rsr/agent-workspace-test--git root "worktree" "add" "-q" "-b" "feature" wt)
     (rsr/agent-workspace-test--git root "config" "agent-sessions.repo-name" "repo")
     (make-symbolic-link wt link)
     (make-directory plans t)
     (make-directory snaps t)
     (make-directory elsewhere t)
-    (make-directory lost t)
     (write-region "v2" nil file)
     (write-region "v1" nil (expand-file-name "previous--findings.md" snaps))
     (write-region "v2" nil (expand-file-name "current--findings.md" snaps))
@@ -955,6 +954,55 @@ INSERT INTO shared_links VALUES
           ;; A keel pane's kill asks whether to end the terminal.
           (let ((kill-buffer-query-functions nil))
             (kill-buffer buf)))))))
+
+(ert-deftest rsr/agent-workspace-changeover-places-what-has-no-repository ()
+  "A directory is not a repository: a closed session with none passes its
+things up to the ended (unsorted); a live terminal with none is in a
+workspace of its keel group, without a home, one per group."
+  (rsr/agent-workspace-test--with-v3
+      "INSERT INTO sessions (emacs_sid, agent_type, agent_sid, worktree, repo, label, title,
+                      opened_at, closed_at, close_reason) VALUES
+  ('old-n1', 'claude', 'sid-n1', '@ELSEWHERE@', NULL, NULL, 'No repo', 40, 45, 'killed'),
+  ('old-n2', 'claude', 'sid-n2', '@ELSEWHERE@', '', NULL, 'Empty repo', 41, 46, 'killed'),
+  ('@PID@-8', NULL, NULL, '@ELSEWHERE@', '@ELSEWHERE@', 'grp-c', NULL, 160, NULL, NULL);
+INSERT INTO shared_links VALUES
+  ('session', 'sid-n1', 'weird', 'https://example.com/n1', NULL, 42, 42, NULL),
+  ('session', 'sid-n2', 'pr', 'https://example.com/n2', NULL, 43, 43, NULL),
+  ('workspace', '@ELSEWHERE@', 'note', 'file:@ELSEWHERE@c.org', NULL, 44, 44, NULL);
+INSERT INTO keel_terminals (owner_id, id, group_name, cwd, updated_at, ended) VALUES
+  ('own-na', 'gone-1', 'grp-a', NULL, 150, 0),
+  ('own-nb', 'gone-2', 'grp-b', NULL, 151, 0),
+  ('own-nc', '@PID@-8', 'grp-c', '@ELSEWHERE@', 160, 0);
+"
+    (let* ((db (rsr/agent-sessions--db))
+           (elsewhere (rsr/agent-workspace-test--place "@ELSEWHERE@" places))
+           (ws-of (lambda (key)
+                    (rsr/agent-workspace--get
+                     (plist-get (rsr/agent-workspace--member key) :workspace-id))))
+           (owner-of (lambda (target)
+                       (car (sqlite-select db "SELECT owner_kind, owner_key, kind FROM attachments
+                                                WHERE target = ?" (list target))))))
+      (should (equal "4" (rsr/agent-sessions--meta-get db "schema_version")))
+      (should-not (rsr/agent-workspace--by-home elsewhere))
+      (dolist (link '("https://example.com/n1" "https://example.com/n2"))
+        (pcase-let ((`(,kind ,key) (funcall owner-of link)))
+          (should (equal "workspace" kind))
+          (let ((unsorted (rsr/agent-workspace--get (string-to-number key))))
+            (should (equal "(unsorted)" (plist-get unsorted :name)))
+            (should (plist-get unsorted :ended-at)))))
+      (should (equal "other" (nth 2 (funcall owner-of "https://example.com/n1"))))
+      ;; Each group its own live workspace, without a home.
+      (pcase-dolist (`(,key ,name) '(("keel:own-na" "grp-a") ("keel:own-nb" "grp-b")
+                                     ("keel:own-nc" "grp-c")))
+        (let ((w (funcall ws-of key)))
+          (should (equal name (plist-get w :name)))
+          (should-not (plist-get w :home))
+          (should-not (plist-get w :ended-at))))
+      ;; What the group's directory owned is that group's.
+      (should (equal (list "workspace"
+                           (number-to-string (plist-get (funcall ws-of "keel:own-nc") :id))
+                           "note")
+                     (funcall owner-of (concat "file:" elsewhere "c.org")))))))
 
 (ert-deftest rsr/agent-workspace-changeover-counts-each-old-row ()
   "Two ledger entries for one old row do not hide another row's loss."

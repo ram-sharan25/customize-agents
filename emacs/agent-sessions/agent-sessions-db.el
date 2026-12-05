@@ -365,6 +365,29 @@ database agent-sessions wrote: signal, and the change is undone."
   "PATH as a repository key: canonical, or nil for nil or empty."
   (and path (not (string-empty-p path)) (rsr/agent-sessions--canonical-path path)))
 
+(defun rsr/agent-sessions--cv-group (name)
+  "The key of the workspace of keel group NAME, for terminals in no repository.
+Such a workspace has no home; one per group, as the dashboard showed them."
+  (cons 'group (if (and name (not (string-empty-p name))) name "(no repository)")))
+
+(defun rsr/agent-sessions--cv-key-name (key)
+  "KEY, a repository path or a group's key, as a name or path to show."
+  (if (consp key) (cdr key) key))
+
+(defun rsr/agent-sessions--cv-pane-dir-p (path)
+  "Non-nil when PATH is a directory here that is no repository.
+`--log-open' records a keel pane outside git with its own directory as its
+`repo': a place, not a repository."
+  (and path (not (file-remote-p path)) (file-directory-p path)
+       (not (file-exists-p (expand-file-name ".git" path)))))
+
+(defun rsr/agent-sessions--cv-home (cv path)
+  "Where things of repository PATH go: the group of a live terminal whose own
+directory PATH is (`rsr/agent-sessions--cv-pane-dir-p'), else PATH canonical;
+nil for none."
+  (when-let ((repo (rsr/agent-sessions--cv-repo path)))
+    (or (gethash repo (gethash 'pane-dirs cv)) repo)))
+
 (defun rsr/agent-sessions--cv-alive-p (cv emacs-sid)
   "Non-nil when the Emacs that minted EMACS-SID still runs; asked once per pid."
   (let* ((alive (gethash 'alive cv))
@@ -388,10 +411,11 @@ open log rows of a running Emacs that keel does not own."
   (let ((db (gethash 'db cv))
         (aliases (gethash 'aliases cv)))
     (when (rsr/agent-sessions--db-table-p db "keel_terminals")
-      (pcase-dolist (`(,owner ,id ,cwd ,updated)
-                     (sqlite-select db "SELECT owner_id, id, cwd, updated_at FROM keel_terminals
+      (pcase-dolist (`(,owner ,id ,cwd ,updated ,group)
+                     (sqlite-select db "SELECT owner_id, id, cwd, updated_at, group_name
+                                          FROM keel_terminals
                                          WHERE ended = 0 ORDER BY owner_id"))
-        (pcase-let* ((`(,sid ,repo ,worktree ,opened ,reason)
+        (pcase-let* ((`(,sid ,repo ,_worktree ,opened ,reason)
                       (car (sqlite-select db "SELECT agent_sid, repo, worktree, opened_at,
                                                      close_reason
                                                 FROM sessions WHERE emacs_sid = ?
@@ -402,24 +426,30 @@ open log rows of a running Emacs that keel does not own."
                      (key (if (eq 'agent (rsr/agent-keel--log-kind sid reason))
                               sid
                             (rsr/agent-keel--owner-key owner)))
-                     (checkout (and cwd (rsr/agent-sessions--checkout cwd))))
+                     (checkout (and cwd (rsr/agent-sessions--checkout cwd)))
+                     (repo (rsr/agent-sessions--cv-repo repo)))
+          ;; Its repository; else the one its directory is in; else, outside
+          ;; git, its keel group, which is what the dashboard showed.  Never
+          ;; the directory itself, or every such terminal would make a
+          ;; workspace of wherever it happens to be.
+          (when (rsr/agent-sessions--cv-pane-dir-p repo)
+            (puthash repo (rsr/agent-sessions--cv-group group) (gethash 'pane-dirs cv))
+            (setq repo nil))
           (rsr/agent-sessions--cv-add-member
            cv key
-           (or (rsr/agent-sessions--cv-repo repo)
+           (or repo
                (rsr/agent-sessions--cv-repo (nth 3 checkout))
-               (rsr/agent-sessions--cv-repo cwd)
-               (rsr/agent-sessions--cv-repo worktree)
-               (rsr/agent-sessions--canonical-path "~"))
+               (rsr/agent-sessions--cv-group group))
            (max (or updated 0) (or opened 0)))
           (puthash id key aliases))))
-    (pcase-dolist (`(,emacs-sid ,sid ,repo ,worktree ,opened)
-                   (sqlite-select db "SELECT emacs_sid, agent_sid, repo, worktree, opened_at
+    (pcase-dolist (`(,emacs-sid ,sid ,repo ,opened)
+                   (sqlite-select db "SELECT emacs_sid, agent_sid, repo, opened_at
                                         FROM sessions WHERE closed_at IS NULL ORDER BY id"))
       (unless (gethash emacs-sid aliases)
         (when (rsr/agent-sessions--cv-alive-p cv emacs-sid)
           (let ((key (or sid emacs-sid)))
             (rsr/agent-sessions--cv-add-member
-             cv key (or (rsr/agent-sessions--cv-repo repo) (rsr/agent-sessions--cv-repo worktree))
+             cv key (or (rsr/agent-sessions--cv-repo repo) (rsr/agent-sessions--cv-group nil))
              opened)
             (puthash emacs-sid key aliases)))))))
 
@@ -428,10 +458,10 @@ open log rows of a running Emacs that keel does not own."
   (let ((repos (gethash 'repos cv)))
     (pcase-dolist (`(,path ,first ,last ,closed)
                    (sqlite-select (gethash 'db cv)
-                                  "SELECT COALESCE(repo, worktree), MIN(opened_at),
-                                          MAX(opened_at), MAX(closed_at)
-                                     FROM sessions GROUP BY COALESCE(repo, worktree)"))
-      (when-let ((repo (rsr/agent-sessions--cv-repo path)))
+                                  "SELECT repo, MIN(opened_at), MAX(opened_at), MAX(closed_at)
+                                     FROM sessions WHERE repo IS NOT NULL AND repo != ''
+                                    GROUP BY repo"))
+      (when-let ((repo (rsr/agent-sessions--cv-home cv path)))
         (let ((known (gethash repo repos)))
           (puthash repo (list :first (min first (or (plist-get known :first) first))
                               :opened (max last (or (plist-get known :opened) 0))
@@ -457,7 +487,7 @@ so its times are often equal."
         (ob (or (plist-get (gethash b (gethash 'repos cv)) :opened) 0)))
     (cond ((/= aa ab) (> aa ab))
           ((/= oa ob) (> oa ob))
-          (t (string< a b)))))
+          (t (string< (format "%s" a) (format "%s" b))))))
 
 (defun rsr/agent-sessions--cv-live-p (cv repo)
   (let (live)
@@ -476,8 +506,8 @@ A plist: :dest (member KEY), or a pass-up's (folder OLD-ID), (repo REPO) or
      ((gethash key members) (list :dest (list 'member key)))
      (alias (list :dest (list 'member alias)))
      (t
-      (pcase-let ((`(,sid ,repo ,worktree ,title ,label)
-                   (car (sqlite-select db "SELECT agent_sid, repo, worktree, title, label
+      (pcase-let ((`(,sid ,repo ,title ,label)
+                   (car (sqlite-select db "SELECT agent_sid, repo, title, label
                                              FROM sessions WHERE agent_sid = ?1 OR emacs_sid = ?1
                                             ORDER BY (agent_sid = ?1) DESC, id DESC LIMIT 1"
                                        (list key)))))
@@ -489,8 +519,9 @@ A plist: :dest (member KEY), or a pass-up's (folder OLD-ID), (repo REPO) or
                                                      AND folder_id IN (SELECT id FROM folders)
                                                   ORDER BY agent_sid = ? DESC LIMIT 1"
                                              (list key (or sid key) key))))
-                (repo (or (rsr/agent-sessions--cv-repo repo)
-                          (rsr/agent-sessions--cv-repo worktree))))
+                ;; Its repository; never the directory it ran in, which
+                ;; `--log-open' records as `worktree' outside git.
+                (repo (rsr/agent-sessions--cv-home cv repo)))
             (list :dest (cond (folder (list 'folder folder))
                               (repo (list 'repo repo))
                               (t (list 'unsorted)))
@@ -503,7 +534,7 @@ A plist: :dest (member KEY), or a pass-up's (folder OLD-ID), (repo REPO) or
   "Where a row of the old OWNER-KIND and OWNER-KEY goes (see `--cv-session-dest')."
   (pcase owner-kind
     ("session" (rsr/agent-sessions--cv-session-dest cv owner-key))
-    ("workspace" (list :dest (if-let ((repo (rsr/agent-sessions--cv-repo owner-key)))
+    ("workspace" (list :dest (if-let ((repo (rsr/agent-sessions--cv-home cv owner-key)))
                                  (list 'repo repo)
                                (list 'unsorted))))
     ("folder" (list :dest (if (gethash (string-to-number owner-key) (gethash 'old-folders cv))
@@ -593,7 +624,7 @@ every repository of the log, of a member, of a folder and of CANDIDATES."
     (dolist (row (sqlite-select (gethash 'db cv)
                                 "SELECT DISTINCT repo FROM sessions
                                   WHERE repo IS NOT NULL AND repo != ''"))
-      (puthash (rsr/agent-sessions--cv-repo (car row)) t needed))
+      (puthash (rsr/agent-sessions--cv-home cv (car row)) t needed))
     (maphash (lambda (_key member) (puthash (plist-get member :repo) t needed))
              (gethash 'members cv))
     (maphash (lambda (_id dest) (puthash (or (cadr (memq 'repo dest)) 'unsorted) t needed))
@@ -621,25 +652,27 @@ every repository of the log, of a member, of a folder and of CANDIDATES."
                                     (rsr/agent-sessions--cv-later-repo-p cv a b)
                                   la)))))
     (dolist (repo repos)
-      (let* ((base (rsr/agent-sessions--repo-name repo))
+      (let* ((base (if (consp repo) (cdr repo) (rsr/agent-sessions--repo-name repo)))
              (live (rsr/agent-sessions--cv-live-p cv repo))
              ;; A live workspace already at this home (made by the additive
              ;; schema) is this repository's, under the name it has.
-             (existing (and live (caar (sqlite-select
+             (existing (and live (stringp repo) (caar (sqlite-select
                                         db "SELECT name FROM workspaces
                                              WHERE home = ? AND ended_at IS NULL"
                                         (list repo)))))
              (name (cond (existing existing)
+                         ((consp repo) base)
                          ((or (member base names) (and live (member base taken)))
                           (rsr/agent-sessions--workspace-name-variant base repo))
                          (t base)))
              (n 1))
         (unless existing
           (while (or (member name names) (and live (member name taken)))
-            (setq name (format "%s %d" (rsr/agent-sessions--workspace-name-variant base repo)
+            (setq name (format "%s %d" (if (consp repo) base
+                                         (rsr/agent-sessions--workspace-name-variant base repo))
                                (cl-incf n))))
           (unless (equal name base)
-            (push (cons repo name) (gethash 'renames cv))))
+            (push (cons (rsr/agent-sessions--cv-key-name repo) name) (gethash 'renames cv))))
         (push name names)
         (push (list repo name live) groups)))
     ;; Made least recently used first, so `used_seq' orders them by use.
@@ -650,16 +683,18 @@ every repository of the log, of a member, of a folder and of CANDIDATES."
                    (info (gethash repo (gethash 'repos cv)))
                    (used (let ((a (rsr/agent-sessions--cv-activity cv repo)))
                            (if (> a 0) a now)))
-                   (existing (and live (caar (sqlite-select
-                                              db "SELECT id FROM workspaces
-                                                   WHERE home = ? AND ended_at IS NULL"
-                                              (list repo))))))
+                   (existing (and live (stringp repo)
+                                  (caar (sqlite-select
+                                         db "SELECT id FROM workspaces
+                                              WHERE home = ? AND ended_at IS NULL"
+                                         (list repo))))))
         (if existing
             (puthash repo existing ids)
           (sqlite-execute db "INSERT INTO workspaces
                                 (name, home, created_at, used_at, used_seq, ended_at)
                               VALUES (?, ?, ?, ?, ?, ?)"
-                          (list name repo (or (plist-get info :first) now) used (cl-incf seq)
+                          (list name (and (stringp repo) repo) (or (plist-get info :first) now)
+                                used (cl-incf seq)
                                 (unless live
                                   (let ((closed (or (plist-get info :closed) 0)))
                                     (if (> closed 0) closed now)))))
@@ -938,7 +973,7 @@ Runs inside the caller's transaction, on DB only; see the commentary above."
     (puthash 'db db cv)
     (puthash 'now (rsr/agent-sessions--now) cv)
     (dolist (table '(alive members aliases repos needed ws folder-map folder-ws old-folders
-                     placed written))
+                     placed written pane-dirs))
       (puthash table (make-hash-table :test 'equal) cv))
     (puthash 'ledger (make-hash-table :test 'equal) cv)
     (rsr/agent-sessions--cv-normalize db)
@@ -948,7 +983,7 @@ Runs inside the caller's transaction, on DB only; see the commentary above."
     ;; not place) goes with the first running agent assigned to it.
     (pcase-dolist (`(,id ,repo) (sqlite-select db "SELECT id, repo FROM folders"))
       (puthash id
-               (if-let ((repo (or (rsr/agent-sessions--cv-repo repo)
+               (if-let ((repo (or (rsr/agent-sessions--cv-home cv repo)
                                   (seq-some (lambda (row)
                                               (plist-get (gethash (car row) (gethash 'members cv))
                                                          :repo))

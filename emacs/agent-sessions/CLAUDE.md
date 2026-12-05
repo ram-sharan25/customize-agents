@@ -1316,6 +1316,13 @@ attachment; one unaccounted for undoes the lot. What becomes what:
 - Each terminal the dashboard showed (a keel terminal not ended, stopped or
   not; an open session of an Emacs still running) is a member, in its
   folder's workspace when it had a folder, else its repository's. A
+  directory is not a repository: outside git, `--log-open` records a keel
+  pane's own directory as its `repo` and any session's as its `worktree`.
+  So a live terminal with no repository is in a workspace of its keel
+  group, without a home, one per group as the dashboard showed them (and
+  what its directory owned goes there); a closed one's things pass up to
+  `(unsorted)`. An agent that quit left a shell (`rsr/agent-keel--log-kind`),
+  which is the member; the agent's things pass up. A
   workspace with a member is live; every other repository is an ended
   workspace, its folders and things the history of its name — a workspace
   lives while it has an agent or terminal, so one with only folders would
