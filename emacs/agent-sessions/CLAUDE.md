@@ -1237,7 +1237,13 @@ background start does not change the selected window. A terminal discovered
 by a hook joins current, or the first workspace named after its directory.
 Selecting another workspace's terminal lands there without restoring its
 layout. Selecting a file never lands. Keel's group label comes from the
-terminal's workspace, not its current checkout.
+terminal's workspace, not its current checkout, and follows a rename.
+A placement bound for an opening (`--landing-override`, `--resume-key`,
+`--replace-key`) belongs to the terminal being opened alone:
+`--register-terminal` reads it only when its caller says it just opened the
+buffer (`OPENING`: the native register, `--create-terminal`, `keel-open`).
+Opening waits for the owner, and the hook and sync events of other terminals
+that run meanwhile would otherwise take it.
 
 **Removing a terminal is different from detaching a pane.** Only a confirmed
 end removes membership. Exited or lost terminals remain rows until removed;
@@ -1246,6 +1252,16 @@ up to its folder or workspace and keeps unread inbox items unread. The last
 row ends the workspace; its folders and items remain in history, and Emacs
 returns to the most recently used live workspace. Moving a terminal instead
 carries its items and can end an empty source without passing anything up.
+A merge onto a session that already has a row (a known agent resumed in a
+fresh shell) drops the shell's row and ends its workspace if that was the last
+row. An error ending a member never aborts a kill or turns a confirmed end
+into a detach.
+Native terminals die with Emacs without running their kill hook, so at
+startup `--prune-orphans` ends the rows nothing can show: a terminal id of an
+Emacs no longer running, a `keel:` key with no keel record, an agent id with
+no keel record, no live buffer and no other running Emacs holding it open. Its
+things pass up like any end; keel's records are reconciled as lost rows
+instead.
 
 **A workspace screen includes the whole selected frame.** The workspace
 model tracks the current and previous window states and saves the current
@@ -1254,7 +1270,14 @@ switch restores panes by keel owner id, reopens existing files by path, and
 skips missing buffers. At startup, restore the current workspace once after
 keel reattachment and spool replay. If the owner hasn't started, defer both
 replay and restoration until the first successful sync; don't save the
-interim frame over the stored screen. Jumping to a terminal through `C-c s` shows just that
+interim frame over the stored screen. Waiting has an end: an error in keel's
+startup restores at once, and `rsr/agent-workspace-startup-timeout` (30 s)
+gives up, with a warning and no restore. A restore that fails keeps the stored
+screen: the frame as it stands is saved only once it changes. A save skipped
+during a restore is tried again. The hooks run from redisplay report a
+database error instead of signalling, since a hook that signals is removed.
+Loading the package into an Emacs that has already started seeds tracking and
+restores nothing: the windows are the user's. Jumping to a terminal through `C-c s` shows just that
 terminal; dashboard `RET` still brings its keel split set.
 
 **A member is keyed by the most durable identity a terminal has.** The
@@ -1265,6 +1288,8 @@ A plain shell's folder used to live only in a buffer-local; it is a member
 row now, so it survives a restart. When a key becomes more durable (the agent
 reports its id, keel reattaches a pane, `R` restarts a lost row),
 `rsr/agent-sessions--rekey-session` moves the member row and its attachments.
+A new agent in a terminal whose agent ended (a `/clear`, `claude` again) takes
+over the old agent's row the same way, so it stays in its workspace and folder.
 A restarted shell has a new owner too, so `--take-lost-place` also moves its
 note and workflow state from the old owner's key (or, older, its terminal
 id) to the new owner's.
@@ -1298,7 +1323,9 @@ fails closed: the handle is closed, not kept (code expecting schema 4 would
 write the old file, and the reap would close its open sessions as crashed),
 and `--db` signals why (`rsr/agent-sessions--db-failed`) without trying
 again, since once per hook would be a backup per hook; a reload or a restart
-tries again. A reload that fails closes the handle the old code held. The
+tries again. A reload that fails closes the handle the old code held. WAL is
+switched on only once the file is up to date: that rewrites the header, and a
+refused file stays byte for byte as it was. The
 change takes every schema-3 release: the first had no `registered_folders`,
 and keel's record had no `ended` before it gained one (keel's own
 `rsr/agent-keel--db-columns` adds it, on the changeover's handle); a shape
@@ -1480,7 +1507,9 @@ the modules would stay stale and the schema re-run in `agent-sessions-db.el`
 would never reach the open handle; without keel's, a reload kept the old
 registrar, and a reattach could not move a member to its new key
 (`tests/shell/agent-sessions-hot-reload.sh` loads the release before the
-changeover and reloads this one over it). Do not load one
+changeover and reloads this one over it). The extensions that use the
+dashboard without being required by it (`rsr/agent-sessions--extension-modules`:
+`agent-workflow`, `agent-jump`) load again last, when they were loaded. Do not load one
 module on its own after changing several: load the entry. A
 `-L modules` batch byte-compile mis-resolves `(require 'magit)` against the
 sibling `modules/magit.el` config file, so trust the live load for validation.
