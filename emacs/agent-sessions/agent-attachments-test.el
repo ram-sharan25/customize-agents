@@ -1494,9 +1494,10 @@ agent A2 (\"sid2\") in F; `f' is F's owner, `a1' and `a2' the agents' owners."
                                         (rsr/agent-attachments--collect (list ws) only)))))
           (should (equal '(file codebase) (seq-sort-by #'symbol-name #'string> (kinds))))
           (should (equal '(codebase) (kinds '(codebase))))
-          ;; Attached as what it is, the stored row stands alone.
+          ;; Attached as what it is, the file row changes its kind and the
+          ;; stored row stands alone.
           (rsr/agent-attachments--attach ws 'codebase (concat "file:" main) "Mine")
-          (should (equal '(file codebase) (seq-sort-by #'symbol-name #'string> (kinds))))
+          (should (equal '(codebase) (kinds)))
           (should (= 1 (length (rsr/agent-attachments--collect (list ws) '(codebase))))))))))
 
 (ert-deftest rsr/agent-attachments-list-derived-rows-of-a-home ()
