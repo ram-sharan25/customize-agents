@@ -281,6 +281,8 @@ events that followed left it there for the rest of the turn."
                     "printf '\"Shared test\"\\n'\n"))
           (set-file-modes fake-client #o755)
           (setenv "PATH" (concat directory path-separator (getenv "PATH")))
+          ;; An agent's terminal sets EMACSCLIENT, which wins over PATH.
+          (setenv "EMACSCLIENT" nil)
           (setenv "EMACS_AGENT_SESSION_ID" "stale-terminal")
           (setenv "CODEX_SESSION_ID" "older-codex-id")
           (setenv "CODEX_THREAD_ID" "current-thread")
@@ -2352,7 +2354,10 @@ Each payload is camelCase with no event name, as agy sends it."
                        #'ignore))
               (dolist (event events)
                 (let* ((process-environment
+                        ;; A bare "EMACSCLIENT" unsets the one an agent's
+                        ;; terminal sets, which would win over PATH.
                         (append (list "EMACS_AGENT_SESSION_ID=term"
+                                      "EMACSCLIENT"
                                       (format "PATH=%s:%s" bin (getenv "PATH")))
                                 process-environment))
                        (form (progn
