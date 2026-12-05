@@ -1309,6 +1309,17 @@ agent A2 (\"sid2\") in F; `f' is F's owner, `a1' and `a2' the agents' owners."
           (rsr/agent-attachments-list ws 'pr))
         (should-not (rsr/agent-attachments--rows (list ws) '(pr)))))))
 
+(ert-deftest rsr/agent-attachments-list-offers-when-the-kind-is-only-in-the-inbox ()
+  "A kind drawn nowhere (the inbox is hidden when narrowed) still offers to attach."
+  (rsr/agent-attachments-test--with-tree
+    (rsr/agent-attachments--attach a1 'plan "file:/zz/sent/" "Sent plan" 'inbox "sid2")
+    (let (asked)
+      (cl-letf (((symbol-function 'y-or-n-p) (lambda (p) (setq asked p) nil)))
+        (rsr/agent-attachments-list a1 'plan))
+      (should (string-match-p "Nothing of kind plan here" asked))
+      (should (string-match-p "Nothing of this kind here" (rsr/agent-attachments-test--list-text)))
+      (should-not (string-match-p "Sent plan" (rsr/agent-attachments-test--list-text))))))
+
 (ert-deftest rsr/agent-attachments-list-plus-attaches-to-the-buffers-owner ()
   (rsr/agent-attachments-test--with-tree
     (rsr/agent-attachments-list f)

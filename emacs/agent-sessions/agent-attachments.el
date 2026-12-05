@@ -1577,10 +1577,12 @@ The dashboard's inbox badge counts what this list opened, removed or read."
          (kind rsr/agent-attachments--kind)
          (category rsr/agent-attachments--category)
          (owners (rsr/agent-attachments--below rsr/agent-attachments--owner))
-         (rows (rsr/agent-attachments--collect owners (and kind (list kind)) category))
+         ;; Narrowed to a kind, the inbox stays out unless it was asked for, so
+         ;; "nothing of this kind" is decided on the attachments alone.
+         (rows (rsr/agent-attachments--collect owners (and kind (list kind))
+                                               (or category (and kind 'attachment))))
          (line (line-number-at-pos))
          (show-attachments (not (eq category 'inbox)))
-         ;; Narrowed to a kind, the inbox stays out unless it was asked for.
          (show-inbox (or (eq category 'inbox) (and (null category) (null kind)))))
     (erase-buffer)
     (magit-insert-section (rsr/agent-attachments-root)
