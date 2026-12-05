@@ -66,12 +66,14 @@ reachable() { "$emacsclient" -e t >/dev/null 2>&1; }
 # the server's reply in separate reads and does not rejoin a message that
 # straddles two of them, so a long reply (sent in -print-nonl chunks) can come
 # out as "Unknown message" errors plus text still quoted, with spaces as &_
-# and "-" as &-.  Only a short acknowledgement goes over the socket.
+# and "-" as &-.  Only a short acknowledgement goes over the socket.  The
+# form has run by the time the file is written, so a failed write answers with
+# the text instead of an error, which would lose what the form did.
 call() {
   file_=
   [ -z "$reply_dir" ] || file_=$(mktemp "$reply_dir/reply.XXXXXX" ) || file_=
   if [ -n "$file_" ]; then
-    form_="(let ((r_ (progn $1))) (let ((coding-system-for-write 'utf-8-unix)) (with-temp-file \"$(esc "$file_")\" (insert (if (stringp r_) r_ (prin1-to-string r_))))) \"\")"
+    form_="(let ((r_ (progn $1))) (let ((coding-system-for-write 'utf-8-unix)) (condition-case nil (progn (with-temp-file \"$(esc "$file_")\" (insert (if (stringp r_) r_ (prin1-to-string r_)))) \"\") (error (if (stringp r_) r_ (prin1-to-string r_))))))"
   else
     form_=$1
   fi
