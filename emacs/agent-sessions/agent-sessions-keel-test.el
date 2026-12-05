@@ -317,6 +317,15 @@ backend, and tears everything down (panes, server, directory, database)."
           (db-file (expand-file-name "agent-sessions.db" dir))
           (rsr/agent-sessions-db-file db-file)
           (rsr/agent-sessions--db nil)
+          (rsr/agent-workspace-current nil)
+          (rsr/agent-workspace--current-name nil)
+          (rsr/agent-workspace--state-now nil)
+          (rsr/agent-workspace--state-before nil)
+          (rsr/agent-workspace--state-frame nil)
+          (rsr/agent-workspace--state-workspace nil)
+          (rsr/agent-workspace--screen-timer nil)
+          (rsr/agent-sessions--folders-loaded-p nil)
+          (rsr/agent-sessions--folder-assignments nil)
           (rsr/agent-sessions-spool-directory (expand-file-name "spool" dir))
           (rsr/agent-sessions-terminal 'keel)
           (rsr/agent-keel--instance nil)
@@ -349,6 +358,8 @@ backend, and tears everything down (panes, server, directory, database)."
              (kill-buffer b))))
        ;; Killing the panes asked for their terminals to be taken up again.
        (rsr/agent-keel-test--cancel-timers)
+       (when rsr/agent-workspace--screen-timer
+         (cancel-timer rsr/agent-workspace--screen-timer))
        (dolist (v rsr/agent-keel-test--viewers)
          (when (process-live-p (cdr v)) (delete-process (cdr v))))
        ;; Its accepted connections too: one still unread would answer, in
@@ -2017,8 +2028,8 @@ log row closed by a crash.  The owner must have been listed already."
             (should entry)
             (rsr/agent-sessions--folder-set
              (list :agent-session-id "sid-lost" :repo-root repo) folder)
+            (rsr/agent-sessions--folder-set (rsr/agent-sessions--session-for-id live-id) folder)
             (with-current-buffer live
-              (setq-local rsr/agent-session--folder-id folder)
               (setq-local rsr/agent-session--marked-unread t))
             (let ((text (rsr/agent-keel-test--dashboard-text)))
               (should (string-search "task (1)" text))

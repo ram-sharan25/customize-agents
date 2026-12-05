@@ -3,9 +3,13 @@
 ;;; Code:
 
 (require 'cl-lib)
+(require 'magit-section)
 (require 'agent-sessions-db)
 (require 'agent-sessions-store)
 (require 'agent-sessions-keel-layout)
+
+(declare-function rsr/agent-sessions--create-terminal "agent-sessions-commands")
+(declare-function rsr/agent-sessions--session-for-id "agent-sessions-terminals")
 
 (defconst rsr/agent-workspace--folders-table "folders"
   "The table of folders, each in one workspace (schema 4).")
@@ -177,6 +181,10 @@
 
 (defvar rsr/agent-workspace-current nil
   "The current workspace's integer id, or nil when none is current.")
+(defvar rsr/agent-workspace--current-name nil
+  "Cached name of the current workspace, so redisplay need not read SQLite.")
+(defvar rsr/agent-workspace--landing-override nil
+  "Dynamic placement of a new terminal, as a workspace/folder plist.")
 (defvar rsr/agent-workspace--state-now nil)
 (defvar rsr/agent-workspace--state-before nil)
 (defvar rsr/agent-workspace--state-frame nil)
@@ -264,11 +272,191 @@
     (string-to-number id)))
 
 (defun rsr/agent-workspace--set-current (id-or-nil)
-  "Persist ID-OR-NIL as the current workspace."
+  "Persist ID-OR-NIL as current and update the in-memory mode line."
   (let ((db (rsr/agent-sessions--db)))
     (if id-or-nil
         (rsr/agent-sessions--meta-set db "current_workspace" id-or-nil)
-      (sqlite-execute db "DELETE FROM meta WHERE key = 'current_workspace'"))))
+      (sqlite-execute db "DELETE FROM meta WHERE key = 'current_workspace'")))
+  (setq rsr/agent-workspace-current id-or-nil
+        rsr/agent-workspace--current-name
+        (and id-or-nil (plist-get (rsr/agent-workspace--get id-or-nil) :name)))
+  (force-mode-line-update t)
+  id-or-nil)
+
+(defun rsr/agent-workspace--load-current ()
+  "Load the current live workspace from SQLite, without restoring its screen."
+  (let* ((id (rsr/agent-workspace--current))
+         (row (and id (rsr/agent-workspace--get id))))
+    (if (and row (not (plist-get row :ended-at)))
+        (setq rsr/agent-workspace-current id
+              rsr/agent-workspace--current-name (plist-get row :name))
+      (rsr/agent-workspace--set-current (plist-get (car (rsr/agent-workspace--live)) :id))))
+  rsr/agent-workspace-current)
+
+(defun rsr/agent-workspace-mode-line ()
+  "Name of the current workspace for the mode line."
+  (format " [%s]" (or rsr/agent-workspace--current-name "no workspace")))
+
+(defun rsr/agent-workspace--switch-to (id)
+  "Switch to live workspace ID, restoring its screen, and return ID."
+  (unless (eql id rsr/agent-workspace-current)
+    (let ((row (and id (rsr/agent-workspace--get id))))
+      (unless (and row (not (plist-get row :ended-at)))
+        (user-error "No live workspace: %s" id)))
+    (rsr/agent-workspace--leave rsr/agent-workspace-current)
+    (rsr/agent-workspace--set-current id)
+    (rsr/agent-workspace--touch id)
+    (rsr/agent-workspace--arrive id)
+    (rsr/agent-sessions--refresh-if-visible))
+  id)
+
+(defun rsr/agent-workspace--read-name ()
+  "Read a live workspace's name or a new one, defaulting to the previous one."
+  (let* ((live (rsr/agent-workspace--live))
+         (names (mapcar (lambda (row) (plist-get row :name)) live))
+         (other (seq-find (lambda (row) (not (eql (plist-get row :id)
+                                                 rsr/agent-workspace-current))) live)))
+    (completing-read (if live "Workspace: " "No workspace. Create: ")
+                     names nil nil nil nil (plist-get other :name))))
+
+;;;###autoload
+(defun rsr/agent-workspace-switch (name)
+  "Switch to workspace NAME, creating a workspace and shell if new.
+Interactively, offer live names with the most recently used other workspace
+as the default.  An empty name without a default leaves things unchanged."
+  (interactive (list (rsr/agent-workspace--read-name)))
+  (let ((name (string-trim name)))
+    (unless (string-empty-p name)
+      (if-let* ((row (rsr/agent-workspace--by-name name)))
+          (rsr/agent-workspace--switch-to (plist-get row :id))
+        (rsr/agent-workspace-new name)))))
+
+;;;###autoload
+(defun rsr/agent-workspace-new (name &optional home)
+  "Create and switch to workspace NAME and open a shell there.
+Start the shell at repository HOME, or `~/' when creating by name."
+  (interactive (list (read-string "New workspace: ")))
+  (let ((name (string-trim name)))
+    (when (string-empty-p name) (user-error "Workspace name cannot be empty"))
+    (let* ((id (rsr/agent-workspace--create name home))
+           (previous rsr/agent-workspace-current)
+           (rsr/agent-workspace--landing-override (list :workspace-id id))
+           (display-buffer-overriding-action rsr/agent-keel--here-action)
+           (completed nil))
+      (unwind-protect
+          (progn
+            (rsr/agent-workspace--switch-to id)
+            (unless (buffer-live-p (rsr/agent-sessions--create-terminal (or home "~/")))
+              (user-error "No terminal opened for %s" name))
+            (rsr/agent-workspace--working-view-set id t)
+            (setq completed t)
+            id)
+        (unless completed
+          ;; An unsuccessful launch is not a workspace in history.
+          (rsr/agent-workspace--end id)
+          (sqlite-execute (rsr/agent-sessions--db) "DELETE FROM workspaces WHERE id = ?" (list id))
+          (rsr/agent-workspace--set-current previous)
+          (rsr/agent-workspace--arrive previous))))))
+
+;;;###autoload
+(defun rsr/agent-workspace-from-repo (dir)
+  "Switch to the live workspace of DIR's main checkout, or create one."
+  (interactive "DRepository or worktree: ")
+  (let* ((home (nth 3 (rsr/agent-sessions--checkout dir)))
+         (name (and home (rsr/agent-sessions--repo-name home))))
+    (unless home (user-error "Not in a git checkout: %s" dir))
+    (if-let* ((row (rsr/agent-workspace--by-home home)))
+        (rsr/agent-workspace--switch-to (plist-get row :id))
+      (while (rsr/agent-workspace--by-name name)
+        (setq name (string-trim (read-string "Name in use; another name: ")))
+        (when (string-empty-p name) (user-error "Workspace name cannot be empty")))
+      (rsr/agent-workspace-new name home))))
+
+;;;###autoload
+(defun rsr/agent-workspace-rename (id name)
+  "Rename live workspace ID to NAME, which must not already be in use.
+Interactively, rename the workspace heading at point, else current."
+  (interactive
+   (let* ((section (and (derived-mode-p 'rsr/agent-sessions-mode) (magit-current-section)))
+          (id (or (and section (eq (oref section type) 'rsr/agent-session-workspace)
+                       (oref section value))
+                  (rsr/agent-workspace--require-current))))
+     (list id (read-string "Workspace name: " (plist-get (rsr/agent-workspace--get id) :name)))))
+  (let ((name (string-trim name)))
+    (when (string-empty-p name) (user-error "Workspace name cannot be empty"))
+    (rsr/agent-workspace--rename id name)
+    (when (eql id rsr/agent-workspace-current)
+      (setq rsr/agent-workspace--current-name name)
+      (force-mode-line-update t))
+    (rsr/agent-sessions--refresh-if-visible)))
+
+(defun rsr/agent-workspace--require-current ()
+  "Return current workspace id, offering to create one when there is none."
+  (or rsr/agent-workspace-current
+      (call-interactively #'rsr/agent-workspace-switch)
+      (user-error "No workspace; create one")))
+
+(defun rsr/agent-workspace--buffer-member (buf)
+  "Return BUF's membership, if BUF is a tracked terminal."
+  (when-let* ((id (buffer-local-value 'rsr/agent-session-id buf))
+              (session (or (rsr/agent-sessions--session-for-id id)
+                           (list :buffer buf)))
+              (key (rsr/agent-workspace--session-key session)))
+    (rsr/agent-workspace--member key)))
+
+(defun rsr/agent-workspace--landing-interactive ()
+  "Return placement at point, then current; only call from a user command.
+Return nil when neither gives a workspace; terminal creation will fall back."
+  (or (when (derived-mode-p 'rsr/agent-sessions-mode)
+        (let ((section (magit-current-section)) placement)
+          (while (and section (not placement))
+            (let ((value (oref section value)))
+              (setq placement
+                    (pcase (oref section type)
+                      ('rsr/agent-session-row
+                       (when-let* ((session (rsr/agent-sessions--session-for-id value))
+                                   (key (rsr/agent-workspace--session-key session)))
+                         (rsr/agent-workspace--member key)))
+                      ('rsr/agent-session-folder
+                       (when-let* ((folder (rsr/agent-sessions--folder value)))
+                         (list :workspace-id (plist-get folder :workspace-id) :folder-id value)))
+                      ('rsr/agent-session-workspace (list :workspace-id value))
+                      ('rsr/agent-session-repo
+                       (when-let* ((row (rsr/agent-workspace--by-home (plist-get value :root))))
+                         (list :workspace-id (plist-get row :id)))))))
+            (setq section (oref section parent)))
+          placement))
+      (rsr/agent-workspace--buffer-member (current-buffer))
+      (and rsr/agent-workspace-current (list :workspace-id rsr/agent-workspace-current))))
+
+(defun rsr/agent-workspace--landing-for (parent-key opener-key)
+  "Choose placement beside PARENT-KEY, else OPENER-KEY, else by background rule."
+  (or (and parent-key (rsr/agent-workspace--member parent-key))
+      (and opener-key (rsr/agent-workspace--member opener-key))
+      (rsr/agent-workspace--landing-background)))
+
+(defun rsr/agent-workspace--landing-background ()
+  "Return current placement, or make a workspace from `default-directory'."
+  (list :workspace-id
+        (or rsr/agent-workspace-current
+            (rsr/agent-workspace--load-current)
+            (let* ((home (nth 3 (rsr/agent-sessions--checkout default-directory)))
+                   (id (if home (rsr/agent-workspace--for-home home)
+                         (rsr/agent-workspace--create
+                          (rsr/agent-sessions--repo-name default-directory)))))
+              (rsr/agent-workspace--working-view-set id t)
+              (rsr/agent-workspace--set-current id)))))
+
+(defun rsr/agent-workspace--register-terminal (buf)
+  "File live terminal BUF by its durable key, preserving existing membership."
+  (let* ((id (buffer-local-value 'rsr/agent-session-id buf))
+         (session (or (and id (rsr/agent-sessions--session-for-id id)) (list :buffer buf)))
+         (key (rsr/agent-workspace--session-key session)))
+    (unless (rsr/agent-workspace--member key)
+      (let ((placement (or rsr/agent-workspace--landing-override
+                           (rsr/agent-workspace--landing-background))))
+        (rsr/agent-workspace--member-set key (plist-get placement :workspace-id)
+                                        (plist-get placement :folder-id))))))
 
 (defun rsr/agent-workspace--history (name)
   "Return ended workspaces named NAME, most recently ended first."

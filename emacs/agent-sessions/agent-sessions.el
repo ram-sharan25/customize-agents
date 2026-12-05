@@ -136,6 +136,9 @@ the keel adoption at startup, and starting the Emacs server
   ;; window runs only the second hook.
   (add-hook 'window-buffer-change-functions #'rsr/agent-sessions--mark-on-screen-soon)
   (add-hook 'window-configuration-change-hook #'rsr/agent-sessions--mark-on-screen-soon)
+  ;; Establish the current workspace before tracking its layout.
+  (rsr/agent-workspace--load-current)
+  (add-to-list 'global-mode-string '(:eval (rsr/agent-workspace-mode-line)) t)
   (add-hook 'window-configuration-change-hook #'rsr/agent-workspace--track)
   (add-hook 'kill-emacs-hook #'rsr/agent-workspace--flush-screen)
   ;; Record that sessions still running at exit were *not* closed by the user.

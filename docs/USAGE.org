@@ -125,6 +125,15 @@ Panes made from one another with =C-b %= and =C-b "= form a split set, the one t
 
 The arrangement is saved whenever every member is on screen, and survives an Emacs restart and a reboot (=R= puts a restarted terminal back in its set).  =C-b n= / =C-b p= treat a set as one stop.
 
+* Current workspace
+
+The mode line shows the current workspace, or =[no workspace]=. Use
+=M-x rsr/agent-workspace-switch= to select a live name or type a new one.
+A new named workspace starts with one plain shell in your home directory.
+=M-x rsr/agent-workspace-from-repo= opens or switches to the workspace for
+that repository's main checkout, even if you select a linked worktree.
+Use =M-x rsr/agent-workspace-rename= to rename the current workspace.
+
 * Workspace screens
 
 A workspace's screen is the selected frame's entire layout, not just its

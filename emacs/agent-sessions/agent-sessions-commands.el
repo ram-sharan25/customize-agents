@@ -559,10 +559,15 @@ hides dimmed, with a new-folder entry first; see
 (defun rsr/agent-sessions--create-terminal (dir &optional name)
   "Open a new terminal in DIR named <NAME>-<backend>.
 NAME defaults to DIR's basename (typically the worktree name).  The backend
-is `rsr/agent-sessions-terminal'."
+is `rsr/agent-sessions-terminal'.  File the terminal using the bound workspace
+placement, or the background rule; this constructor never uses point."
   (let* ((base (or name (file-name-nondirectory (directory-file-name dir))))
-         (bufname (format "%s-%s" base rsr/agent-sessions-terminal)))
-    (rsr/agent-sessions--terminal-open dir bufname)))
+         (bufname (format "%s-%s" base rsr/agent-sessions-terminal))
+         (buf (rsr/agent-sessions--terminal-open dir bufname)))
+    (when (buffer-live-p buf)
+      (let ((default-directory (file-name-as-directory (expand-file-name dir))))
+        (rsr/agent-workspace--register-terminal buf)))
+    buf))
 
 (defun rsr/agent-sessions--goto-terminal-row (buf)
   "Move the dashboard's point to the row for terminal BUF, if it has one.

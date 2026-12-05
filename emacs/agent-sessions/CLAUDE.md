@@ -1233,6 +1233,12 @@ agent sent). `shared_links`, `registered_folders`, `shared_files` and
 names its saved versions in its `snapshot_*` columns, so a row that moves
 keeps them.
 
+**The current workspace is shown in the mode line.** Setup loads the id
+from SQLite and installs one mode-line entry; redisplay reads a cached name.
+`rsr/agent-workspace-switch` switches by name or creates a fresh workspace
+and shell. `rsr/agent-workspace-from-repo` resolves a linked worktree to its
+main checkout and reuses a live workspace with that home.
+
 **A workspace screen includes the whole selected frame.** The workspace
 model tracks the current and previous window states and saves the current
 one after a short delay, on a package jump, and at shutdown. A workspace
