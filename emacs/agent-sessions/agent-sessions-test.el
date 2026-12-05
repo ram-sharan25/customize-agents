@@ -3162,6 +3162,70 @@ Each payload is camelCase with no event name, as agy sends it."
         (when-let ((buf (get-buffer rsr/agent-sessions-working-view-buffer-name)))
           (kill-buffer buf))))))
 
+(ert-deftest rsr/agent-sessions-working-view-W-in-the-full-dashboard-updates-it ()
+  "`W' pressed in the full dashboard adds the workspace to the working buffer."
+  (rsr/agent-sessions-test--with-temp-db
+    (let* ((v (rsr/agent-workspace--create "Focus"))
+           (rsr/agent-sessions-display-side nil)
+           (rsr/agent-sessions-icons nil)
+           (rsr/agent-sessions (make-hash-table :test 'equal)))
+      (unwind-protect
+          (cl-letf (((symbol-function 'pop-to-buffer) #'ignore)
+                    ((symbol-function 'rsr/agent-sessions--live-entries) #'ignore))
+            (rsr/agent-sessions-list)
+            (rsr/agent-sessions-working-view)
+            (with-current-buffer rsr/agent-sessions-working-view-buffer-name
+              (should-not (string-match-p "^Focus" (buffer-string))))
+            (with-current-buffer rsr/agent-sessions-buffer-name
+              (goto-char (point-min))
+              (search-forward "Focus")
+              (rsr/agent-sessions-toggle-working-view))
+            (should (memq v (rsr/agent-workspace--working-view)))
+            (with-current-buffer rsr/agent-sessions-working-view-buffer-name
+              (should (string-match-p "^Focus" (buffer-string)))))
+        (dolist (name (list rsr/agent-sessions-buffer-name
+                            rsr/agent-sessions-working-view-buffer-name))
+          (when-let ((buf (get-buffer name))) (kill-buffer buf)))))))
+
+(ert-deftest rsr/agent-sessions-tree-hides-an-ended-workspace-in-both-buffers ()
+  "An ended workspace is drawn in neither dashboard buffer, nor its members as rows."
+  (rsr/agent-sessions-test--with-temp-db
+    (let* ((live (rsr/agent-workspace--create "LiveWS"))
+           (gone (rsr/agent-workspace--create "GoneWS"))
+           (buf (generate-new-buffer " *ended-ws*"))
+           (rsr/agent-sessions-display-side nil)
+           (rsr/agent-sessions-icons nil)
+           (rsr/agent-sessions (make-hash-table :test 'equal))
+           (entries (list (list :id "tl" :title "Alive row"
+                                :session (list :buffer buf :agent-session-id "sid-live"
+                                               :agent-type "claude" :status 'stopped))
+                          (list :id "tg" :title "Ghost row"
+                                :session (list :buffer buf :agent-session-id "sid-gone"
+                                               :agent-type "claude" :status 'stopped)))))
+      (rsr/agent-workspace--working-view-set live t)
+      (rsr/agent-workspace--working-view-set gone t)
+      (rsr/agent-workspace--member-set "sid-live" live)
+      (rsr/agent-workspace--member-set "sid-gone" gone)
+      (rsr/agent-workspace--end gone)
+      (unwind-protect
+          (cl-letf (((symbol-function 'pop-to-buffer) #'ignore)
+                    ((symbol-function 'rsr/agent-sessions--live-entries) (lambda () entries)))
+            (rsr/agent-sessions-list)
+            (rsr/agent-sessions-working-view)
+            (dolist (name (list rsr/agent-sessions-buffer-name
+                                rsr/agent-sessions-working-view-buffer-name))
+              (with-current-buffer name
+                (should (string-match-p "LiveWS" (buffer-string)))
+                (should (string-match-p "Alive row" (buffer-string)))
+                (should-not (string-match-p "GoneWS" (buffer-string)))
+                ;; Ending took its members: no row for the terminal.
+                (should-not (string-match-p "^ *[^ ]* Ghost row" (buffer-string)))))
+            (with-current-buffer rsr/agent-sessions-buffer-name
+              (should (string-match-p "no workspace: Ghost row" (buffer-string)))))
+        (mapc (lambda (b) (when (buffer-live-p b) (kill-buffer b)))
+              (list buf (get-buffer rsr/agent-sessions-buffer-name)
+                    (get-buffer rsr/agent-sessions-working-view-buffer-name)))))))
+
 (ert-deftest rsr/agent-sessions-working-view-k-removes-in-both-buffers ()
   "Killing a row with `k' in the working view removes it from both dashboard buffers."
   (rsr/agent-sessions-test--with-temp-db

@@ -838,6 +838,63 @@ reattaches, each giving it a new dashboard id."
         (mapc #'kill-buffer (list buf dashboard))
         (delete-file file)))))
 
+(defun rsr/folder-test--stopped-row-dashboard (buffer workspace)
+  "Fill BUFFER with WORKSPACE's heading and one row, \"lost-1\", of a stopped terminal."
+  (with-current-buffer buffer
+    (rsr/agent-sessions-mode)
+    (let ((inhibit-read-only t))
+      (magit-insert-section (rsr/agent-sessions-root)
+        (magit-insert-section (rsr/agent-session-workspace (list :id workspace :name "First"))
+          (magit-insert-heading "First\n")
+          (magit-insert-section (rsr/agent-session-row "lost-1")
+            (magit-insert-heading "Stopped row\n")))))
+    (goto-char (point-min))
+    (search-forward "Stopped row")
+    (beginning-of-line)))
+
+(ert-deftest rsr/folders-F-on-a-stopped-row-moves-it ()
+  "`F' on a lone not-running row moves its member and ends the emptied source."
+  (rsr/folder-test-with-db
+    (let* ((w1 (rsr/agent-workspace--create "First"))
+           (w2 (rsr/agent-workspace--create "Second"))
+           (dashboard (generate-new-buffer " *stopped-f-dash*"))
+           (rsr/agent-sessions (make-hash-table :test 'equal))
+           (rsr/agent-keel--lost (list (list :id "lost-1" :owner-id "own-s"))))
+      (unwind-protect
+          (progn
+            (rsr/agent-workspace--member-set (rsr/agent-keel--owner-key "own-s") w1)
+            (rsr/folder-test--stopped-row-dashboard dashboard w1)
+            (with-current-buffer dashboard
+              (cl-letf (((symbol-function 'completing-read) (lambda (&rest _) "Second"))
+                        ((symbol-function 'rsr/agent-sessions--refresh-all) #'ignore))
+                (rsr/agent-sessions-folder-action)))
+            (should (equal (list :key (rsr/agent-keel--owner-key "own-s")
+                                 :workspace-id w2 :folder-id nil)
+                           (rsr/agent-workspace--member (rsr/agent-keel--owner-key "own-s"))))
+            (should (plist-get (rsr/agent-workspace--get w1) :ended-at)))
+        (kill-buffer dashboard)))))
+
+(ert-deftest rsr/agent-sessions-y-on-a-stopped-row-says-it-is-not-running ()
+  "`y' on a not-running row with an inbox item refuses and leaves the item."
+  (rsr/folder-test-with-db
+    (let* ((w (rsr/agent-workspace--create "First"))
+           (key (rsr/agent-keel--owner-key "own-s"))
+           (owner (rsr/agent-attachments--owner 'session key))
+           (dashboard (generate-new-buffer " *stopped-y-dash*"))
+           (rsr/agent-sessions (make-hash-table :test 'equal))
+           (rsr/agent-keel--lost (list (list :id "lost-1" :owner-id "own-s"))))
+      (unwind-protect
+          (progn
+            (rsr/agent-workspace--member-set key w)
+            (rsr/agent-attachments--attach owner 'file "file:/tmp/stopped-y" "Findings" 'inbox)
+            (rsr/folder-test--stopped-row-dashboard dashboard w)
+            (with-current-buffer dashboard
+              (cl-letf (((symbol-function 'rsr/agent-sessions--live-entries) #'ignore))
+                (let ((err (should-error (rsr/agent-sessions-bring-in) :type 'user-error)))
+                  (should (string-match-p "not running" (cadr err))))))
+            (should (= 1 (length (rsr/agent-attachments--rows (list owner) nil 'inbox)))))
+        (kill-buffer dashboard)))))
+
 (ert-deftest rsr/agent-sessions-W-toggles-the-working-view ()
   "`W' adds and removes the workspace at point from the working view."
   (rsr/folder-test-with-db
