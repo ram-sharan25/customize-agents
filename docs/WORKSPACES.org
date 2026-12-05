@@ -19,7 +19,7 @@ The hierarchy is:
   - A newly created workspace always opens with one plain terminal (at the home checkout if started from a repository, or =~= if started by name).
   - A repository or worktree can be attached to multiple workspaces at the same time.
 - *Folder*: a group of agents and terminals inside one workspace, arranged by task. Folders stay until their workspace ends, even if empty.
-- *Member*: an agent session or plain terminal, tracked by its most durable key (=rsr/agent-workspace--session-key=: agent session id, else =keel:<owner-id>=, else terminal id). Each member belongs to exactly one workspace (and optionally one folder) at a time, and can be moved (=F= on the dashboard, or =M-x rsr/agent-workspace-move=, =C-c s m=). Moving a member carries its attachments and inbox items with it (=rsr/agent-attachments--move-with-session=).
+- *Member*: an agent session or plain terminal, tracked by its most durable key (=rsr/agent-workspace--session-key=: agent session id, else =keel:<owner-id>=, else terminal id). Each member belongs to exactly one workspace (and optionally one folder) at a time, and can be moved (=F= on the dashboard, or =M-x rsr/agent-workspace-move=, =C-c s m=). Moving a member carries its attachments and inbox items with it (=rsr/agent-attachments--move-with-session=). Moving the terminal you are looking at takes you with it: the destination becomes the current workspace (even when the move ends the source), and your windows are left as they are.
 - *Attachments and inbox*: every workspace, folder, and member has its own attachments in =attachments= (=agent-attachments.el=).
   - *Plain attachments*: things you attach or an agent records about its own work (plans, code folders, Linear issues, PRs, launch briefs). Never unread.
   - *Inbox*: files or links sent to a session by another agent (such as a findings summary). Inbox items arrive unread regardless of which workspace you are in, and show as =✉N= on the row and workspace heading (sent files are no longer drawn inline on the dashboard). Opening an inbox item marks it read and leaves it in the inbox until you *bring it in* (=y=, =rsr/agent-sessions-bring-in=, which tells the receiving agent to read it and turns it into a plain attachment on that agent) or *dismiss* it (=k=, which removes the entry while leaving the file on disk). Bringing in an inbox item sitting on a folder or workspace asks which live agent in that workspace should read it.
@@ -119,7 +119,7 @@ Workspace heading markers (=rsr/agent-sessions--insert-workspace=): =● = on th
 
 Derived rows (the workspace's home codebase and its linked worktrees) cannot be edited, relabelled, moved, or removed (=k=, =l=, =K=, =m= report that they come from the workspace's repository).
 
-In *history mode* (=C-c s h=): =RET= opens the item, =a= attaches it again to the current workspace, =D= clears history for that workspace name (asks confirmation), and =q= quits. ~=~ diffs a sent file's versions there too. Editing keys (=k=, =l=, =K=, =m=, =+=, =^=) report =Not in history=.
+In *history mode* (=C-c s h=): =RET= opens the item, =a= attaches it again to the current workspace, =D= clears history for that workspace name (asks confirmation), and =q= quits. ~=~ diffs a sent file's versions there too. Editing keys (=k=, =l=, =K=, =m=, =+=, =^=) and the level and inbox keys (=>=, =y=) report =Not in history=.
 
 * Attachment kinds and bring-in
 

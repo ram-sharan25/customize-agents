@@ -361,7 +361,7 @@ the lost terminal's owner (\"keel:ID\"), or once its old terminal id."
 ;;;###autoload
 (defun rsr/agent-sessions-restore ()
   "Restart what is not running, or resume a session that has ended.
-On a not-running row, restart its terminal in place of the row.  On a repo
+On a not-running row, restart its terminal in place of the row.  On a workspace
 or folder heading, restart every not-running row under it, two seconds
 apart.  Anywhere else, pick a session from the log to resume.
 

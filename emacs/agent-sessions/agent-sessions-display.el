@@ -293,7 +293,7 @@ Return nil without moving point when ID is no longer displayed."
       nil)))
 
 (defun rsr/agent-sessions--rows ()
-  "Return (LINE-POS . STATUS) for each session and attachment row, in order.
+  "Return (LINE-POS . STATUS) for each session row, in order.
 This is what the last render drew (`rsr/agent-sessions--row-status'), never a
 fresh lookup: only the render path knows the displayed status."
   rsr/agent-sessions--row-status)
@@ -352,12 +352,12 @@ Off, rows stay in creation order whatever their status."
              "Rows keep a fixed order")))
 
 (defun rsr/agent-sessions-next-attention ()
-  "Move to the next session or visible attachment that needs attention."
+  "Move to the next session that needs attention."
   (interactive)
   (rsr/agent-sessions--goto-row 'next #'rsr/agent-sessions--attention-p))
 
 (defun rsr/agent-sessions-prev-attention ()
-  "Move to the previous session or visible attachment that needs attention."
+  "Move to the previous session that needs attention."
   (interactive)
   (rsr/agent-sessions--goto-row 'prev #'rsr/agent-sessions--attention-p))
 

@@ -131,7 +131,7 @@ gone makes no live row. A not-running row is the one other kind: it comes from
 the sync sees the owner restarted,
 never by the render path querying the database. Its glyph `◌` and its face say it is not running, and `RET` opens
 nothing. `R` on a not-running row restarts it through
-`rsr/agent-keel--restore-job`; on a folder heading or a repository heading it
+`rsr/agent-keel--restore-job`; on a folder heading or a workspace heading it
 restarts every not-running row under it, two seconds apart; elsewhere it is the
 picker, and picking a session that already has a row is the same act. A shell
 whose directory is gone restarts in its checkout, `k` on a row whose restart is
@@ -195,7 +195,7 @@ uses, with a stand-in session holding just the agent id. The id is not
 decoration: the picker looks the choice up by the line's text, and before it
 was there two sessions with the same label and title collapsed into one line,
 leaving the other unreachable. Under keel, `R` on a not-running row, a folder
-heading or a repository heading restarts rows without the picker (see "The
+heading or a workspace heading restarts rows without the picker (see "The
 dashboard is ephemeral" above). A session with nothing to resume is dimmed, not
 hidden, so the list still accounts for everything the log knows. The list is
 unfiltered; `C-c C-r` inside it narrows to one repo and widens again, an opt-in
@@ -545,7 +545,7 @@ Another terminal opened into a member's window takes the whole place. `C-x 0`
 never breaks a set: it closes a window, not a membership.
 
 A group is a label: the headings, the mode line, where a new shell starts, the
-reach of `C-b n` / `C-b p` (terminals of the repository, in the dashboard's row
+reach of `C-b n` / `C-b p` (terminals of the workspace, in the dashboard's row
 order). It owns no window, and nothing is saved per group. `C-b s` is the
 workspace switch, not a chooser of groups.
 
@@ -991,9 +991,10 @@ it is a different key, not a modifier on this one.
 **An unopened attachment borrows the needs-attention face, deliberately.** An
 unread file or link and a waiting session are the same claim on the user's
 attention, and the dashboard should not make anyone learn two highlights for
-it. The rows push onto `--row-status` like every other row, which is what makes
-`N`/`P` walk to them; see that variable's docstring for why status is recorded
-at render time rather than looked up.
+it. The dashboard draws these items only as the `✉N` badge of the row, folder
+or workspace that holds them: it has no attachment rows, so `N`/`P` walk
+session rows only.  See `--row-status`'s docstring for why status is
+recorded at render time rather than looked up.
 
 **Reading clears it, however the file was opened.** Opening an item from the
 list stamps it. The focus hook that already clears the `u` mark also matches
@@ -1071,8 +1072,8 @@ offers the inbox of the folder and its members, on a workspace heading everythin
 in it (the set the heading's `✉N` counts), each choice named by its owner. The dashboard's old
 menu of attach keys was retired in favor of the workspace jump (`C-c s`). Both `agent-sessions.el` and `agent-workflow.el` clear the old `O` binding when loaded, because loading over an older copy keeps its key bindings. It is a separate file because it only *uses*
 the dashboard: everything it needs from `agent-sessions.el` is a public
-entry point or a small helper, and keeping it out stops the 6,800-line
-dashboard file from absorbing a workflow that may change on its own schedule.
+entry point or a small helper, and keeping it out stops the dashboard
+from absorbing a workflow that may change on its own schedule.
 
 **Machine-local agent preference.** Set
 `(setq rsr/agent-sessions-default-agent 'pi)` in `local.el`, before loading
@@ -1183,6 +1184,11 @@ refused).
 agent A1 in folder F in workspace W; C-c s p opens it", the key being the kind's
 own letter, and attaching what is already there says so instead of adding it
 again.
+
+**Moving the terminal in view follows it.** `rsr/agent-workspace-move` lands on the
+destination (`--land`, no screen restored) when the selected window shows the
+moved member and the source was current, before an emptied source ends, so
+`--after-end` does not pick some other workspace and replace the view.
 
 **`m` shares `F`'s picker.** The destination question, workspace then folder or
 a new folder, is `rsr/agent-sessions--read-move-destination`, used by the

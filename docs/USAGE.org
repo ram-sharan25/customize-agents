@@ -39,7 +39,7 @@ From the dashboard, =C-c i i= places the agent from point the same way =+= does 
 
 * Dashboard keys
 
-From =rsr/agent-sessions-mode-map= (=agent-sessions.el=) and the four keys =agent-workflow.el= adds.  "Row" is a session row; "heading" a repository or folder heading.
+From =rsr/agent-sessions-mode-map= (=agent-sessions.el=) and the keys =agent-workflow.el= adds (=c=, =a=, =y=).  "Row" is a session row; "heading" a workspace or folder heading.
 
 | Key           | Does                                                                                         |
 |---------------+----------------------------------------------------------------------------------------------|
@@ -59,9 +59,9 @@ From =rsr/agent-sessions-mode-map= (=agent-sessions.el=) and the four keys =agen
 | =W=           | Toggle the workspace at point in or out of the working view (= [view]=).                               |
 | =+=           | New shell placed from point (see above).                                                     |
 | =Z=           | New worktree with the default agent in it.                                                   |
-| =R=           | Not-running row: restart it.  Repository or folder heading: restart every not-running row under it, 2 s apart.  Elsewhere: pick an ended session to resume (=C-c C-r= in the list narrows to one repository). |
-| =n=, =p=      | Next, previous row or attachment.                                                            |
-| =N=, =P=      | Next, previous row or attachment that needs you.                                             |
+| =R=           | Not-running row: restart it.  Workspace or folder heading: restart every not-running row under it, 2 s apart.  Elsewhere: pick an ended session to resume (=C-c C-r= in the list narrows to one repository). |
+| =n=, =p=      | Next, previous row.                                                                          |
+| =N=, =P=      | Next, previous row that needs you.                                                           |
 | =M-n=, =M-p=  | Move the item at point down or up within its group; the order is saved.  Off while =s= is on. |
 | =C-c C-o=     | Forget the manual order of this group (=C-u=: of every group).                               |
 | =s=           | Toggle sorting by recent activity (rows then move as agents work).                           |
@@ -130,8 +130,8 @@ Every keel terminal is shown in a buffer called a pane.  A pane is a real termin
 | =C-b %=   | Split right: a new shell in this pane's directory, beside it                    |
 | =C-b "=   | Split below: the same, underneath                                               |
 | =C-b c=   | A new shell of this pane's repository, in this window                           |
-| =C-b n=   | Next terminal of this repository, in the dashboard's order (wraps)             |
-| =C-b p=   | Previous terminal of this repository                                            |
+| =C-b n=   | Next terminal of this workspace, in the dashboard's order (wraps)             |
+| =C-b p=   | Previous terminal of this workspace                                             |
 | =C-b s=   | Switch workspace: pick one by name, or type a new name to make one                |
 | =C-b f=   | Sessionizer: pick a live workspace or a project checkout (see below)            |
 | =C-b x=   | End this terminal and its program (asks once; =n= cancels).  The window closes only if another pane is on screen. |
@@ -190,7 +190,7 @@ still brings its split set.
 
 * Switching workspaces
 
-- =C-b n= / =C-b p= stay inside the current workspace's repository.
+- =C-b n= / =C-b p= stay inside the current workspace.
 - =C-b s= switches workspace: pick a live workspace by name and its screen comes back, or type a new name to make one (with a shell in it).
 - =C-b f=, the sessionizer, lists the live workspaces by name, then Magit's repositories (=magit-repository-directories=, scanned to their configured depth) and Projectile's known projects (only if Projectile is already loaded); it does not search the whole disk.  A workspace is switched to; a project is that repository's workspace, made when there is none, named after the repository, with a shell in it.  A project outside git is refused.
 - On the dashboard, =RET= on any row jumps there; =RET= on a workspace heading switches to it.
@@ -221,7 +221,7 @@ The whole model, the lifecycle and the upgrade are in [[file:WORKSPACES.org][WOR
 *After a reboot, or when the keel owner restarts:* keel does not keep programs across its own restart; they end, and only their output is kept.  On the dashboard their rows turn to =◌= (not running); =RET= on one opens nothing.
 
 1. Put point on a =◌= row and press =R=.  An agent restarts in its directory with its conversation resumed (=claude --resume <id>=, =pi --session <id>=, =codex resume <id>=, =agy --conversation <id>=).  A shell restarts in its last directory with its old output above a fresh prompt.
-2. Or press =R= on a repository or folder heading to restart every =◌= row under it, two seconds apart.
+2. Or press =R= on a workspace or folder heading to restart every =◌= row under it, two seconds apart.
 3. =k= on a =◌= row forgets it instead, without asking; if its restart was still waiting, it does not happen.
 
 A real laptop reboot has not been tried; the harness stops and restarts the owner instead (AC20).  =M-x rsr/agent-sessions-restore-previous= only says to use =R= under keel.
@@ -277,8 +277,8 @@ Run by an agent (or you) inside a dashboard terminal:
 |----------------------------------------------------+------------------------------------------------------------------------|
 | =emacs-share attach KIND TARGET [LABEL]=           | the thing attached to the session: a plain attachment, never unread.  KIND is =plan=, =codebase=, =worktree=, =agent=, =terminal=, =agenda=, =note=, =issue=, =pr=, =file= or =other=; TARGET a path (a file, a directory, a =file::*Heading= link) or a URL.  Attaching the same thing again keeps the one row, under whichever spelling of the path. |
 | =emacs-share attach KIND TARGET [LABEL] --to ID=   | the same as an unread inbox item of session ID (a terminal id or agent id); a file has its versions kept. |
-| =emacs-share file PLAN.md "plan for review"=       | a highlighted inbox line under the session's row; =RET= opens it and clears the highlight.  Sharing the same path again highlights it again without moving it.  Always inbox, with or without =--to=: this is the hand-over verb. |
-| =emacs-share file --to ID FILE "why"=              | the same, under another session's row                                  |
+| =emacs-share file PLAN.md "plan for review"=       | an unread inbox item of the session, counted as =✉N= on its row; =C-c s b= lists it and =RET= opens it and marks it read.  Sharing the same path again marks it unread again without moving it.  Always inbox, with or without =--to=: this is the hand-over verb. |
+| =emacs-share file --to ID FILE "why"=              | the same, in another session's inbox                                |
 | =emacs-share link pr URL [LABEL]=, =link linear URL= | an =issue= or =pr= attachment of the session; add =--to ID= to send it as an unread inbox item; =RET= in the attachments list opens it |
 | =emacs-share state IMPLEMENTING=, =state --clear=  | the row's workflow state changes (a state not in the =t= list is refused) |
 | =emacs-share folder plans DIR=, =folder code DIR=  | a =plan= attachment, or a =codebase=, =worktree= (at a checkout's root) or =file= attachment; attaching a plan makes it the session's plan, and the older ones stay attached |
@@ -294,7 +294,7 @@ Ask an agent to "open a new session to explore X".  The =explore-session= skill 
 
 Where the child writes: inside a planning task, that task's =artifacts/= folder.  Otherwise the repository's project in the plans directory, =<plans>/<repo>/artifacts/explorations/=, and only if =<plans>/<repo>/= already exists (the repository's name, lower case); without it the agent asks you where to write.  Create the folder once per repository to skip that question: =mkdir -p "$(~/.customize-agents/repo/scripts/ca-config PLANS_DIR)/<repo>"=.
 
-When the child is done ("report back"), its summary appears under the *parent's* row labelled "ready to bring in".  Press =y= on the parent's row to bring it in.  Details: [[file:../skills/explore-session/SKILL.md][skills/explore-session/SKILL.md]].
+When the child is done ("report back"), its summary arrives in the *parent's* inbox (=✉N= on its row), "ready to bring in".  Press =y= on the parent's row to bring it in.  Details: [[file:../skills/explore-session/SKILL.md][skills/explore-session/SKILL.md]].
 
 * The planning workflow
 
