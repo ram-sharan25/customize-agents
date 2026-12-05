@@ -543,6 +543,34 @@ and (EVENT SID NAME) sends the terminal's hook NAME for agent session SID."
                                     (list (rsr/agent-attachments--owner 'workspace a)))))))
         (kill-buffer live)))))
 
+(ert-deftest rsr/agent-workspace-rename-regroups-its-keel-panes ()
+  (rsr/agent-workspace-test--with-db
+    (let* ((a (rsr/agent-workspace--create "A"))
+           (b (rsr/agent-workspace--create "B"))
+           (rsr/agent-sessions (make-hash-table :test 'equal))
+           (rsr/agent-session-id->buffer (make-hash-table :test 'equal))
+           (panes (mapcar (lambda (n) (generate-new-buffer (format " *pane-%s*" n)))
+                          '(1 2 3)))
+           recorded)
+      (unwind-protect
+          (cl-letf (((symbol-function 'rsr/agent-keel--record)
+                     (lambda (buf &optional _) (push buf recorded))))
+            (cl-loop for buf in panes for n from 1
+                     for ws in (list a a b)
+                     do (with-current-buffer buf
+                          (setq-local rsr/agent-session-id (format "tid-%d" n))
+                          (setq-local rsr/agent-keel--id (format "o%d" n))
+                          (setq rsr/agent-keel--group (plist-get (rsr/agent-workspace--get ws) :name)))
+                     (rsr/agent-workspace--member-set (format "keel:o%d" n) ws))
+            (rsr/agent-workspace--set-current b)
+            (rsr/agent-workspace-rename a "A2")
+            (should (equal '("A2" "A2" "B")
+                           (mapcar (lambda (buf) (buffer-local-value 'rsr/agent-keel--group buf))
+                                   panes)))
+            (should (equal (list (nth 0 panes) (nth 1 panes))
+                           (sort recorded (lambda (x y) (string< (buffer-name x) (buffer-name y)))))))
+        (let ((kill-buffer-query-functions nil)) (mapc #'kill-buffer panes))))))
+
 ;;;; The schema and the changeover from schema 3
 
 (ert-deftest rsr/agent-workspace-store-schema-is-version-4 ()

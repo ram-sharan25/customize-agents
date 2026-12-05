@@ -10,6 +10,7 @@
 
 (declare-function rsr/agent-sessions--create-terminal "agent-sessions-commands")
 (declare-function rsr/agent-sessions--session-for-id "agent-sessions-terminals")
+(declare-function rsr/agent-keel--record "agent-sessions-keel")
 (declare-function rsr/agent-attachments--owner "agent-attachments")
 (declare-function rsr/agent-attachments--pass-up "agent-attachments")
 (declare-function rsr/agent-attachments--move-with-session "agent-attachments")
@@ -548,6 +549,12 @@ Interactively, rename the workspace heading at point, else current."
   (let ((name (string-trim name)))
     (when (string-empty-p name) (user-error "Workspace name cannot be empty"))
     (rsr/agent-workspace--rename id name)
+    ;; A keel pane's group is its workspace's name; the live panes follow it.
+    (dolist (buf (buffer-list))
+      (when (and (rsr/agent-keel-pane-p buf)
+                 (eql id (plist-get (rsr/agent-workspace--buffer-member buf) :workspace-id)))
+        (with-current-buffer buf (setq rsr/agent-keel--group name))
+        (ignore-errors (rsr/agent-keel--record buf))))
     (when (eql id rsr/agent-workspace-current)
       (setq rsr/agent-workspace--current-name name)
       (force-mode-line-update t))
