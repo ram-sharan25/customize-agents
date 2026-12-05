@@ -243,6 +243,12 @@ other.  Filled from the database by `rsr/agent-orchestration--hydrate' when a
 session's identity becomes known, and dropped for a terminal when it is killed
 \(`rsr/agent-session--cleanup') — dropping the working copy, never the record.")
 
+(defvar rsr/agent-orchestration--waiting (make-hash-table :test 'equal)
+  "Terminal id -> the time until which its `emacs-agent wait' counts as polling.
+Each wait poll pushes the time forward; `rsr/agent-orchestration-deliver' leaves
+mail unread until it passes, so the wait collects the mail instead of the
+conversation receiving it while the wait polls on.")
+
 (defvar rsr/agent-orchestration--counter 0
   "Source of message and brief ids within this Emacs.")
 
@@ -7169,8 +7175,11 @@ agent-specific queue, and nil when mail remains unread.  Called both on arrival
 and from the hook path.  USER-PROMPT-SUBMITTED means this call handles a
 `UserPromptSubmit' event, so Claude mail withheld behind a human draft can now
 be queued.  Terminal delivery consumes before its asynchronous keystrokes to
-stay idempotent; Codex consumes only after its CLI acknowledges ownership."
-  (when rsr/agent-orchestration-push-when-idle
+stay idempotent; Codex consumes only after its CLI acknowledges ownership.
+Nothing is delivered while ID's own `emacs-agent wait' is polling: the wait
+would not see mail delivered here and would poll on until its timeout."
+  (when (and rsr/agent-orchestration-push-when-idle
+             (not (rsr/agent-orchestration--waiting-p id)))
     (let* ((session (rsr/agent-sessions--session-for-id id))
            (buf (and session (plist-get session :buffer)))
            (pending (and session (rsr/agent-orchestration--pending id))))
@@ -7871,12 +7880,19 @@ TYPES is a comma-separated filter or nil."
           (when pending (rsr/agent-sessions--refresh-if-visible))
           (rsr/agent-orchestration--format-messages pending))))))
 
-(defun rsr/agent-orchestration-wait-check (id types)
+(defun rsr/agent-orchestration--waiting-p (id)
+  "Non-nil while ID's `emacs-agent wait' is polling."
+  (let ((until (gethash id rsr/agent-orchestration--waiting)))
+    (and until (< (float-time) until))))
+
+(defun rsr/agent-orchestration-wait-check (id types &optional interval)
   "Consume and return all of ID's mail, stopping on TYPES.
 The first output line is `wait: stop', `wait: continue', or `wait: error'.
 TYPES only controls the stop decision; every pending message is returned and
 consumed in the same snapshot so progress cannot become stale or race a later
-terminal message."
+terminal message.  INTERVAL is the seconds until the next poll: until two of
+them (and a margin) pass, `rsr/agent-orchestration-deliver' holds ID's mail for
+this wait.  A poll that stops the wait releases the hold."
   (if (null (rsr/agent-sessions--session-for-id id))
       (format "wait: error\nNo Emacs terminal registered for session id %s" id)
     (rsr/agent-orchestration--hydrate id)
@@ -7896,6 +7912,10 @@ terminal message."
                                          (member (plist-get message :type) filter))
                                        pending)))))
           (rsr/agent-orchestration--consume pending)
+          (if stop
+              (remhash id rsr/agent-orchestration--waiting)
+            (puthash id (+ (float-time) (* 2 (or interval 3)) 2)
+                     rsr/agent-orchestration--waiting))
           (when pending (rsr/agent-sessions--refresh-if-visible))
           (concat (if stop "wait: stop\n" "wait: continue\n")
                   (rsr/agent-orchestration--format-messages pending)))))))

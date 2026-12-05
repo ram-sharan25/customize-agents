@@ -672,6 +672,18 @@ terminal message arrives between a peek for matching types and a separate
 consume-all call.  The actionable filter includes `answer' because follow-up
 work after a worker's lifecycle `done' replies with that type.
 
+**A polling wait holds its session's mail.** Delivery to the conversation
+consumes mail, and a wait sees only unread mail, so mail that arrived during a
+wait used to show up in the conversation while the wait polled on to its
+timeout, two or three minutes with the answer already on screen. Each wait poll
+now records, in `rsr/agent-orchestration--waiting', a time two intervals (plus
+a margin) ahead, and `rsr/agent-orchestration-deliver' delivers nothing to the
+session before then; the poll that stops the wait clears it. It is a time, not
+a flag, because a wait killed with its tool call never says it stopped: the
+hold lapses by itself, and the next hook (the turn's `Stop') delivers what it
+held. The guide also tells a coordinator to yield rather than wait, so the
+hold is the backstop, not the main path.
+
 `send-and-wait' composes the existing shell-side send and poll operations.  It
 defaults to the common conversational pair — outgoing `question', incoming
 `answer' — while preserving their independent type overrides.  Because the

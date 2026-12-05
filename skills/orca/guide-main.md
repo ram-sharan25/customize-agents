@@ -75,7 +75,7 @@ terminal, addressing a live one, and waiting.
 emacs-agent worktrees                     # who is working where
 emacs-agent spawn --type claude --worktree ~/dev/sample-service_5 \
   --task "$(cat /tmp/brief.md)" --title "auth rewrite" --model opus
-emacs-agent wait --types done,blocked,question,answer --timeout 90
+# end your turn; the worker's report arrives in your conversation
 emacs-agent send --to 11588-42 --type answer --subject "Use approach B" --body "..."
 emacs-agent send-and-wait --to 11588-42 --subject "Follow-up" --body "..."
 emacs-agent list                          # your workers and their live status
@@ -209,37 +209,41 @@ its own error message and never reports. `spawn` echoes the model it launched
 with (`Spawned 11588-42 (claude, opus) in …`) — if a worker goes silent
 immediately, that line is where to check the spelling.
 
-## 4. Wait, and keep waiting
+## 4. Yield; the reports come to you
+
+After you dispatch work, **end your turn.** Do not run `wait` to receive a
+report. Questions, answers, blocked reports, and done reports are queued into a
+Claude or Codex conversation by Emacs and arrive as new input: read the
+`$orca (/orca)` mail there and carry on. Plain status updates do not steer on
+their own; they ride along with the next actionable message. Codex uses its
+native session queue; Claude's mail waits behind any human draft. When another
+agent type is idle, Emacs types pending mail into its terminal and submits it.
+
+Mail that is already in your conversation has been delivered and marked read.
+Never start a `wait` for it: there is nothing left for the wait to find.
+
+Use `wait` only when the reply must land in the current tool call, for example
+from an agent type that has no queue, or in a script:
 
 ```bash
 emacs-agent wait --types done,blocked,question,answer --timeout 90
 ```
 
+- While a `wait` polls, Emacs holds your mail for it instead of delivering it
+  to your conversation, so the wait returns within one poll of the mail
+  arriving.
 - Reads and prints every message as it arrives. `--types` only controls which
   message ends the wait: a `status` update is consumed and shown before polling
   continues, while `done`, `blocked`, `question`, or `answer` returns control.
-  Keep `answer` in this stop filter because follow-up work after a worker's
-  original `done` reports its result that way.
 - On timeout it prints `messages: 0 (no matching message after 90s; call wait
-  again …)`.
-  **That is a checkpoint, not a failure.** Real tasks run 15–60 minutes. Call
-  `wait` again; use `emacs-agent list` if you want to see that a worker is still
-  alive. Do not re-dispatch or kill a worker for being slow.
+  again …)`. That is a checkpoint, not a failure: real tasks run 15–60 minutes.
+  Prefer ending your turn over calling `wait` again. Use `emacs-agent list` to
+  see that a worker is still alive; do not re-dispatch or kill one for being
+  slow.
 - Set your own tool's timeout above `--timeout`, or the tool call is killed
   before the wait returns.
-- `wait` consumes everything it prints. If several workers may finish together,
-  keep waiting until you have heard from each one you are expecting.
 - `emacs-agent check` reads mail without waiting. Unlike `wait`, its `--types`
   filters which messages are read; `check --peek` leaves them unread.
-
-Mail also reaches you when you are not waiting. Questions, answers, blocked
-reports, and done reports are queued into a running Claude or Codex conversation
-and can steer it at a safe boundary; plain status updates do not steer on their
-own. Codex uses its native session queue. Claude stashes and restores any
-partially written human prompt around its queue-submit action. When another
-agent type is idle, Emacs types pending `$orca (/orca)` mail into its terminal
-and submits it as new input. Read it and continue the coordination or
-conversation.
 
 ## 5. Answer questions, then synthesize
 

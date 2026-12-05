@@ -130,6 +130,10 @@ while [ $# -gt 0 ]; do
   esac
 done
 
+case "$interval" in
+  ''|*[!0-9]*) die "--interval must be a whole number of seconds" ;;
+esac
+
 do_send() { # do_send TO TYPE SUBJECT BODY FILES REPORT
   out=$(call "(rsr/agent-orchestration-send \"$(esc "$EMACS_AGENT_SESSION_ID")\" \"$(esc "$1")\" \"$(esc "$2")\" \"$(esc "$3")\" \"$(esc "$4")\" \"$(esc "$5")\" \"$(esc "$6")\")"); rc=$?
   case "$rc" in
@@ -161,8 +165,9 @@ do_check() { # do_check TYPES CONSUME -> prints "messages: N" and the messages
   call_or_die "(rsr/agent-orchestration-check \"$(esc "$EMACS_AGENT_SESSION_ID")\" \"$(esc "$1")\" $consume)"
 }
 
-do_wait_check() { # do_wait_check STOP-TYPES -> state line, then all messages
-  call "(rsr/agent-orchestration-wait-check \"$(esc "$EMACS_AGENT_SESSION_ID")\" \"$(esc "$1")\")"
+# INTERVAL tells Emacs how long to hold this session's mail for the next poll.
+do_wait_check() { # do_wait_check STOP-TYPES INTERVAL -> state line, then all messages
+  call "(rsr/agent-orchestration-wait-check \"$(esc "$EMACS_AGENT_SESSION_ID")\" \"$(esc "$1")\" $2)"
 }
 
 count_of() { printf '%s' "$1" | sed -n '1s/^messages: \([0-9]*\)$/\1/p'; }
@@ -173,7 +178,7 @@ wait_messages_of() { printf '%s\n' "$1" | sed '1d'; }
 poll() { # poll STOP-TYPES TIMEOUT INTERVAL
   started=$(date +%s)
   while :; do
-    out=$(do_wait_check "$1"); rc=$?
+    out=$(do_wait_check "$1" "$3"); rc=$?
     if [ "$rc" -eq 4 ]; then die "could not reach Emacs: $out"; fi
     if [ "$rc" -eq 3 ]; then
       now=$(date +%s)

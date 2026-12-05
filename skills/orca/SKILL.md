@@ -57,12 +57,13 @@ Claude or Codex conversation; plain status updates wait unless later actionable
 mail carries them along. Other agent types receive pending mail when idle.
 After sending, choose based on what the current turn needs:
 
-- If you need the other agent's result before responding, use
-  `emacs-agent wait`. It polls the mailbox and returns the message as command
-  output; it does not depend on idle-terminal delivery.
-- Otherwise, yield normally instead of polling. Claude and Codex can receive
-  actionable mail at a safe boundary during an active turn; idle delivery
-  starts a new turn for pending mail that was not queued earlier.
+- By default, yield: end your turn. Claude and Codex receive actionable mail
+  at a safe boundary during an active turn, and idle delivery starts a new turn
+  for pending mail. Mail already in your conversation is delivered and read;
+  never start `emacs-agent wait` for it, since the wait cannot see it.
+- Use `emacs-agent wait` only when the reply must come back inside the current
+  tool call. While it polls, Emacs holds your mail for it, so it returns as
+  soon as the mail arrives.
 
 You may continue unrelated work in the current turn, but actionable mail may
 steer a running Claude or Codex recipient. A worker that sent a question remains
