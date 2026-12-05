@@ -3290,3 +3290,14 @@ its label, and reports `retyped', which is neither a new row nor a repeat."
       (should (equal "agent-session:claude::abc::/tmp/repo/" (car kill-ring))))
     (should (eq (lookup-key rsr/agent-sessions-mode-map (kbd "w"))
                 #'rsr/agent-sessions-copy-attachment))))
+
+(ert-deftest rsr/agent-sessions-shared-autoload-cookies-each-mark-one-definition ()
+  "No cookie is doubled, and the share entry points each keep theirs."
+  (with-temp-buffer
+    (insert-file-contents (locate-library "agent-sessions-shared.el"))
+    (goto-char (point-min))
+    (while (re-search-forward "^;;;###autoload\n;;;###autoload$" nil t)
+      (ert-fail (format "doubled autoload cookie at line %d" (line-number-at-pos))))
+    (dolist (fn '("rsr/agent-sessions-share-folder" "rsr/agent-sessions-share-history"))
+      (goto-char (point-min))
+      (should (re-search-forward (format "^;;;###autoload\n(defun %s " (regexp-quote fn)) nil t)))))
