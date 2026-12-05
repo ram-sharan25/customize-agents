@@ -371,12 +371,33 @@ Deferred window hooks must not treat that selection as a direct landing.")
       (rsr/agent-workspace--set-current (plist-get (car (rsr/agent-workspace--live)) :id))))
   rsr/agent-workspace-current)
 
+(defcustom rsr/agent-workspace-startup-timeout 30
+  "Seconds startup may keep the workspace screen waiting for keel's terminals.
+After that, tracking and landing resume without restoring the saved screen."
+  :type 'number
+  :group 'agent-sessions)
+
+(defvar rsr/agent-workspace--startup-timer nil
+  "The timer that ends a startup that never finishes.")
+
+(defun rsr/agent-workspace--startup-give-up ()
+  "End a startup still waiting: track again, leaving the saved screen alone."
+  (setq rsr/agent-workspace--startup-timer nil)
+  (when (eq rsr/agent-workspace--startup-state 'waiting)
+    (setq rsr/agent-workspace--startup-state 'done)
+    (display-warning 'agent-workspace
+                     "Startup did not finish; the workspace screen was not restored")))
+
 (defun rsr/agent-workspace--startup-begin ()
   "Load current and stop tracking until the saved screen is restored.
-Return non-nil only the first time startup begins in this Emacs."
+Return non-nil only the first time startup begins in this Emacs.  Waiting
+never lasts past `rsr/agent-workspace-startup-timeout'."
   (unless rsr/agent-workspace--startup-state
     (rsr/agent-workspace--load-current)
-    (setq rsr/agent-workspace--startup-state 'waiting)))
+    (setq rsr/agent-workspace--startup-state 'waiting
+          rsr/agent-workspace--startup-timer
+          (run-at-time rsr/agent-workspace-startup-timeout nil
+                       #'rsr/agent-workspace--startup-give-up))))
 
 (defun rsr/agent-workspace--live-keys ()
   "Every member key a live terminal buffer of this Emacs may be filed under."
@@ -439,6 +460,9 @@ running Emacs holds it."
 
 (defun rsr/agent-workspace--startup-restore ()
   "Restore the current workspace once, after terminal adoption and replay."
+  (when (timerp rsr/agent-workspace--startup-timer)
+    (cancel-timer rsr/agent-workspace--startup-timer)
+    (setq rsr/agent-workspace--startup-timer nil))
   (when (eq rsr/agent-workspace--startup-state 'waiting)
     (setq rsr/agent-workspace--startup-state 'done)
     (condition-case err

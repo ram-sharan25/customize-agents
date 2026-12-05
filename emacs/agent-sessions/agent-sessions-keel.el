@@ -1266,15 +1266,23 @@ record the owner does not list was lost with an earlier owner."
 If the owner is still starting, the first successful sync finishes startup."
   (when (fboundp 'rsr/agent-workspace--startup-begin)
     (rsr/agent-workspace--startup-begin))
-  (rsr/agent-keel--db-ensure)
-  (rsr/agent-keel-reattach)
-  (if-let* ((reply (ignore-errors (rsr/agent-keel--call '((op . "list"))))))
-      (progn
-        (rsr/agent-keel--reconcile-at-startup
-         (mapcar (lambda (tm) (alist-get 'id tm)) (alist-get 'terminals reply)))
-        (rsr/agent-keel--finish-startup))
-    ;; An owner not up yet (launchd races Emacs at login): the sync does it.
-    (setq rsr/agent-keel--reconcile-pending t))
+  (let ((finished nil))
+    ;; An error here must not leave the workspace screen waiting for good.
+    (unwind-protect
+        (progn
+          (rsr/agent-keel--db-ensure)
+          (rsr/agent-keel-reattach)
+          (if-let* ((reply (ignore-errors (rsr/agent-keel--call '((op . "list"))))))
+              (progn
+                (rsr/agent-keel--reconcile-at-startup
+                 (mapcar (lambda (tm) (alist-get 'id tm)) (alist-get 'terminals reply)))
+                (rsr/agent-keel--finish-startup))
+            ;; An owner not up yet (launchd races Emacs at login): the sync does it.
+            (setq rsr/agent-keel--reconcile-pending t))
+          (setq finished t))
+      (unless finished
+        (when (fboundp 'rsr/agent-workspace--startup-restore)
+          (rsr/agent-workspace--startup-restore)))))
   (when (fboundp 'rsr/agent-keel--layout-changed)
     (add-hook 'window-configuration-change-hook #'rsr/agent-keel--layout-changed))
   (unless rsr/agent-keel--sync-timer

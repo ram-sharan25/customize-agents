@@ -571,6 +571,48 @@ and (EVENT SID NAME) sends the terminal's hook NAME for agent session SID."
                            (sort recorded (lambda (x y) (string< (buffer-name x) (buffer-name y)))))))
         (let ((kill-buffer-query-functions nil)) (mapc #'kill-buffer panes))))))
 
+(ert-deftest rsr/agent-workspace-startup-waiting-has-an-escape ()
+  "Tracking resumes, without restoring, when startup never finishes."
+  (rsr/agent-workspace-test--with-db
+    (let ((rsr/agent-workspace--startup-state nil)
+          (rsr/agent-workspace--startup-timer nil)
+          (note (generate-new-buffer " *startup-note*")))
+      (unwind-protect
+          (save-window-excursion
+            (delete-other-windows)
+            (set-window-buffer (selected-window) note)
+            (rsr/agent-workspace--set-current (rsr/agent-workspace--create "A"))
+            (should (rsr/agent-workspace--startup-begin))
+            (should (timerp rsr/agent-workspace--startup-timer))
+            (rsr/agent-workspace--track)
+            (should-not rsr/agent-workspace--state-now)
+            (cl-letf (((symbol-function 'display-warning) #'ignore))
+              (rsr/agent-workspace--startup-give-up))
+            (should (eq 'done rsr/agent-workspace--startup-state))
+            (should-not rsr/agent-workspace--startup-timer)
+            (rsr/agent-workspace--track)
+            (should rsr/agent-workspace--state-now)
+            ;; A give-up after startup finished changes nothing.
+            (rsr/agent-workspace--startup-give-up)
+            (should (eq 'done rsr/agent-workspace--startup-state)))
+        (when (timerp rsr/agent-workspace--startup-timer)
+          (cancel-timer rsr/agent-workspace--startup-timer))
+        (kill-buffer note)))))
+
+(ert-deftest rsr/agent-workspace-startup-error-in-keel-does-not-leave-it-waiting ()
+  (rsr/agent-workspace-test--with-db
+    (let ((rsr/agent-workspace--startup-state nil)
+          (rsr/agent-workspace--startup-timer nil))
+      (unwind-protect
+          (cl-letf (((symbol-function 'rsr/agent-keel--db-ensure) #'ignore)
+                    ((symbol-function 'rsr/agent-keel-reattach)
+                     (lambda () (error "Reattach failed"))))
+            (rsr/agent-workspace--set-current (rsr/agent-workspace--create "A"))
+            (should-error (rsr/agent-keel-startup))
+            (should (eq 'done rsr/agent-workspace--startup-state)))
+        (when (timerp rsr/agent-workspace--startup-timer)
+          (cancel-timer rsr/agent-workspace--startup-timer))))))
+
 ;;;; The schema and the changeover from schema 3
 
 (ert-deftest rsr/agent-workspace-store-schema-is-version-4 ()
