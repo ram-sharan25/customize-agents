@@ -2421,6 +2421,54 @@ The glyph stays on the heading alone."
     (rsr/agent-sessions--mark-on-screen dashboard)
     (should-not (rsr/agent-sessions-test--row-marks dashboard "beta"))))
 
+(ert-deftest rsr/agent-sessions-on-screen-mark-reaches-the-working-view ()
+  "The working view gets the on-screen mark too, from the same scheduled update."
+  (rsr/agent-sessions-test--with-on-screen
+    (let* ((working (generate-new-buffer " *on-screen-working*"))
+           (rsr/agent-sessions-working-view-buffer-name (buffer-name working)))
+      (unwind-protect
+          (progn
+            (with-current-buffer working
+              (rsr/agent-sessions-mode)
+              (setq rsr/agent-sessions--view-filter 'working))
+            (rsr/agent-workspace--working-view-set
+             (rsr/agent-workspace--for-home root) t)
+            (set-window-buffer (next-window) a)
+            (with-current-buffer working (rsr/agent-sessions--refresh))
+            (set-window-buffer (next-window) b)
+            (let (pending)
+              (cl-letf (((symbol-function 'run-at-time)
+                         (lambda (_time _repeat fn &rest args)
+                           (setq pending (cons fn args))
+                           (timer-create))))
+                (rsr/agent-sessions--mark-on-screen-soon))
+              (apply (car pending) (cdr pending)))
+            (should (rsr/agent-sessions-test--marked-p working "beta"))
+            (should-not (rsr/agent-sessions-test--row-marks working "alpha")))
+        (kill-buffer working)))))
+
+(ert-deftest rsr/agent-sessions-new-terminal-row-is-found-in-the-working-view ()
+  "After `+', point is on the new row in the working view as well."
+  (rsr/agent-sessions-test--with-on-screen
+    (let* ((working (generate-new-buffer " *goto-working*"))
+           (rsr/agent-sessions-working-view-buffer-name (buffer-name working)))
+      (unwind-protect
+          (progn
+            (with-current-buffer working
+              (rsr/agent-sessions-mode)
+              (setq rsr/agent-sessions--view-filter 'working))
+            (rsr/agent-workspace--working-view-set
+             (rsr/agent-workspace--for-home root) t)
+            (dolist (buf (list dashboard working))
+              (with-current-buffer buf (rsr/agent-sessions--refresh) (goto-char (point-min))))
+            (with-current-buffer a (setq-local rsr/agent-session-id "beta"))
+            (rsr/agent-sessions--goto-terminal-row a)
+            (dolist (buf (list dashboard working))
+              (with-current-buffer buf
+                (should (equal "beta" (cdr (seq-find (lambda (row) (= (car row) (point)))
+                                                     (rsr/agent-sessions--row-locations))))))))
+        (kill-buffer working)))))
+
 (ert-deftest rsr/agent-sessions-on-screen-update-is-debounced ()
   "A burst of window changes schedules one update, and none without a dashboard."
   (rsr/agent-sessions-test--with-on-screen

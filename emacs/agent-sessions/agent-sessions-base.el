@@ -936,14 +936,18 @@ nil, or an app that is not installed, opens them with `browse-url'."
 (defvar-local rsr/agent-sessions--overview-level nil
   "Current Shift+TAB level, from 0 (repos only) to the deepest open level.")
 
+(defun rsr/agent-sessions--dashboard-buffers ()
+  "Return the open dashboard buffers: the full one and the working view."
+  (delq nil (mapcar #'get-buffer
+                    (list rsr/agent-sessions-buffer-name
+                          rsr/agent-sessions-working-view-buffer-name))))
+
 (defun rsr/agent-sessions--refresh-if-visible (&optional skip)
   "Refresh every open dashboard buffer other than SKIP."
-  (dolist (name (list rsr/agent-sessions-buffer-name
-                      rsr/agent-sessions-working-view-buffer-name))
-    (when-let ((buf (get-buffer name)))
-      (unless (eq buf skip)
-        (with-current-buffer buf
-          (rsr/agent-sessions--refresh))))))
+  (dolist (buf (rsr/agent-sessions--dashboard-buffers))
+    (unless (eq buf skip)
+      (with-current-buffer buf
+        (rsr/agent-sessions--refresh)))))
 
 (defun rsr/agent-sessions--refresh-all ()
   "Refresh the current dashboard buffer and every other open one.

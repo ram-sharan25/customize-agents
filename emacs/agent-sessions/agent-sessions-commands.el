@@ -677,20 +677,22 @@ placement, or the background rule; this constructor never uses point."
     buf))
 
 (defun rsr/agent-sessions--goto-terminal-row (buf)
-  "Move the dashboard's point to the row for terminal BUF, if it has one.
-Creating a terminal re-renders the dashboard, and that render restores point
+  "Move each dashboard's point to the row for terminal BUF, if it has one.
+Creating a terminal re-renders the dashboards, and that render restores point
 to the section it was on — the worktree or repo heading `+' was pressed on —
-so a row that did not exist before it has to be sought out afterwards.  The
-window points are set explicitly because the dashboard is no longer the
-selected buffer by then (the new terminal is), and an unselected window
-displays its own point, not the buffer's."
-  (when-let* ((id (and (buffer-live-p buf)
-                       (buffer-local-value 'rsr/agent-session-id buf)))
-              (dashboard (get-buffer rsr/agent-sessions-buffer-name)))
-    (with-current-buffer dashboard
-      (when (rsr/agent-sessions--goto-session-id id)
-        (dolist (win (get-buffer-window-list dashboard nil t))
-          (set-window-point win (point)))))))
+so a row that did not exist before it has to be sought out afterwards.  Both
+the full dashboard and the working view are tried: the one `+' was pressed in
+may be either, and a workspace the working view does not show leaves its
+point alone.  The window points are set explicitly because the dashboard is
+no longer the selected buffer by then (the new terminal is), and an
+unselected window displays its own point, not the buffer's."
+  (when-let ((id (and (buffer-live-p buf)
+                      (buffer-local-value 'rsr/agent-session-id buf))))
+    (dolist (dashboard (rsr/agent-sessions--dashboard-buffers))
+      (with-current-buffer dashboard
+        (when (rsr/agent-sessions--goto-session-id id)
+          (dolist (win (get-buffer-window-list dashboard nil t))
+            (set-window-point win (point))))))))
 
 (defun rsr/agent-sessions--section-sessions (section)
   "The sessions of every row under SECTION, at any depth."

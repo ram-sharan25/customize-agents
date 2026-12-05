@@ -861,26 +861,22 @@ background of its own."
               (overlay-put row 'face 'rsr/agent-session-on-screen))))))))
 
 (defun rsr/agent-sessions--mark-on-screen-soon (&rest _)
-  "Move the dashboard's on-screen mark shortly, once for a burst of changes.
+  "Move the dashboards' on-screen mark shortly, once for a burst of changes.
 For `window-buffer-change-functions', which runs at every buffer switch in
 any window, and `window-configuration-change-hook', the one that also runs
-when a window is closed: nothing is scheduled unless the dashboard is on screen, and the
-update reads the windows when it runs, so one serves the whole burst."
-  (let ((dashboard (get-buffer rsr/agent-sessions-buffer-name)))
-    (when (and dashboard
-               (not rsr/agent-sessions--on-screen-timer)
-               (get-buffer-window dashboard 'visible))
-      ;; DASHBOARD goes to the timer as an argument: this file is dynamically
-      ;; bound, so a lambda would no longer see it when the timer fires.
-      (setq rsr/agent-sessions--on-screen-timer
-            (run-at-time 0.1 nil #'rsr/agent-sessions--mark-on-screen-now
-                         dashboard)))))
+when a window is closed: nothing is scheduled unless a dashboard (the full
+one or the working view) is on screen, and the update reads the windows when
+it runs, so one serves the whole burst."
+  (when (and (not rsr/agent-sessions--on-screen-timer)
+             (seq-some (lambda (buf) (get-buffer-window buf 'visible))
+                       (rsr/agent-sessions--dashboard-buffers)))
+    (setq rsr/agent-sessions--on-screen-timer
+          (run-at-time 0.1 nil #'rsr/agent-sessions--mark-on-screen-now))))
 
-(defun rsr/agent-sessions--mark-on-screen-now (dashboard)
+(defun rsr/agent-sessions--mark-on-screen-now ()
   "The update `rsr/agent-sessions--mark-on-screen-soon' schedules."
   (setq rsr/agent-sessions--on-screen-timer nil)
-  (when (buffer-live-p dashboard)
-    (rsr/agent-sessions--mark-on-screen dashboard)))
+  (mapc #'rsr/agent-sessions--mark-on-screen (rsr/agent-sessions--dashboard-buffers)))
 
 (defun rsr/agent-sessions-describe-mode ()
   "Show the dashboard's help in the window beside it.
