@@ -194,6 +194,35 @@ for i in 1 2 3 4 5 6 7 8; do
   printf '    { "agent": "fam%s", "family": "f%s", "quota": "q%s", "model": "m", "price": 1, "efforts": { "high": 3 } }%s\n' $i $i $i "$sep" >> "$tmp/many.json"
 done
 printf '  ] }\n' >> "$tmp/many.json"
+# Names that mean the same thing are one block: --unblock agy undoes --block
+# antigravity, and the reason quotes the block that lasts longest.
+rm -f "$blocks"
+"$pick" --catalog "$tmp/catalog.json" --block antigravity --for 1h 2> "$err" || fail "alias block: $(cat "$err")"
+"$pick" --catalog "$tmp/catalog.json" --unblock agy 2> "$err" || fail "alias unblock: $(cat "$err")"
+said "agy unblocked" "alias unblock says what it did"
+grep -q antigravity "$blocks" && fail "alias unblock left the block: $(cat "$blocks")"
+printf '{"agy": "2999-01-01T01:00:00Z", "antigravity": "2999-01-01T03:00:00Z", "google": "2999-01-01T02:00:00Z"}\n' > "$blocks"
+refuses 3 "several blocks on one family" --strength 2 --only agy
+said "blocked until 2999-01-01T03:00:00Z" "longest block quoted"
+"$pick" --catalog "$tmp/catalog.json" --unblock agy 2> "$err" || fail "unblock all aliases: $(cat "$err")"
+[ "$(python3 -I -c 'import json,sys; print(len(json.load(open(sys.argv[1]))))' "$blocks")" = 0 ] \
+  || fail "aliases left behind: $(cat "$blocks")"
+# A block on a wider name (a family with two agents) is not undone by naming one agent.
+cat > "$tmp/wide.json" <<'JSON'
+{ "effort_cost": { "high": 1 },
+  "models": [
+    { "agent": "agy", "family": "google", "quota": "antigravity", "model": "a", "price": 1, "efforts": { "high": 3 } },
+    { "agent": "gcli", "family": "google", "quota": "gemini", "model": "b", "price": 1, "efforts": { "high": 3 } } ] }
+JSON
+printf '{"google": "2999-01-01T00:00:00Z"}\n' > "$blocks"
+"$pick" --catalog "$tmp/wide.json" --unblock agy 2> "$err"; [ $? -eq 1 ] || fail "narrow unblock of a wide block: exit $?"
+said "still blocked via google until 2999-01-01T00:00:00Z" "wide block named"
+grep -q google "$blocks" || fail "wide block was dropped"
+printf '{"agy": "2999-01-01T00:00:00Z", "gcli": "2999-01-01T00:00:00Z", "unrelated": "2999-01-01T00:00:00Z"}\n' > "$blocks"
+"$pick" --catalog "$tmp/wide.json" --unblock google 2> "$err" || fail "wide unblock: $(cat "$err")"
+[ "$(python3 -I -c 'import json,sys; print(sorted(json.load(open(sys.argv[1]))))' "$blocks")" = "['unrelated']" ] \
+  || fail "wide unblock kept: $(cat "$blocks")"
+rm -f "$blocks"
 # Concurrent --block calls for different families all land: the read-modify-write
 # is serialised, and no temporary file is left behind.
 rm -f "$blocks"

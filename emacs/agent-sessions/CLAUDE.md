@@ -593,7 +593,11 @@ refusal). So the coordinator records it: `agent-pick --block agy --for
 2h19m20s` (or `--until TIME`) writes `{"agy": "<UTC time>"}` into
 `~/.customize-agents/quota-blocks.json` (`AGENT_QUOTA_BLOCKS` moves it).
 `--unblock agy` removes it. The name may be an agent, family or quota name from
-the catalog. An unexpired block rules the options out before any quota is read
+the catalog, and `--unblock` takes any name for the same models (or a subset of
+them); a block that reaches models the name does not (`google` for two agents,
+unblocking one) stays, and exit 1 says which. When several blocks cover an
+option, the reason quotes the one that lasts longest. Block writes hold a lock
+on `quota-blocks.json.lock`. An unexpired block rules the options out before any quota is read
 (reason "agy blocked until ... (quota refusal recorded)", so it never costs a
 CLI refresh); an expired one is ignored and dropped on the next write. A
 damaged file is exit 2 rather than "no blocks". The tests point

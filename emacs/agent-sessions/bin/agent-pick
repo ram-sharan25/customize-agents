@@ -24,7 +24,10 @@ family's plan has left.
               2h19m20s or 90m, or --until a TIME (ISO 8601, e.g.
               2026-12-06T03:00:00Z; no zone means local time).  Until then
               the family counts as having nothing left.
-  --unblock   forget that block (it was recorded wrongly, or the plan came back)
+  --unblock   forget that block (it was recorded wrongly, or the plan came back).
+              Any name for the same models undoes it (--block antigravity,
+              --unblock agy); a block on a wider name (a family of two agents)
+              stays, and exit 1 says which.
 
 On a pick it prints agent-launch's flags on stdout, e.g.
   --agent pi --model openai-codex/gpt-6.2-astra --effort high
@@ -328,21 +331,39 @@ def block_verb(a):
     if fam not in known:
         die(f"unknown family {fam!r} (known: {', '.join(sorted(known))})")
     with blocks_locked():
-        return change_blocks(a, fam)
+        return change_blocks(a, fam, cat)
 
 
-def change_blocks(a, fam):
+def covers(cat, name):
+    """Which catalog models a name (agent, family or quota provider) stands for."""
+    return {i for i, m in enumerate(cat["models"])
+            if name in (m["agent"], m["family"], m["quota"])}
+
+
+def change_blocks(a, fam, cat):
     now = dt.datetime.now(dt.timezone.utc)
     blocks = load_blocks(now)
     if a.unblock is not None:
         if a.until is not None or a.span is not None:
             die("--unblock takes no time")
-        if blocks.pop(fam, None) is None:
-            print(f"agent-pick: {fam} is not blocked", file=sys.stderr)
-        else:
+        # A block is undone by any name for the same models, or for a subset
+        # of them; one that reaches models FAM does not name stays.
+        mine = covers(cat, fam)
+        gone = [k for k in blocks if k == fam or (covers(cat, k) and covers(cat, k) <= mine)]
+        wider = [k for k in blocks if k not in gone and covers(cat, k) & mine]
+        for k in gone:
+            del blocks[k]
+        if gone:
             write_blocks(blocks)
-            print(f"agent-pick: {fam} unblocked", file=sys.stderr)
-        return 0
+            print(f"agent-pick: {fam} unblocked"
+                  + (f" (removed {', '.join(sorted(gone))})" if gone != [fam] else ""),
+                  file=sys.stderr)
+        for k in sorted(wider):
+            print(f"agent-pick: {fam} is still blocked via {k} until {stamp(blocks[k][0])}; "
+                  f"unblock {k} to free all of it", file=sys.stderr)
+        if not gone and not wider:
+            print(f"agent-pick: {fam} is not blocked", file=sys.stderr)
+        return 1 if wider else 0
     until = end_time(a.until, a.span, now)
     blocks[fam] = (until, stamp(until))
     write_blocks(blocks)
@@ -410,7 +431,8 @@ def main():
             return f"not {a.agent}"
         held = sorted({m["agent"], m["family"], m["quota"]} & blocks.keys())
         if held:
-            return f"{held[0]} blocked until {stamp(blocks[held[0]][0])} (quota refusal recorded)"
+            last = max(held, key=lambda k: blocks[k][0])
+            return f"{last} blocked until {stamp(blocks[last][0])} (quota refusal recorded)"
         if strength < need:
             return f"strength {strength} < {need}"
         missing = [t for t in a.trait if t not in m.get("traits", [])]
