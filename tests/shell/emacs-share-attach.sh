@@ -29,6 +29,9 @@ for verb in 'emacs-share attach KIND TARGET [LABEL] [--to RECEIVER]' 'emacs-shar
   grep -qF -- "$verb" <<<"$help" || fail "help does not list: $verb"
 done
 
+# A Codex child's shell has its own durable id (CODEX_THREAD_ID, "codex-1"
+# below): without --to it goes to Emacs, and with --to it must not, or what the
+# child sends the parent would come back to the child.
 # A fake emacsclient: records the expression and prints a reply.
 cat > "$tmp/emacsclient" <<'FAKE'
 #!/bin/sh
@@ -40,7 +43,7 @@ chmod +x "$tmp/emacsclient"
 capture="$tmp/capture"
 run() {  # run REPLY ARGS... — the expression lands in $capture, output in $out
   local reply=$1; shift
-  out=$(env -u CODEX_THREAD_ID -u CODEX_SESSION_ID EMACSCLIENT="$tmp/emacsclient" \
+  out=$(env -u CODEX_SESSION_ID CODEX_THREAD_ID=codex-1 EMACSCLIENT="$tmp/emacsclient" \
         EMACS_AGENT_SESSION_ID=sender-1 FAKE_CAPTURE="$capture" FAKE_REPLY="$reply" \
         "$share" "$@" 2>&1); code=$?
 }
@@ -49,9 +52,10 @@ sent() { grep -qF -- "$1" "$capture" || fail "$2: expected '$1' in: $(cat "$capt
 mkdir -p "$tmp/dir with space"
 run '"Attached plan: file:/x/"' attach plan "$tmp/dir with space" "A label"
 [[ $code -eq 0 && "$out" == "Attached plan: file:/x/" ]] || fail "attach plan: exit $code: $out"
-sent '(rsr/agent-sessions-share-attach "sender-1" "plan" "'"$tmp"'/dir with space" "A label" "" "")' "attach plan"
+sent '(rsr/agent-sessions-share-attach "sender-1" "plan" "'"$tmp"'/dir with space" "A label" "codex-1" "")' "attach plan"
 
-# --to goes to the receiver; the sender's own durable id is dropped.
+# --to goes to the receiver; the sender's own durable id (the empty argument
+# before the receiver) is dropped.
 run '"Attached pr: https://x/pull/1"' attach pr https://x/pull/1 --to parent-9
 [[ $code -eq 0 ]] || fail "attach pr --to: exit $code: $out"
 sent '"sender-1" "pr" "https://x/pull/1" "" "" "parent-9")' "attach --to"
@@ -63,7 +67,7 @@ run '"Linked linear: https://linear.app/x/issue/A-1"' link linear https://linear
 [[ $code -eq 0 ]] || fail "link --to: exit $code: $out"
 sent '(rsr/agent-sessions-share-link "sender-1" "linear" "https://linear.app/x/issue/A-1" "A-1" "" "parent-9")' "link --to"
 run '"Linked pr: https://x/pull/2"' link pr https://x/pull/2
-sent '"https://x/pull/2" "" "" "")' "link without --to"
+sent '"https://x/pull/2" "" "codex-1" "")' "link without --to"
 
 # file --to sends the receiver as TO, whatever it is spelled as; without --to
 # the Lisp is the four-argument call an older Emacs understands.
@@ -74,7 +78,7 @@ for receiver in old-1 thread-2 keel:owner-7 'agent-session:claude::thread-2::/tm
   sent '(rsr/agent-sessions-share-file "sender-1" "'"$f"'" "the summary" "" "'"$receiver"'")' "file --to $receiver"
 done
 run '"Shared x"' file "$f" "why"
-sent '(rsr/agent-sessions-share-file "sender-1" "'"$f"'" "why" "")' "file without --to"
+sent '(rsr/agent-sessions-share-file "sender-1" "'"$f"'" "why" "codex-1")' "file without --to"
 run '"No Emacs terminal registered for session id nobody"' file --to nobody "$f"
 [[ $code -ne 0 && "$out" == *"nobody"* ]] || fail "file --to refused: exit $code: $out"
 
@@ -85,7 +89,7 @@ sent '"org:\"a\\b" "it'"'"'s \"odd\""' "escaping"
 # history reads the caller's workspace history; a refusal is an error.
 run '"No history"' history
 [[ $code -eq 0 && "$out" == "No history" ]] || fail "history: exit $code: $out"
-sent '(rsr/agent-sessions-share-history "sender-1" "")' "history"
+sent '(rsr/agent-sessions-share-history "sender-1" "codex-1")' "history"
 run '"No Emacs terminal registered for session id sender-1"' history
 [[ $code -ne 0 ]] || fail "history refused: expected failure"
 out=$(EMACS_AGENT_SESSION_ID=x "$share" history extra 2>&1); code=$?

@@ -3125,6 +3125,23 @@ $EMACS_AGENT_PARENT; `--to' follows it to the session's current id as
                           "sender" "pr" "https://x/pull/1" "" "" "gone-1"))))
         (should-not (rsr/agent-sessions-test--attachments "gone"))))))
 
+(ert-deftest rsr/agent-sessions-share-file-to-ignores-the-senders-agent-id ()
+  "A Codex child's own agent id never turns `file --to PARENT' back on the child,
+whatever the shell passes: the summary is the parent's unread inbox row."
+  (rsr/agent-sessions-test--with-temp-db
+    (let ((sessions (rsr/agent-sessions-test--receiver-sessions))
+          (source (file-truename (make-temp-file "share-sid-" nil ".md"))))
+      (unwind-protect
+          (rsr/agent-sessions-test--with-share-sessions sessions
+            (should (string-prefix-p "Shared "
+                                     (rsr/agent-sessions-share-file
+                                      "sender" source "" "sender-thread" "t2")))
+            (should-not (rsr/agent-sessions-test--attachments "sender-thread"))
+            (should (equal '("inbox")
+                           (mapcar (lambda (row) (nth 3 row))
+                                   (rsr/agent-sessions-test--attachments "receiver-thread")))))
+        (delete-file source)))))
+
 (provide 'agent-sessions-test)
 ;;; agent-sessions-test.el ends here
 
