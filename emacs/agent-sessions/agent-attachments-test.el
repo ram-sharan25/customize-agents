@@ -1024,6 +1024,84 @@ agent A2 (\"sid2\") in F; `f' is F's owner, `a1' and `a2' the agents' owners."
         (remhash "t1" rsr/agent-sessions)
         (kill-buffer terminal)))))
 
+(ert-deftest rsr/agent-attachments-list-level-on-a-not-running-row ()
+  "A row of a terminal that is not running is its session, by its keel key."
+  (rsr/agent-attachments-test--with-tree
+    (let ((rsr/agent-keel--lost (list (list :id "t7" :agent-sid "sid7" :cwd "/zz/repo/" :group "g"
+                                            :kind 'agent :title "Lost"))))
+      (rsr/agent-workspace--member-set "sid7" w)
+      (rsr/agent-attachments-test--with-dashboard
+        (cl-letf (((symbol-function 'rsr/agent-sessions--live-entries)
+                   #'rsr/agent-keel-lost-entries))
+          (rsr/agent-sessions--refresh)
+          (rsr/agent-attachments-test--goto 'rsr/agent-session-row "t7")
+          (should (equal '(session . "sid7") (rsr/agent-attachments--level))))))))
+
+(defmacro rsr/agent-attachments-test--without-processes (&rest body)
+  "Run BODY with every way to start a process stubbed, and assert none ran."
+  (declare (indent 0) (debug t))
+  `(let* (ran
+          (stub (lambda (&rest args) (push args ran) nil)))
+     (cl-letf (((symbol-function 'call-process) stub)
+               ((symbol-function 'call-process-region) stub)
+               ((symbol-function 'process-file) stub)
+               ((symbol-function 'start-process) stub)
+               ((symbol-function 'make-process) stub))
+       ,@body)
+     (should (null ran))))
+
+(ert-deftest rsr/agent-attachments-listing-runs-no-process ()
+  "A list, a redraw and a find run no process, whatever the level holds."
+  (rsr/agent-attachments-test--with-db
+    (rsr/agent-attachments-test--with-dirs (base)
+      (let* ((repo (rsr/agent-attachments-test--repo base))
+             (main (car repo)) (wt (cdr repo))
+             (home (rsr/agent-workspace--create "Repo" main))
+             (ws (rsr/agent-attachments--owner 'workspace home))
+             (rsr/agent-workspace-current home)
+             (buf (generate-new-buffer " *att-wt*")))
+        (unwind-protect
+            (progn
+              (with-current-buffer buf (setq default-directory wt))
+              (rsr/agent-workspace--member-set "wsid" home)
+              (rsr/agent-attachments--attach ws 'agent "agent-session:claude::unknown::/tmp/" "Missing")
+              (rsr/agent-attachments--attach ws 'file (concat "file:" main "file.txt"))
+              (cl-letf (((symbol-function 'rsr/agent-sessions--live-entries)
+                         (lambda () (list (list :id "w1" :title "In wt"
+                                                :session (list :buffer buf :agent-session-id "wsid"
+                                                               :agent-type "claude"
+                                                               :worktree-path wt))))))
+                (rsr/agent-attachments-test--without-processes
+                  (rsr/agent-attachments-list ws)
+                  (should (string-match-p "feature" (rsr/agent-attachments-test--list-text)))
+                  (rsr/agent-attachments-test--press "G")
+                  (rsr/agent-attachments-list (rsr/agent-attachments--owner 'session "wsid"))
+                  (rsr/agent-attachments-list ws 'worktree)
+                  (should (rsr/agent-attachments--collect (rsr/agent-attachments--below ws))))))
+          (kill-buffer buf)
+          (when (get-buffer "*attachments*") (kill-buffer "*attachments*")))))))
+
+(ert-deftest rsr/agent-attachments-the-dashboards-live-list-runs-no-process-when-warm ()
+  (rsr/agent-attachments-test--with-dirs (main)
+    (let ((buf (generate-new-buffer " *att-terminal*")))
+      (unwind-protect
+          (progn
+            (with-current-buffer buf
+              (setq default-directory main)
+              (setq-local rsr/agent-session-id "t1")
+              (setq-local rsr/agent-sessions--repo-info-cache
+                          (cons default-directory
+                                (list :repo "m" :repo-root main :worktree "m"
+                                      :worktree-name "m" :branch "main"
+                                      :worktree-path main))))
+            (puthash "t1" buf rsr/agent-session-id->buffer)
+            (rsr/agent-attachments-test--without-processes
+              (should (equal (list buf)
+                             (mapcar (lambda (e) (plist-get (plist-get e :session) :buffer))
+                                     (rsr/agent-sessions--live-entries))))))
+        (remhash "t1" rsr/agent-session-id->buffer)
+        (kill-buffer buf)))))
+
 (ert-deftest rsr/agent-attachments-list-below-up-and-read-owner ()
   (rsr/agent-attachments-test--with-tree
     (let ((ws (rsr/agent-attachments--owner 'workspace w))

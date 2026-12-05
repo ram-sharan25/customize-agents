@@ -346,6 +346,42 @@ knowing all four.  Agents A1 and A2 are in F."
       (should (equal (file-truename root) (file-truename started)))
       (should (equal (list :workspace-id w :folder-id 7) landing)))))
 
+(ert-deftest rsr/agent-jump-new-terminal-lands-by-the-real-cursor-rule ()
+  "From a member's terminal the shell joins that member's folder, silent and
+beside; from a file it joins the current workspace, and nothing is asked."
+  (rsr/agent-jump-test--with-tree
+    (let ((term (generate-new-buffer " *jump-new*"))
+          (member (generate-new-buffer " *jump-member*"))
+          (file (generate-new-buffer " *jump-file*"))
+          (other (rsr/agent-workspace--create "Current"))
+          created silent filed shown)
+      (unwind-protect
+          (cl-letf (((symbol-function 'rsr/agent-sessions--create-terminal)
+                     (lambda (d &rest _)
+                       (setq created d
+                             silent (plist-get rsr/agent-sessions--open-options :silent)
+                             filed rsr/agent-workspace--landing-override)
+                       term))
+                    ((symbol-function 'rsr/agent-sessions--show-terminal)
+                     (lambda (buf &rest _)
+                       (setq shown (list buf (car display-buffer-overriding-action)))))
+                    ((symbol-function 'completing-read) (lambda (&rest _) (ert-fail "asked"))))
+            (with-current-buffer member (setq-local rsr/agent-session-id "t1"))
+            (rsr/agent-workspace--member-set "t1" w (rsr/agent-attachments--owner-id f))
+            (with-current-buffer member
+              (rsr/agent-jump-new-terminal))
+            (should created)
+            (should silent)
+            (should (equal (list term '(display-buffer-in-direction)) shown))
+            (should (equal (list w (rsr/agent-attachments--owner-id f))
+                           (list (plist-get filed :workspace-id) (plist-get filed :folder-id))))
+            ;; From a file: the current workspace, no folder.
+            (setq filed nil rsr/agent-workspace-current other)
+            (with-current-buffer file
+              (rsr/agent-jump-new-terminal))
+            (should (equal (list :workspace-id other) filed)))
+        (mapc #'kill-buffer (list term member file))))))
+
 (ert-deftest rsr/agent-jump-with-no-workspace-offers-to-create-one ()
   (rsr/agent-jump-test--with-tree
     (rsr/agent-workspace--end w)
