@@ -209,8 +209,11 @@ case "$mode" in
     take_label_and_to "attach accepts KIND, TARGET, an optional LABEL and --to ID" "$@"
     # The kinds that name something on disk: made absolute here, since the
     # dashboard outlives the caller's working directory.
-    case "$kind" in
-      plan|plans|codebase|worktree|file|agenda|note|code)
+    # An `id:' link of a note or an agenda is no path, and a path with a ~ is
+    # expanded and checked by Emacs, which knows the home.
+    case "$kind:$target" in
+      note:id:*|agenda:id:*|*:file:~*|*:~*) ;;
+      plan:*|plans:*|codebase:*|worktree:*|file:*|agenda:*|note:*|code:*)
         path_part=${target#file:}
         search=""
         case "$path_part" in *::*) search="::${path_part#*::}"; path_part=${path_part%%::*} ;; esac

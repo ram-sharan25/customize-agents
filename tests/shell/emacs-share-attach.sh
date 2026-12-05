@@ -84,6 +84,19 @@ sent '(rsr/agent-sessions-share-file "sender-1" "'"$f"'" "why" "codex-1")' "file
 run '"No Emacs terminal registered for session id nobody"' file --to nobody "$f"
 [[ $code -ne 0 && "$out" == *"nobody"* ]] || fail "file --to refused: exit $code: $out"
 
+# A note or an agenda by `id:' link, or by a path with ~, is checked by Emacs:
+# the shell neither looks for a file called id:... nor expands the ~ itself.
+run '"Attached note: id:1234-abcd"' attach note id:1234-abcd
+[[ $code -eq 0 && "$out" == "Attached note: id:1234-abcd" ]] || fail "attach note id:...: exit $code: $out"
+sent '"sender-1" "note" "id:1234-abcd" "" "codex-1" "")' "attach note id:..."
+run '"Attached agenda: id:5678"' attach agenda id:5678 "Task"
+[[ $code -eq 0 ]] || fail "attach agenda id:...: exit $code: $out"
+run '"Attached note: file:/h/n.org"' attach note 'file:~/n.org'
+[[ $code -eq 0 ]] || fail "attach note file:~/...: exit $code: $out"
+sent '"note" "file:~/n.org" "" "codex-1" "")' "attach note file:~/..."
+run '"x"' attach plan id:1234-abcd
+[[ $code -ne 0 && "$out" == *"no such file"* ]] || fail "attach plan id:... is a path: $out"
+
 # Quotes, backslashes and apostrophes reach Lisp escaped, never as syntax.
 run '"Attached other: x"' attach other 'org:"a\b' "it's \"odd\""
 sent '"org:\"a\\b" "it'"'"'s \"odd\""' "escaping"

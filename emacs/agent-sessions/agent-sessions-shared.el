@@ -279,7 +279,8 @@ opens by resuming); any other TARGET that names no live session is refused."
 KIND is a registry kind (`rsr/agent-attachments-kinds') or one of the old
 words: `plans' is a `plan', `linear' an `issue', and `code' a `codebase' or
 a `worktree' at a checkout's root, else a `file'.  A path kind's TARGET must
-exist and is returned as its canonical `file:' link; a URL kind's must be
+exist and is returned as its canonical `file:' link (a `note' or `agenda' may
+be an `id:' link instead, which is returned as given); a URL kind's must be
 HTTP(S).  Signal `user-error' with the message the caller prints."
   (let ((name kind)
         (kind (cond ((equal kind "plans") 'plan)
@@ -293,6 +294,9 @@ HTTP(S).  Signal `user-error' with the message the caller prints."
                                (mapconcat (lambda (k) (symbol-name (plist-get k :kind)))
                                           rsr/agent-attachments-kinds ", "))))
     (cond
+     ;; A heading by its Org id, as the note picker and the rule at point give it.
+     ((and (memq kind '(note agenda)) (string-match-p "\\`id:[^[:space:]]+\\'" target))
+      (cons kind target))
      ((or (eq kind 'code) (memq kind rsr/agent-sessions--share-path-kinds))
       (let* ((link (if (string-prefix-p "file:" target) target (concat "file:" target)))
              (parts (rsr/agent-attachments--file-parts link))

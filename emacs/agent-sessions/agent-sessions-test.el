@@ -3209,6 +3209,33 @@ an `args-out-of-range' that emacsclient would report as an unreachable Emacs."
         (should (equal '(("other" "x" nil "attachment" nil))
                        (rsr/agent-sessions-test--attachments "thread-1")))))))
 
+;;;; Notes and agendas by `id:' link
+
+(ert-deftest rsr/agent-sessions-share-attach-note-by-id-link ()
+  "A heading the note picker found, `id:' link and all, is a note or an agenda
+as it stands, not a missing file called `id:...'; `file:~/...' is expanded."
+  (rsr/agent-sessions-test--with-temp-db
+    (let* ((home (file-name-as-directory (file-truename (make-temp-file "share-home-" t))))
+           (process-environment (cons (concat "HOME=" home) process-environment))
+           (sessions (list (cons "t1" (list :agent-session-id "thread-1")))))
+      (with-temp-file (expand-file-name "n.org" home) (insert "* A\n"))
+      (rsr/agent-sessions-test--with-share-sessions sessions
+        (should (equal "Attached note: id:1234-abcd"
+                       (rsr/agent-sessions-share-attach "t1" "note" "id:1234-abcd" "" "")))
+        (should (equal "Attached agenda: id:5678-ef"
+                       (rsr/agent-sessions-share-attach "t1" "agenda" "id:5678-ef" "" "")))
+        (should (equal (format "Attached note: file:%sn.org" home)
+                       (rsr/agent-sessions-share-attach "t1" "note" "file:~/n.org" "" "")))
+        (should (string-prefix-p "No such file:"
+                                 (rsr/agent-sessions-share-attach "t1" "note" "file:~/no.org" "" "")))
+        ;; Only a note or an agenda is an Org id; a plan is a path.
+        (should (string-prefix-p "No such file:"
+                                 (rsr/agent-sessions-share-attach "t1" "plan" "id:1234-abcd" "" "")))
+        (should (equal '(("note" "id:1234-abcd") ("agenda" "id:5678-ef"))
+                       (mapcar (lambda (row) (list (nth 0 row) (nth 1 row)))
+                               (seq-filter (lambda (row) (string-prefix-p "id:" (nth 1 row)))
+                                           (rsr/agent-sessions-test--attachments "thread-1")))))))))
+
 (provide 'agent-sessions-test)
 ;;; agent-sessions-test.el ends here
 
