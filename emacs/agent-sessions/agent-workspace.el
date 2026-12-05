@@ -306,23 +306,34 @@ frame as it stands is then ID's, but is saved only once it changes."
             (run-at-time 1 nil #'rsr/agent-workspace--save-screen-soon))
     (rsr/agent-workspace--flush-screen)))
 
+(defmacro rsr/agent-workspace--demoting (&rest body)
+  "Run BODY, reporting an error instead of signalling it.
+Not `with-demoted-errors': that lets a `debug-on-error' session through, and
+a hook that escapes is removed from redisplay."
+  (declare (indent 0) (debug t))
+  `(condition-case err (progn ,@body)
+     (error (message "agent-workspace: %S" err) nil)))
+
 (defun rsr/agent-workspace--track ()
-  "Track the selected frame's last two screens for the current workspace."
+  "Track the selected frame's last two screens for the current workspace.
+Run from redisplay hooks, which Emacs removes when they signal: an error is
+reported and the hook stays."
   (when (and rsr/agent-workspace-current (not rsr/agent-workspace--restoring)
              (not (eq rsr/agent-workspace--startup-state 'waiting)))
-    (let ((frame (selected-frame)))
-      (with-selected-frame frame
-        (let ((state (rsr/agent-workspace--screen-capture frame)))
-          (unless (and (equal state rsr/agent-workspace--state-now)
-                       (eq frame rsr/agent-workspace--state-frame)
-                       (eql rsr/agent-workspace-current rsr/agent-workspace--state-workspace))
-            (setq rsr/agent-workspace--state-before rsr/agent-workspace--state-now
-                  rsr/agent-workspace--state-now state
-                  rsr/agent-workspace--state-frame frame
-                  rsr/agent-workspace--state-workspace rsr/agent-workspace-current)
-            (unless rsr/agent-workspace--screen-timer
-              (setq rsr/agent-workspace--screen-timer
-                    (run-at-time 1 nil #'rsr/agent-workspace--save-screen-soon)))))))))
+    (rsr/agent-workspace--demoting
+      (let ((frame (selected-frame)))
+        (with-selected-frame frame
+          (let ((state (rsr/agent-workspace--screen-capture frame)))
+            (unless (and (equal state rsr/agent-workspace--state-now)
+                         (eq frame rsr/agent-workspace--state-frame)
+                         (eql rsr/agent-workspace-current rsr/agent-workspace--state-workspace))
+              (setq rsr/agent-workspace--state-before rsr/agent-workspace--state-now
+                    rsr/agent-workspace--state-now state
+                    rsr/agent-workspace--state-frame frame
+                    rsr/agent-workspace--state-workspace rsr/agent-workspace-current)
+              (unless rsr/agent-workspace--screen-timer
+                (setq rsr/agent-workspace--screen-timer
+                      (run-at-time 1 nil #'rsr/agent-workspace--save-screen-soon))))))))))
 
 (defun rsr/agent-workspace--save-on-exit ()
   "Save the last visible screen; leave an unrestored startup screen alone."
@@ -353,21 +364,23 @@ frame as it stands is then ID's, but is saved only once it changes."
     (rsr/agent-sessions--refresh-if-visible)))
 
 (defun rsr/agent-workspace--on-window-change (frame)
-  "Land on the workspace of FRAME's selected terminal, not of its files."
+  "Land on the workspace of FRAME's selected terminal, not of its files.
+Run from redisplay hooks: an error is reported, never signalled."
   (when (and (eq frame (selected-frame)) (not rsr/agent-workspace--restoring)
              (not (eq rsr/agent-workspace--startup-state 'waiting))
              (not (window-minibuffer-p (frame-selected-window frame))))
-    (let* ((win (frame-selected-window frame))
-           (buf (window-buffer win)))
-      (unless (equal (cons win buf) rsr/agent-workspace--arrival-selection)
-        (setq rsr/agent-workspace--arrival-selection nil)
-        (when-let* ((member (rsr/agent-workspace--buffer-member buf))
-                    (id (plist-get member :workspace-id))
-                    ((not (eql id rsr/agent-workspace-current))))
-          ;; Window buffer/selection hooks can run before the configuration
-          ;; hook.  Capture now if needed; a second capture is a no-op.
-          (rsr/agent-workspace--track)
-          (rsr/agent-workspace--land id))))))
+    (rsr/agent-workspace--demoting
+      (let* ((win (frame-selected-window frame))
+             (buf (window-buffer win)))
+        (unless (equal (cons win buf) rsr/agent-workspace--arrival-selection)
+          (setq rsr/agent-workspace--arrival-selection nil)
+          (when-let* ((member (rsr/agent-workspace--buffer-member buf))
+                      (id (plist-get member :workspace-id))
+                      ((not (eql id rsr/agent-workspace-current))))
+            ;; Window buffer/selection hooks can run before the configuration
+            ;; hook.  Capture now if needed; a second capture is a no-op.
+            (rsr/agent-workspace--track)
+            (rsr/agent-workspace--land id)))))))
 
 (defun rsr/agent-workspace--current ()
   "Return the persisted current workspace id, or nil."

@@ -692,6 +692,30 @@ and (EVENT SID NAME) sends the terminal's hook NAME for agent session SID."
         (kill-buffer " *changed*")
         (kill-buffer note)))))
 
+(ert-deftest rsr/agent-workspace-redisplay-hooks-demote-database-errors ()
+  "An error in a hook run from redisplay would remove the hook; neither signals."
+  (rsr/agent-workspace-test--with-db
+    (let* ((a (rsr/agent-workspace--create "A"))
+           (b (rsr/agent-workspace--create "B"))
+           (shell (generate-new-buffer " *hook-error-shell*")))
+      (unwind-protect
+          (save-window-excursion
+            (with-current-buffer shell (setq-local rsr/agent-session-id "hook-error"))
+            (rsr/agent-workspace--member-set "hook-error" b)
+            (rsr/agent-workspace--set-current a)
+            (set-window-buffer (selected-window) shell)
+            (cl-letf (((symbol-function 'sqlite-select) (lambda (&rest _) (error "Database is locked")))
+                      ((symbol-function 'sqlite-execute) (lambda (&rest _) (error "Database is locked")))
+                      ((symbol-function 'message) #'ignore))
+              (should-not (condition-case err (progn (rsr/agent-workspace--track) nil) (error err)))
+              (should-not (condition-case err
+                              (progn (rsr/agent-workspace--on-window-change (selected-frame)) nil)
+                            (error err)))))
+        (when rsr/agent-workspace--screen-timer
+          (cancel-timer rsr/agent-workspace--screen-timer)
+          (setq rsr/agent-workspace--screen-timer nil))
+        (kill-buffer shell)))))
+
 ;;;; The schema and the changeover from schema 3
 
 (ert-deftest rsr/agent-workspace-store-schema-is-version-4 ()
