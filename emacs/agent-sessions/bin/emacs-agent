@@ -71,7 +71,7 @@ reachable() { "$emacsclient" -e t >/dev/null 2>&1; }
 # the text instead of an error, which would lose what the form did.
 call() {
   file_=
-  [ -z "$reply_dir" ] || file_=$(mktemp "$reply_dir/reply.XXXXXX" ) || file_=
+  [ -z "$reply_dir" ] || file_=$(mktemp "$reply_dir/reply.XXXXXX" 2>/dev/null) || file_=
   if [ -n "$file_" ]; then
     form_="(let ((r_ (progn $1))) (let ((coding-system-for-write 'utf-8-unix)) (condition-case nil (progn (with-temp-file \"$(esc "$file_")\" (insert (if (stringp r_) r_ (prin1-to-string r_)))) \"\") (error (if (stringp r_) r_ (prin1-to-string r_))))))"
   else
