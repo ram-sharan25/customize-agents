@@ -138,10 +138,44 @@
     (let* ((f (rsr/agent-attachments-test--folder w))
            (id (plist-get (rsr/agent-attachments--attach s 'file "file:report" nil) :id)))
       (rsr/agent-attachments--pass-up "sid" f "Sender")
-      (let ((source (plist-get (rsr/agent-attachments--attach s 'file "file:report" "from my notes") :id)))
-        (rsr/agent-attachments--move source f)
-        (should (equal "from my notes" (plist-get (rsr/agent-attachments--row id) :label)))
-        (should-not (rsr/agent-attachments--row source))))))
+      (should (equal (list :id id :result 'kept)
+                     (rsr/agent-attachments--attach f 'file "file:report" nil)))
+      (should (plist-get (rsr/agent-attachments--row id) :label-generated))
+      (should (equal (list :id id :result 'relabelled)
+                     (rsr/agent-attachments--attach f 'file "file:report" "Sprint Plan")))
+      (let ((updated (rsr/agent-attachments--row id)))
+        (should (equal "Sprint Plan" (plist-get updated :label)))
+        (should-not (plist-get updated :label-generated)))
+      (let ((id2 (plist-get (rsr/agent-attachments--attach s 'file "file:other" nil) :id)))
+        (rsr/agent-attachments--pass-up "sid" f "Sender")
+        (let ((source (plist-get (rsr/agent-attachments--attach s 'file "file:other" "from my notes") :id)))
+          (rsr/agent-attachments--move source f)
+          (should (equal "from my notes" (plist-get (rsr/agent-attachments--row id2) :label)))
+          (should-not (rsr/agent-attachments--row source)))))))
+
+(ert-deftest rsr/agent-attachments-store-ended-workspace-rejects-mutations ()
+  (rsr/agent-attachments-test--with-db
+    (let* ((w2 (rsr/agent-workspace--create "Ended"))
+           (w2-owner (rsr/agent-attachments--owner 'workspace w2))
+           (f2 (rsr/agent-attachments-test--folder w2))
+           (live-id (plist-get (rsr/agent-attachments--attach s 'file "file:report") :id)))
+      (rsr/agent-attachments--attach w2-owner 'file "file:old" "Old")
+      (rsr/agent-workspace--end w2)
+      (dolist (owner (list w2-owner f2))
+        (should (equal "No workspace for this owner"
+                       (cadr (should-error
+                              (rsr/agent-attachments--attach owner 'file "file:new")
+                              :type 'user-error))))
+        (should (equal "No workspace for this owner"
+                       (cadr (should-error
+                              (rsr/agent-attachments--move live-id owner)
+                              :type 'user-error))))
+        (should (equal "No workspace for this owner"
+                       (cadr (should-error
+                              (rsr/agent-attachments--pass-up "sid" owner "Sender")
+                              :type 'user-error)))))
+      (should (rsr/agent-attachments--row live-id))
+      (should (= 1 (length (rsr/agent-attachments--history "Ended")))))))
 
 (ert-deftest rsr/agent-attachments-store-bring-in-sends-before-merging ()
   (rsr/agent-attachments-test--with-db

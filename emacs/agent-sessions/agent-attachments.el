@@ -21,7 +21,7 @@ uses too, before this file is loaded."
   (rsr/agent-sessions--canonical-target target))
 
 (defun rsr/agent-attachments--changed ()
-  "Drop the dashboard's caches read from this store; the next render reads it again.
+  "Drop the dashboard's cached views so the next render reads the store again.
 Every write here calls it.  The render path never queries the database, so
 the views of shared files, links and registered folders it draws are cached."
   (setq rsr/agent-sessions--shared-files nil
@@ -53,8 +53,10 @@ the views of shared files, links and registered folders it draws are cached."
     ('session (plist-get (rsr/agent-workspace--member (cdr owner)) :workspace-id))))
 
 (defun rsr/agent-attachments--require-workspace (owner)
-  (or (rsr/agent-attachments--owner-workspace owner)
-      (user-error "No workspace for this owner")))
+  "Return the live workspace id of OWNER, or signal a user error."
+  (let ((id (rsr/agent-attachments--owner-workspace owner)))
+    (or (and id (not (plist-get (rsr/agent-workspace--get id) :ended-at)) id)
+        (user-error "No workspace for this owner"))))
 
 (defconst rsr/agent-attachments--columns
   "a.id, a.owner_kind, a.owner_key, a.workspace_id, a.kind, a.target,
@@ -114,7 +116,8 @@ CATEGORY defaults to `attachment'.  Re-sending an inbox row makes it unread."
              (row (rsr/agent-attachments--find db owner target category)))
         (if row
             (let ((id (plist-get row :id))
-                  (relabel (and label (not (plist-get row :label)))))
+                  (relabel (and label (or (not (plist-get row :label))
+                                          (plist-get row :label-generated)))))
               (when relabel
                 (sqlite-execute db "UPDATE attachments SET label = ?, label_generated = 0 WHERE id = ?"
                                 (list label id)))
