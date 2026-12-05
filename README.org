@@ -32,6 +32,7 @@ You need macOS, Emacs 29 or later, the ghostel and magit packages, keel running,
 |---------------------------------------+---------------------------------------------------------------------|
 | [[file:docs/INSTALL.org][docs/INSTALL.org]]     | From a fresh Mac to a first agent on the dashboard; updating; removing |
 | [[file:docs/USAGE.org][docs/USAGE.org]]       | Every task, with the keys or command and what you should see       |
+| [[file:docs/WORKSPACES.org][docs/WORKSPACES.org]] | Workspaces and attachments: the model, the lifecycle, the keys, the upgrade and its rollback |
 | [[file:docs/LIMITATIONS.org][docs/LIMITATIONS.org]] | What is not supported, not verified, or tied to my machine          |
 | [[file:emacs/agent-sessions/CLAUDE.md][emacs/agent-sessions/CLAUDE.md]] | Design notes: why the dashboard works the way it does |
 | [[file:tests/keel/acceptance.org][tests/keel/acceptance.org]] | How each keel criterion is tested, and its last result |

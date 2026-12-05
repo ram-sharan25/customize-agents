@@ -199,11 +199,11 @@ still brings its split set.
 
 * The =C-c s= keys
 
-Bind =rsr/agent-jump-map= to =C-c s= and =rsr/agent-jump-all-map= to =C-c S= in your config.  One rule: lowercase finds, uppercase attaches one of that kind here, =l= attaches this, =s= switches.  "Here" is the level at point: inside an agent's or shell's terminal that session, on a dashboard line its row, folder or workspace, anywhere else the current workspace.
+The whole model, the lifecycle and the upgrade are in [[file:WORKSPACES.org][WORKSPACES.org]].  Bind =rsr/agent-jump-map= to =C-c s= and =rsr/agent-jump-all-map= to =C-c S= in your config.  One rule: lowercase finds, uppercase attaches one of that kind here, =l= attaches this, =s= switches.  "Here" is the level at point: inside an agent's or shell's terminal that session, on a dashboard line its row, folder or workspace, anywhere else the current workspace.
 
 | Key                     | Does                                                                                   |
 |-------------------------+----------------------------------------------------------------------------------------|
-| =s=                     | Switch workspace; a new name creates one.                                              |
+| =s= (=C-c s s=)         | Switch workspace; a new name creates one.  =C-b s= does the same inside a pane.         |
 | =p c w a t g n i r f o= | Find that kind at the level at point and below: one opens, several are listed narrowed to it, none lists and offers to attach one.  =C-u= looks at the whole current workspace. |
 | =SPC=, =e=              | The list of everything at the level and below (=e= for editing: it is the same buffer). |
 | =b=                     | The list narrowed to the inbox.                                                        |
@@ -211,7 +211,7 @@ Bind =rsr/agent-jump-map= to =C-c s= and =rsr/agent-jump-all-map= to =C-c S= in 
 | =l=                     | Attach the thing at point (a file, a heading, an agent, a URL) to an owner you choose; the level at point is preselected. |
 | =m=                     | Move the agent or shell at point, with what is attached to it, to another workspace or folder. |
 | =h=                     | The current workspace's history.                                                       |
-| =d= / =D=               | The working view / the full dashboard.                                                 |
+| =d= / =D=               | The working view / the full dashboard (=C-c i d= opens the same dashboard).            |
 | =T=                     | A new shell at the checkout's root, in the workspace and folder at point.              |
 
 =C-c S= is the find letters (and =SPC=) at the current workspace.  After an attach the message names the key that opens it ("=C-c s p= opens it").  The kinds: plan (=p=), codebase (=c=), worktree (=w=), agent (=a=), terminal (=t=), agenda (=g=, a TODO heading or an Area project file), note (=n=), issue (=i=, a Linear URL), pull request (=r=, a GitHub URL), file (=f=), other (=o=).  With no workspace alive, every key offers to create one.  The list buffer's own keys are under [[*The attachments list][The attachments list]].

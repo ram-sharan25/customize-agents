@@ -903,11 +903,12 @@ design:
   safe because it never touches parentage detection. Keep it that side of the
   line.
 
-## Shared files and work links — an inbox, not a file manager
+## The inbox — shared files and work links, not a file manager
 
 `emacs-share file FILE ["why"]` lets an agent hand the user something to read;
-it lands as a fourth level of the tree, under the agent that sent it, and stays
-highlighted until opened. It exists because a terminal is a bad inbox: "look at
+it lands as an unread inbox attachment of the session that receives it (the
+caller without `--to`), counted as `✉N` on its row and workspace and listed in
+`*attachments*` (`C-c s b`), and stays unread until opened. It exists because a terminal is a bad inbox: "look at
 /tmp/plan.md" scrolls away, and is only seen at all if you are already in that
 buffer.
 
@@ -1074,8 +1075,8 @@ an explicit `M-x`. Point users there rather than editing the JSON by hand.
 map (bound in `~/.emacs.d/modules/personal/ai-sessions-config.el`), the
 dashboard's `c` (child of the row's session) and `a` (review in Plannotator),
 while `y` (`rsr/agent-sessions-bring-in`, in `agent-sessions-commands.el`) is
-bound in both the dashboard and `agent-workflow-map`. The dashboard's `O` menu
-was retired in favor of the workspace jump (`C-c s`). It is a separate file because it only *uses*
+bound in both the dashboard and `agent-workflow-map`. The dashboard's old
+menu of attach keys was retired in favor of the workspace jump (`C-c s`). It is a separate file because it only *uses*
 the dashboard: everything it needs from `agent-sessions.el` is a public
 entry point or a small helper, and keeping it out stops the 6,800-line
 dashboard file from absorbing a workflow that may change on its own schedule.
@@ -1125,19 +1126,18 @@ named at launch (`rsr/agent-workflow-open-child`'s TASK) is used as is, with
 no prompt, and decides both the child's `--task` and the folder its brief and
 `--dir` are in. Only a `plan` attachment that is a directory counts as a task
 folder. Code folders accumulate, one per repository of a
-multi-repository task. `O c` asks which one when there are
+multi-repository task. `C-c s c` asks which one when there are
 several; it never falls back to the session's directory, because a planning
 session's directory is the Plans folder and opening it in magit would be a
 guess.
 
-**The user registers folders too, through the same write.** `O c`/`O p` on a
-session row with nothing registered asks for a folder instead of giving up,
-and `O C`/`O P` ask even when one is registered; both go through
-the same attach (`rsr/agent-sessions--attach-session`, the function behind
-`emacs-share attach`), so the user and the agent share one field and the last
-writer wins, as with the state column. Assigning works only on a session row: a
-heading's folders are the union of its sessions', so it has no slot of its own
-to write. The code picker offers projectile's known projects, magit's
+**The user registers folders too, through the same write.** `C-c s c`/`C-c s p`
+with nothing attached offer to attach one instead of giving up, and `C-c s C`/
+`C-c s P` attach one even when there is one; both go through the same store
+(`rsr/agent-attachments--attach`, the function behind `emacs-share attach`), so
+the user and the agent share the owner's rows and the last writer wins, as
+with the state column. The level at point decides the owner: a session, a folder
+or a workspace. The code picker offers projectile's known projects, magit's
 `magit-repository-directories` scan, the dashboard's repositories and every
 registered code folder, and both pickers end with a typed path. There is no
 unassign key; nobody has needed one yet.
@@ -1155,7 +1155,7 @@ turn before the user meant to. A dismissal or failure removes the folder. The
 process is asynchronous and left queryable on exit, since quitting Emacs
 ends the review.
 
-## The workspace jump — the keys over the attachments core
+## Workspaces and attachments — the keys over the attachments core
 
 `agent-jump.el` holds the two keymaps and their commands: `rsr/agent-jump-map`
 (`C-c s`) and `rsr/agent-jump-all-map` (`C-c S`). It stores, recognises and
@@ -1297,6 +1297,13 @@ id) to the new owner's.
 **The dashboard tree is workspaces, folders, rows.** `--build-tree` groups live and lost entries by their member's workspace id (`--workspace-assignments` loaded by `--load-folders`; rendering never writes a member), ordered manually or by workspace recency (`used_seq`). Workspace headings carry `● ` when current, ` [view]` when in the working view, ` !` when any row needs attention, and ` ✉N` for unread inbox rows across the workspace, its folders, and its members. Empty folders are shown dimmed; session rows carry ` ✉N` for unread inbox items and no file/link subsections.
 
 **The working view shares the mode.** `rsr/agent-sessions-working-view` opens `*agent-sessions: working*` through `rsr/agent-sessions--open-buffer` with buffer-local `rsr/agent-sessions--view-filter` set to `'working`. `rsr/agent-sessions--refresh` filters `--build-tree`'s workspace nodes against `rsr/agent-workspace--working-view` and inserts `"No workspace in the working view; W on a workspace adds it\n"` when none match. `rsr/agent-sessions--refresh-if-visible` refreshes both `*Agent Sessions*` and `*agent-sessions: working*`.
+
+**Alerts are gated by the working view, mail is not.** The attention path asks
+`rsr/agent-workspace--alerts-p` about the workspace of the agent whose status
+changed: outside the working view it draws no message, sound or desktop
+notification, only the attention flag the full dashboard shows. Agent mail
+delivery never asks. The changeover puts every converted workspace into the
+view so no agent goes quiet at once.
 
 **The old functions are adapters until their callers move.**
 `--session-files`, `--share-file`,

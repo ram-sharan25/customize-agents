@@ -85,7 +85,7 @@ never in an implementation repository.
 When `EMACS_AGENT_SESSION_ID` is set (you are running in an Emacs
 agent-sessions terminal) and you are about to change files in a git
 repository, first run `emacs-share folder code <that repository's root>`, once
-per repository. This lets the dashboard's `O c` open the code you are working
+per repository. This lets `C-c s c` open the code you are working
 on. Registering the same repository again is harmless. Outside Emacs, skip it.
 
 ## Subagent vs. child or sibling session

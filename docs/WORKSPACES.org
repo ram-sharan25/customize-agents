@@ -1,0 +1,187 @@
+#+title: Workspaces and attachments
+
+* What changed and why
+
+Workspaces replace repository grouping, and a single attachments core replaces the separate shared-file, shared-link, and registered-folder stores. Previously, =agent-sessions.el= was a single ~8,900-line file, sessions were grouped by git repository, and attachments were split across four stores and five commands; now:
+
+- =agent-sessions.el= loads =rsr/agent-sessions--backend-modules= (=agent-sessions-spool=, =agent-sessions-keel=, =agent-sessions-keel-layout=) and =rsr/agent-sessions--modules= (15 modules in load order). Use =M-x rsr/agent-sessions-reload= to reload all already-provided modules in order.
+- A *workspace* (=agent-workspace.el=) is a named container (like a tmux session) that can hold zero, one, or several repositories, and every attach, list, jump, edit, and inbox action goes through one unified store (=agent-attachments.el=).
+
+* The model
+
+The hierarchy is:
+
+: workspace -> folder -> member (agent or terminal) -> attachments
+
+- *Workspace*: a named container. Two live workspaces never share a name.
+  - *From a repository* (=M-x rsr/agent-workspace-from-repo=, or a project picked in the sessionizer, =C-b f=): named after the repository folder (the folder holding its worktrees, never a worktree's name). Starting from any worktree opens or switches to that one workspace. If that name is already in use by another live workspace, Emacs prompts =Name in use; another name: =.
+  - *By name* (=M-x rsr/agent-workspace-switch=, =C-c s s=, =C-b s=): pick a live name to switch to it, or type an unknown name to create a new workspace (=rsr/agent-workspace-new=) with no home repository and add it to the working view.
+  - A newly created workspace always opens with one plain terminal (at the home checkout if started from a repository, or =~= if started by name).
+  - A repository or worktree can be attached to multiple workspaces at the same time.
+- *Folder*: a group of agents and terminals inside one workspace, arranged by task. Folders stay until their workspace ends, even if empty.
+- *Member*: an agent session or plain terminal, tracked by its most durable key (=rsr/agent-workspace--session-key=: agent session id, else =keel:<owner-id>=, else terminal id). Each member belongs to exactly one workspace (and optionally one folder) at a time, and can be moved (=F= on the dashboard, or =M-x rsr/agent-workspace-move=, =C-c s m=). Moving a member carries its attachments and inbox items with it (=rsr/agent-attachments--move-with-session=).
+- *Attachments and inbox*: every workspace, folder, and member has its own attachments in =attachments= (=agent-attachments.el=).
+  - *Plain attachments*: things you attach or an agent records about its own work (plans, code folders, Linear issues, PRs, launch briefs). Never unread.
+  - *Inbox*: files or links sent to a session by another agent (such as a findings summary). Inbox items arrive unread regardless of which workspace you are in, and show as =✉N= on the row and workspace heading (sent files are no longer drawn inline on the dashboard). Opening an inbox item marks it read and leaves it in the inbox until you *bring it in* (=y=, =rsr/agent-sessions-bring-in=, which tells the receiving agent to read it and turns it into a plain attachment on that agent) or *dismiss* it (=k=, which removes the entry while leaving the file on disk). Bringing in an inbox item sitting on a folder or workspace asks which live agent in that workspace should read it.
+  - *Deduplication and missing targets*: attaching the same target to the same owner keeps one entry and preserves your label; attaching it to two different owners creates two independent entries. A target that is gone (a deleted file, a closed terminal) is dimmed and marked =(missing)= in =*attachments*=, and opening it says so and opens nothing.
+
+** Where a new session lands
+
+1. *Started by an agent* (review child, worker, workflow stage): =rsr/agent-workspace--landing-for= places it beside its parent (or opener) in the same workspace and folder, silently (=save-window-excursion=), without changing your current workspace or screen.
+2. *Started by you* (=+=, =C-c s T=, =C-b c=, =C-x p a=): =rsr/agent-workspace--landing-interactive= places it at the level under the cursor (the row's workspace and folder, the folder heading, or the workspace heading), or in the current workspace if you are not on a dashboard row. On the dashboard, =+= on a folder or workspace of another workspace starts the terminal without switching to it.
+3. *No known parent*: =rsr/agent-workspace--landing-background= lands in the current workspace. If no workspace is alive, Emacs creates one named after the session's main checkout (=rsr/agent-workspace--for-home=) if in git, or after =default-directory='s folder (=rsr/agent-sessions--repo-name=) outside git, and adds it to the working view.
+
+** When a member or workspace ends
+
+- *Closing a member*: a workspace stays alive as long as it has at least one member row. Only a confirmed end (=k=, =C-x k= with =y=, or =C-b x=) removes membership (=rsr/agent-workspace--member-ended=). Detaching a keel pane (=C-x k= with =n=) keeps the terminal and its row. A stopped terminal (=◌=) still counts until you remove its row with =k= (=rsr/agent-keel-forget-lost=).
+- *Pass-up*: when you close a member while its workspace still lives, =rsr/agent-attachments--pass-up= passes its attachments and inbox items up to its folder (or to the workspace if it was in no folder), labelled =from <title>: ...=, with unread items kept unread. Dismissed inbox items are gone and not passed up.
+- *Ending a workspace*: when the last member row of a workspace is removed, =rsr/agent-workspace--end-in-db= ends the workspace. Its folders and all attachments at every level move to that workspace's *history* (keyed by workspace name; nothing on disk is touched).
+  - =rsr/agent-workspace--after-end=: if the ended workspace was current and others are alive, you land in the most recently used live workspace on its saved screen.
+  - If no workspace is left alive, you are in no workspace: Emacs stays as it is and the mode line shows = [no workspace]= (=rsr/agent-workspace-mode-line=). Calling a workspace command (=rsr/agent-workspace--require-current=) prompts =No workspace. Create: = via =rsr/agent-workspace-switch=.
+- *History*: starting a workspace again with the same name or repository gives a fresh workspace with no folders and no hand-made attachments. =rsr/agent-workspace--history= and =rsr/agent-workspace--history-clear= back workspace history in the store; =C-c s h= lists that history (see below) and =emacs-share history= prints it for an agent.
+
+* The two views, alerts, and saved screens
+
+- *Full dashboard* (=C-c i d= / =M-x rsr/agent-sessions-list=, buffer =*Agent Sessions*=): =C-c i d= is bound in =~/.emacs.d/modules/personal/ai-sessions-config.el= and =C-c s D= opens the same buffer, so both work. Shows every live workspace with its folders, members, attention flags (=!=), and unread inbox counts (=✉N=).
+- *Working view* (=M-x rsr/agent-sessions-working-view=, buffer =*agent-sessions: working*=; =C-c s d=): shows only the workspaces you have put into it with =W= (=rsr/agent-sessions-toggle-working-view=), or =No workspace in the working view; W on a workspace adds it= when empty. It uses =rsr/agent-sessions-mode=, supports every dashboard key, and =rsr/agent-sessions--refresh-if-visible= keeps both buffers in sync.
+- *Alerts*: =rsr/agent-workspace--alerts-p= gates desktop notifications (=rsr/agent-session-notify-on-attention=) so they fire *only* for workspaces in the working view. Agents in other workspaces stay silent until you open the full dashboard (they still show =!= there). Agent-to-agent mail delivery is never gated by the working view.
+- *Saved screens*: whenever any workspace exists, you are in exactly one current workspace (shown in the mode line as = [NAME]= via =rsr/agent-workspace-mode-line=).
+  - *Switching* (=rsr/agent-workspace--switch-to=, =rsr/agent-workspace-switch=, =rsr/agent-workspace-from-repo=, or =RET= on a workspace heading) calls =rsr/agent-workspace--leave= (saves the selected frame's layout via =window-state-get=) and =rsr/agent-workspace--arrive= (restores the target workspace's saved screen via =window-state-put=, finding keel panes by =keel:<owner-id>=, reopening existing files by path, and skipping missing buffers). Nothing in the workspace you left is closed.
+  - *Jumping straight to a single target* (an agent, terminal, or attachment) lands directly on that target without restoring a saved screen. =rsr/agent-workspace--on-window-change= calls =rsr/agent-workspace--land= when you focus a terminal of another workspace, making that workspace current without restoring its screen; opening an ordinary file never changes the current workspace.
+  - Screens cover one Emacs frame (the selected frame) and survive an Emacs restart; =rsr/agent-workspace--startup-begin= / =rsr/agent-workspace--startup-restore= restore the current workspace's screen at startup (or defer until the first successful keel sync if keel is not yet running).
+
+* Keys
+
+** =C-c s= and =C-c S= (=agent-jump=)
+
+Rule: *lowercase finds, uppercase attaches one of that kind here, =l= attaches the thing at point, =s= switches*.
+
+The package defines =rsr/agent-jump-map= and =rsr/agent-jump-all-map= and binds nothing globally; the =C-c s= and =C-c S= prefixes are bound in =~/.emacs.d/modules/personal/keymaps.el=.
+
+Level at point: inside an agent or terminal window, that session; on a dashboard or working-view row or heading, that row's owner (without changing the current workspace); anywhere else (including a plan file opened via a jump), the current workspace.
+
+| Key                   | Does                                                                                                 |
+|-----------------------+------------------------------------------------------------------------------------------------------|
+| =s=                   | Switch workspace: pick a live name to switch, or type a new name to create one                       |
+| =p c w a t g n i r o f= | Find that kind at the level at point: one match opens, multiple open the list narrowed to it, none offers to attach one |
+| =SPC=                 | Open the attachments list at the level at point (everything at that level and below, grouped by kind) |
+| =b=                   | Open the attachments list narrowed to the inbox                                                      |
+| =P C W A G N I R O F= | Attach one of that kind here using its picker (=A= lists both agents and shells). With =C-u=, pick the owner first |
+| =l=                   | Attach the thing at point (an agent or shell, a heading, a file, a URL) to an owner. It always asks for the owner, workspace, then folder, then agent, with the level at point preselected; it needs no =C-u= |
+| =e=                   | Open the attachments list for editing (same buffer as =SPC=)                                         |
+| =T=                   | Open a new terminal here                                                                             |
+| =m=                   | Move the agent or terminal at point to another workspace and folder                                  |
+| =h=                   | Open the current workspace's history                                                                 |
+| =d= / =D=             | Open the working view / open the full dashboard                                                      |
+| =C-u= + find          | Start the find or list at the current workspace instead of the level at point (the list keys =SPC= and =b= too) |
+
+=C-c S= binds the find letters (=p c w a t g n i r o f=) directly at the current workspace level.
+
+** =C-b= keys (keel panes)
+
+| Key     | Does                                                              |
+|---------+-------------------------------------------------------------------|
+| =C-b s= | Switch workspace (=rsr/agent-workspace-switch=): a live name switches, a new name creates one |
+| =C-b f= | Sessionizer (=rsr/agent-keel-sessionizer=): a live workspace by name, or a known project, which opens or creates that repository's workspace; a project outside git is refused |
+
+** Dashboard and working view keys
+
+Every key in =rsr/agent-sessions-mode-map= works identically in both =*Agent Sessions*= and =*agent-sessions: working*=. =O= has been removed (use =C-c s= instead).
+
+| Key   | Does                                                                                                   |
+|-------+--------------------------------------------------------------------------------------------------------|
+| =RET= | Workspace heading: switch to it (=rsr/agent-workspace--switch-to=). Row: show its terminal (and its split set if in one). |
+| =k=   | Row: kill/remove the row (=rsr/agent-sessions-kill=, passes attachments/inbox up; ends the workspace if it was the last row). Heading: refuses (=No session at point.=) |
+| =F=   | =rsr/agent-sessions-folder-action=: Row (live or stopped): move to a folder of any live workspace (or =<Workspace> / new folder…=). Folder heading: rename or delete. Workspace heading: rename the workspace (=rsr/agent-workspace-rename=) |
+| =W=   | =rsr/agent-sessions-toggle-working-view=: toggle the workspace at point in or out of the working view |
+| =y=   | =rsr/agent-sessions-bring-in=: row, folder, or workspace: bring in an unread inbox item (asks which live agent in that workspace when on a folder or workspace; also works inside a terminal buffer) |
+| =+=   | =rsr/agent-sessions-new-vterm=: open a new terminal at that level (on a folder/workspace of another workspace, starts without switching to it) |
+
+Workspace heading markers (=rsr/agent-sessions--insert-workspace=): =● = on the current workspace, = [view]= on workspaces in the working view, = != when any row needs attention, = ✉N= for unread inbox items across the workspace, its folders, and its members. Unfiled rows appear directly under the workspace without a heading; empty real folders are shown dimmed as =(0)=; sessions in a repository other than the workspace's home prefix their repo name (=@repo:branch=).
+
+** Attachments list buffer (=*attachments*=)
+
+| Key             | Does                                                                 |
+|-----------------+----------------------------------------------------------------------|
+| =^=             | Go up one owner level (session -> folder -> workspace)               |
+| =RET= / =>=     | On a level heading: go down into that owner. On a row (with =RET=): open it |
+| kind letter     | Narrow to that kind; press the same letter again to show all         |
+| =b=             | Narrow to the inbox                                                  |
+| =k=             | Remove attachment (or dismiss an inbox item)                         |
+| =y=             | Bring an inbox item in                                               |
+| =l=             | Relabel the attachment                                               |
+| =K=             | Change the attachment's kind                                         |
+| =m=             | Move the attachment to another owner                                 |
+| =+=             | Attach a new item here (asks kind letter, then opens its picker)     |
+| =G=             | Refresh the list (note: =g= narrows to =agenda=)                     |
+| =q=             | Quit the list buffer                                                 |
+
+Derived rows (the workspace's home codebase and its linked worktrees) cannot be edited, relabelled, moved, or removed (=k=, =l=, =K=, =m= report that they come from the workspace's repository).
+
+In *history mode* (=C-c s h=): =RET= opens the item, =a= attaches it again to the current workspace, =D= clears history for that workspace name (asks confirmation), and =q= quits. Editing keys (=k=, =l=, =K=, =m=, =+=, =^=) report =Not in history=.
+
+* Attachment kinds and bring-in
+
+| Kind       | Letter | Recognised at point                                          | Picker                                                            | Opens as                 |
+|------------+--------+--------------------------------------------------------------+-------------------------------------------------------------------+--------------------------|
+| =plan=     | =p=    | File, folder, or heading under =PLANS_DIR=                   | Task folders, then any file in =PLANS_DIR=                        | Dired (folder) / file    |
+| =codebase= | =c=    | Main checkout root                                           | Magit + Projectile repos + live workspace homes, by main checkout | =magit-status= at main   |
+| =worktree= | =w=    | Linked checkout root                                         | Linked worktrees of the owner's codebase                          | =magit-status= there     |
+| =agent=    | =a=    | Agent terminal, dashboard row, or =agent-session:= link      | Live agents                                                       | Its terminal             |
+| =terminal= | =t=    | Shell terminal or row (=agent-terminal:= link)               | Live shells                                                       | That terminal            |
+| =agenda=   | =g=    | TODO heading or Area project file                            | TODO headings of =org-agenda-files=                               | The heading              |
+| =note=     | =n=    | Heading or file under =NOTES_DIR=                            | =org-roam-node-read= (if loaded) or files under =NOTES_DIR=       | The heading / file       |
+| =issue=    | =i=    | Linear issue URL                                             | Typed URL                                                         | Linear heading / app / browser |
+| =pr=       | =r=    | Pull-request URL (GitHub =/pull/=)                           | Typed URL                                                         | Browser                  |
+| =file=     | =f=    | Any other file or =orgit= link                               | =read-file-name= at the owner's directory                         | The file                 |
+| =other=    | =o=    | Any other storable Org link or URL                           | Typed link                                                        | Org follows it           |
+
+When you bring in an inbox item (=y=, =rsr/agent-sessions-bring-in=), Emacs sends a read instruction to the receiving agent's terminal and, once sent, converts the item into a plain attachment on that agent:
+- For a file: =Read <path> (<label>)=
+- For a URL: =Open and read <url> (<label>)=
+
+If the receiving agent is stopped (=◌=), bring-in refuses and asks you to start it or dismiss the item.
+
+* CLI: =emacs-share= and =agent-launch=
+
+Inside any dashboard terminal:
+
+| Command                                       | Behaviour                                                                 |
+|-----------------------------------------------+---------------------------------------------------------------------------|
+| =emacs-share attach KIND TARGET [LABEL] [--to ID]= | The one attach verb. KIND is =plan=, =codebase=, =worktree=, =agent=, =terminal=, =agenda=, =note=, =issue=, =pr=, =file= or =other=. Without =--to=: a plain attachment of the caller, never unread. With =--to ID= (a terminal id or an agent session id): an unread inbox item of that session; a file gets its versions saved, a URL has none |
+| =emacs-share link linear\|pr URL [LABEL] [--to ID]= | Same rule: =linear= is an =issue=, =pr= a =pr=. Plain attachment without =--to=, unread inbox item with it |
+| =emacs-share file [--to ID] FILE [LABEL]=     | Hand-over verb: always creates an unread inbox item (on =ID= or the caller) with a snapshot |
+| =emacs-share folder plans DIR=, =folder code DIR= | Additive, idempotent registration (attaches =plan=, =worktree=, or =codebase=; keeps existing labels and never removes older folders; last-registered plan folder is listed first) |
+| =emacs-share history=                         | Prints what earlier workspaces of the caller's workspace name held: =ENDED=, owner, kind, label and target separated by tabs, a =folder NAME= line per folder, or =No history= |
+
+=agent-launch --attach FILE [--attach-label LABEL]= attaches FILE to the new child's row as a plain =file= attachment (label =brief= by default), never unread, since nothing was sent.
+
+* The changeover (schema 3 -> 4)
+
+The first time Emacs opens the database after upgrading (or on =M-x rsr/agent-sessions-reload=), =rsr/agent-sessions--db-install= runs a one-time migration in a single transaction:
+
+1. *Backup*: before any write, =rsr/agent-sessions--db-backup= creates a verified copy via =VACUUM INTO '<db>.v3-<YYYYMMDDTHHMMSS>.bak'= (never reusing an existing file) and checks =PRAGMA query_only=ON=, =PRAGMA integrity_check= (=ok=), and =meta.schema_version = 3=. If backup or verification fails, nothing runs and Emacs fails closed.
+2. *Live workspaces*: each repository with non-ended =keel_terminals= or open =sessions= of a running Emacs becomes a live workspace named after the repository folder, and is added to the working view; the most recently used live workspace becomes current. Live terminals outside git (no repository) become live workspaces without a home, keyed by keel group and named ="<name> (<pane folder>)"= (or ="<name> (no home)"=), never taking a home's name.
+3. *Name collisions*: if two repository homes share a name, the more recently used one keeps it (live or not) and the other is renamed to ="<name> (<parent>)"=; the completion message lists every rename.
+4. *Ended workspaces*: repositories seen only in =folders= or closed =sessions= rows become *ended* workspaces, placing their folders and past items straight into history. Closed sessions outside git pass up to an ended ="(unsorted)"= workspace.
+5. *Members, attachments, and snapshots*: live terminals and open sessions become members in their folders; plain shells (and live keel terminals whose agent quit, leaving a shell) become =keel:<owner-id>= members in no folder; stopped terminals (=◌=) stay as members until you remove them with =k=. Existing =shared_links= and =registered_folders= become plain attachments (closed sessions' items pass up to their folder or workspace); =shared_files= become inbox items preserving read/unread state and snapshots. Duplicate attachments on the same owner merge keeping the newest label, and merged inbox items keep their newest snapshot history in =snapshot_*= and all other histories in =attachment_snapshots= so every saved version stays reachable for =D=.
+
+* Upgrading
+
+- *First start or reload*: =rsr/agent-sessions--db-install= backs up the v3 database to =<db>.v3-<YYYYMMDDTHHMMSS>.bak=, verifies it, and migrates schema 3 to 4 in one transaction. On success, the echo area reports =agent-sessions: repository groups are now workspaces (N live, M ended); the old database is at ...=.
+- *If something goes wrong (fail-closed)*: if the backup or changeover fails, the transaction rolls back, =rsr/agent-sessions--db= closes the handle unused (so schema-4 code never writes to or reaps the v3 file), an =:error= warning is logged to =*Warnings*=, and =rsr/agent-sessions--db-refuse= signals =agent-sessions: ...; it is as it was.  Reload or restart Emacs to try again= without creating repeated backups on every hook. Fixing the cause and running =M-x rsr/agent-sessions-reload= (or restarting Emacs) clears =rsr/agent-sessions--db-failed= and retries.
+- *Rolling back*: the backup exists only when this change ran on a schema-3 database, and it is a complete, standalone database as it was just before the change (it has no =-wal= or =-shm= files of its own). Anything you did in the new version after the change is not in it. The echo area message names it; otherwise =ls ~/.emacs.d/agent-sessions.db.v3-*.bak= (the name carries the time of the change; a second backup in the same second ends in =-1.bak=, and backups are never overwritten or reused).
+  1. Quit Emacs completely, so no process holds the database open. Keel keeps terminals alive; they reattach when Emacs starts again.
+  2. Remove the sidecar files of the changed database: =rm ~/.emacs.d/agent-sessions.db-wal ~/.emacs.d/agent-sessions.db-shm= (if they exist). A stale =-wal= next to the restored file would be applied to it.
+  3. Copy the backup over the database: =cp ~/.emacs.d/agent-sessions.db.v3-<YYYYMMDDTHHMMSS>.bak ~/.emacs.d/agent-sessions.db=. Keep the =.bak= until the old version has run well.
+  4. Start Emacs on the code from before =feat/workspaces= (check out the previous release of this repository, or point =load-path= at it). Starting the new code again would change the database over again, with a new backup.
+
+
+* Limits and what is not covered
+
+- *No inline attachments in the views*: the full dashboard and working view show workspaces, folders, agents, and terminals only.
+- *Not a sandbox*: a workspace does not restrict which files or directories its agents can access on disk.
+- *Orchestration unchanged*: =orca= and =emacs-agent= mail/spawn workflows are not altered.
+- *No active plan per session*: launching a child when several plans are attached and none is named with =--task= asks which plan to use rather than picking one automatically. A =--task= given at launch is used as is, with no question.
+- *Single-frame screens*: saved screens track the selected Emacs frame only.
+- *Derived repository rows*: the home codebase and linked-worktree rows of a workspace are computed, not stored, and cannot be edited, moved or removed in =*attachments*=; attach a codebase yourself and that one stored row replaces the derived one.
