@@ -373,6 +373,26 @@ Return (MAIN . WORKTREE), canonical directory names."
     (should (eq kind (rsr/agent-attachments--kind (plist-get kind :kind)))))
   (should-not (rsr/agent-attachments--kind 'nonsense)))
 
+(ert-deftest rsr/agent-attachments-kind-classify-never-resolves-a-remote-path ()
+  "Classifying a remote link must not connect: no truename, existence or directory test."
+  (rsr/agent-attachments-test--with-db
+    (let (touched)
+      (dolist (fn '(file-truename file-exists-p file-directory-p file-readable-p))
+        (advice-add fn :around
+                    (lambda (f file &rest args)
+                      (when (and (stringp file) (file-remote-p file))
+                        (push (cons fn file) touched))
+                      (apply f file args))
+                    '((name . remote-guard))))
+      (unwind-protect
+          (dolist (case '(("file:/ssh:host:/tmp/x.txt" . file)
+                          ("file:/ssh:host:/tmp/x.txt::*Head" . note)
+                          ("file:/ssh:host:/tmp/dir/" . file)))
+            (should (eq (cdr case) (plist-get (rsr/agent-attachments--classify (car case)) :kind))))
+        (dolist (fn '(file-truename file-exists-p file-directory-p file-readable-p))
+          (advice-remove fn 'remote-guard)))
+      (should-not touched))))
+
 (ert-deftest rsr/agent-attachments-kind-classify-rules ()
   (rsr/agent-attachments-test--with-dirs (base plans notes)
     (rsr/agent-attachments-test--with-config plans notes

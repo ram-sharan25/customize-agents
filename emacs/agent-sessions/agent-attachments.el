@@ -557,7 +557,7 @@ the buffer visiting the file, else in the file."
   "Non-nil when PATH is a project file of an Area: `Areas/<Area>/<file>' under
 the Notes folder, but not the Area's hub `<Area>/<Area>.org'."
   (let* ((areas (expand-file-name "Areas/" (rsr/agent-attachments--notes-dir)))
-         (full (and path (file-truename (expand-file-name path))))
+         (full (and path (not (file-remote-p path)) (file-truename (expand-file-name path))))
          (areas (file-truename areas))
          (area-file (and full (string-prefix-p (file-name-as-directory areas) full)
                          (substring full (length (file-name-as-directory areas))))))
