@@ -1099,14 +1099,16 @@ terminals held by another running Emacs to that Emacs."
   "A dashboard entry for each lost terminal, marked `:lost'.
 Its session has no buffer and the status `not-running'."
   (mapcar (lambda (l)
-            (let ((wt (plist-get l :worktree)))
+            (let ((wt (plist-get l :worktree))
+                  ;; A shell the agent left behind keeps no agent identity.
+                  (agent (eq (plist-get l :kind) 'agent)))
               (list :id (plist-get l :id)
                     :lost t
                     :title (plist-get l :title)
                     :session (list :buffer nil
                                    :status 'not-running
-                                   :agent-type (plist-get l :agent-type)
-                                   :agent-session-id (plist-get l :agent-sid)
+                                   :agent-type (and agent (plist-get l :agent-type))
+                                   :agent-session-id (and agent (plist-get l :agent-sid))
                                    :repo (plist-get l :group)
                                    :repo-root (plist-get l :repo)
                                    :worktree (plist-get l :label)

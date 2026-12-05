@@ -2877,5 +2877,16 @@ row, closed by a crash.  `rsr/agent-keel-test--reconcile' makes it lost."
       (should (string-match-p "dashboard" (car said)))
       (should-not (rsr/agent-keel-test--starts)))))
 
+(ert-deftest rsr/agent-keel-lost-shell-keeps-no-agent-identity ()
+  "A lost shell whose agent quit shows as a shell: no agent type or session id."
+  (let* ((rsr/agent-keel--lost
+          (list (list :id "k1" :owner-id "o1" :kind 'shell :agent-type "claude" :agent-sid "gone-sid")
+                (list :id "k2" :owner-id "o2" :kind 'agent :agent-type "claude" :agent-sid "live-sid"))))
+    (pcase-let ((`(,shell ,agent) (rsr/agent-keel-lost-entries)))
+      (should-not (plist-get (plist-get shell :session) :agent-type))
+      (should-not (plist-get (plist-get shell :session) :agent-session-id))
+      (should (equal "claude" (plist-get (plist-get agent :session) :agent-type)))
+      (should (equal "live-sid" (plist-get (plist-get agent :session) :agent-session-id))))))
+
 (provide 'agent-sessions-keel-test)
 ;;; agent-sessions-keel-test.el ends here
