@@ -61,12 +61,31 @@ reachable() { "$emacsclient" -e t >/dev/null 2>&1; }
 # emacsclient's own message and returns 3 if Emacs is unreachable, 4 if Emacs
 # answered with an error.  Callers that can wait or queue handle 3; the rest
 # go through `call_or_die'.
+#
+# The reply travels through a file, not emacsclient's stdout: a long reply is
+# sent in -print-nonl chunks, which an emacsclient older than its server (a
+# system one next to Emacs.app) prints undecoded, as "Unknown message" plus
+# text with spaces as &_ and "-" as &-.  Only a short acknowledgement goes
+# over the socket.
 call() {
-  reply=$("$emacsclient" -e "$1" 2>&1) || {
+  file_=$(mktemp "${TMPDIR:-/tmp}/emacs-agent.XXXXXX") || file_=
+  if [ -n "$file_" ]; then
+    form_="(let ((r_ (progn $1))) (let ((coding-system-for-write 'utf-8-unix)) (with-temp-file \"$(esc "$file_")\" (insert (if (stringp r_) r_ (prin1-to-string r_))))) \"\")"
+  else
+    form_=$1
+  fi
+  reply=$("$emacsclient" -e "$form_" 2>&1) || {
+    [ -z "$file_" ] || rm -f "$file_"
     printf '%s' "$reply"
     if reachable; then return 4; else return 3; fi
   }
-  unquote "$reply"
+  # An Emacs that ignored the file leaves it empty and answers with the text.
+  if [ -n "$file_" ] && { [ -s "$file_" ] || [ "$reply" = '""' ]; }; then
+    cat "$file_"; rm -f "$file_"
+  else
+    [ -z "$file_" ] || rm -f "$file_"
+    unquote "$reply"
+  fi
 }
 
 # For verbs that cannot do anything without Emacs.
