@@ -654,6 +654,44 @@ and (EVENT SID NAME) sends the terminal's hook NAME for agent session SID."
       (should (equal state (rsr/agent-workspace--screen id)))
       (should-not rsr/agent-workspace--screen-timer))))
 
+(ert-deftest rsr/agent-workspace-failed-restore-keeps-the-stored-screen ()
+  (rsr/agent-workspace-test--with-db
+    (let* ((a (rsr/agent-workspace--create "A"))
+           (b (rsr/agent-workspace--create "B"))
+           (stored '(root (buffer . "stored-b")))
+           (rsr/agent-workspace--unrestored nil)
+           (note (generate-new-buffer " *failed-restore*"))
+           warned)
+      (unwind-protect
+          (save-window-excursion
+            (delete-other-windows)
+            (set-window-buffer (selected-window) note)
+            (rsr/agent-workspace--set-current a)
+            (rsr/agent-workspace--track)
+            (rsr/agent-workspace--screen-save b stored)
+            (cl-letf (((symbol-function 'rsr/agent-workspace--screen-restore)
+                       (lambda (&rest _) (error "Not a window state")))
+                      ((symbol-function 'display-warning)
+                       (lambda (&rest args) (setq warned args))))
+              (rsr/agent-workspace--switch-to b))
+            (should warned)
+            (should (eql b rsr/agent-workspace-current))
+            (should (eql b rsr/agent-workspace--state-workspace))
+            (rsr/agent-workspace--track)
+            (rsr/agent-workspace--flush-screen)
+            (rsr/agent-workspace--save-on-exit)
+            (should (equal stored (rsr/agent-workspace--screen b)))
+            ;; A real change afterwards is the user's screen and is kept.
+            (set-window-buffer (selected-window) (get-buffer-create " *changed*"))
+            (rsr/agent-workspace--track)
+            (rsr/agent-workspace--flush-screen)
+            (should-not (equal stored (rsr/agent-workspace--screen b))))
+        (when rsr/agent-workspace--screen-timer
+          (cancel-timer rsr/agent-workspace--screen-timer)
+          (setq rsr/agent-workspace--screen-timer nil))
+        (kill-buffer " *changed*")
+        (kill-buffer note)))))
+
 ;;;; The schema and the changeover from schema 3
 
 (ert-deftest rsr/agent-workspace-store-schema-is-version-4 ()

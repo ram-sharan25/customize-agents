@@ -257,10 +257,29 @@ Deferred window hooks must not treat that selection as a direct landing.")
   (when id
     (rsr/agent-workspace--screen-save id (rsr/agent-workspace--screen-capture frame))))
 
+(defvar rsr/agent-workspace--unrestored nil
+  "The capture of a frame left half-restored by a failed restore.
+It is not the workspace's screen, so it is never saved as that.")
+
 (defun rsr/agent-workspace--arrive (id &optional frame)
-  "Restore workspace ID's screen in FRAME, if saved, and seed tracking."
-  (when-let ((state (and id (rsr/agent-workspace--screen id))))
-    (rsr/agent-workspace--screen-restore state frame))
+  "Restore workspace ID's screen in FRAME, if saved, and seed tracking.
+A restore that fails is reported and leaves the stored screen as it was; the
+frame as it stands is then ID's, but is saved only once it changes."
+  (setq rsr/agent-workspace--unrestored nil)
+  (let ((failed nil))
+    (when-let ((state (and id (rsr/agent-workspace--screen id))))
+      (condition-case err
+          (rsr/agent-workspace--screen-restore state frame)
+        (error (setq failed t)
+               (display-warning 'agent-workspace
+                                (format "Could not restore the workspace screen: %s"
+                                        (error-message-string err))))))
+    (rsr/agent-workspace--arrive-seed id frame)
+    (when failed
+      (setq rsr/agent-workspace--unrestored rsr/agent-workspace--state-now))))
+
+(defun rsr/agent-workspace--arrive-seed (id frame)
+  "Seed tracking for workspace ID shown in FRAME."
   (setq rsr/agent-workspace--state-before nil
         rsr/agent-workspace--state-workspace id
         rsr/agent-workspace--state-frame (or frame (selected-frame))
@@ -271,6 +290,7 @@ Deferred window hooks must not treat that selection as a direct landing.")
 (defun rsr/agent-workspace--flush-screen ()
   "Persist the last tracked screen only if it still belongs to current."
   (when (and rsr/agent-workspace--state-now
+             (not (equal rsr/agent-workspace--state-now rsr/agent-workspace--unrestored))
              (not rsr/agent-workspace--restoring)
              (not (eq rsr/agent-workspace--startup-state 'waiting))
              (eql rsr/agent-workspace--state-workspace rsr/agent-workspace-current))
