@@ -503,6 +503,9 @@ the saved state has never held is split off below the place."
     m)
   "The C-b prefix inside keel panes.  Add bindings with `define-key' in your config.")
 
+;; `defvar' keeps the map of an older load: `C-b s' was the chooser there.
+(define-key rsr/agent-keel-prefix-map (kbd "s") #'rsr/agent-workspace-switch)
+
 (define-key rsr/agent-keel-pane-mode-map (kbd "C-b") rsr/agent-keel-prefix-map)
 
 (defun rsr/agent-keel-kill-pane ()

@@ -63,6 +63,11 @@ at the workspace), uppercase attaches one here, `l' attaches this, `s' switches 
   :doc "The workspace jump at the current workspace: every level, as `C-u' on `C-c s'."
   :prefix 'rsr/agent-jump-all-map)
 
+;; `defvar-keymap' keeps the map of an older load, and `keymap-set' never clears
+;; a key the new code no longer sets: start both maps empty at every load.
+(setcdr (indirect-function rsr/agent-jump-map) nil)
+(setcdr (indirect-function rsr/agent-jump-all-map) nil)
+
 (dolist (kind rsr/agent-attachments-kinds)
   (let* ((name (plist-get kind :kind))
          (label (plist-get kind :label))
