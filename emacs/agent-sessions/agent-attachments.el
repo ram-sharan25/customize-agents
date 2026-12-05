@@ -1798,6 +1798,9 @@ first version instead.  The item is marked read only once a diff is shown."
           (progn
             (unless (file-exists-p path)
               (user-error "File no longer exists: %s" (abbreviate-file-name path)))
+            (unless (file-regular-p path)
+              (user-error "Not a regular file, so it has no versions: %s"
+                          (abbreviate-file-name path)))
             (rsr/agent-sessions--snapshot-file key snapshot-path path)
             (rsr/agent-attachments--set-snapshot id (car key) (cadr key) snapshot-path)
             (rsr/agent-attachments--redraw)

@@ -1640,6 +1640,16 @@ shows no diff, so stays unread."
         (should (rsr/agent-attachments-test--diff)))
       (should (= 1 refreshes)))))
 
+(ert-deftest rsr/agent-attachments-diff-refuses-a-directory-cleanly ()
+  "A file attachment that names a directory is not copied: a message, no error from copy-file."
+  (rsr/agent-attachments-test--with-versions
+    (make-directory "report.md")
+    (let ((id (rsr/agent-attachments-test--sent-file s (file-truename "report.md") nil)))
+      (rsr/agent-attachments-list s)
+      (let ((err (should-error (rsr/agent-attachments-test--diff) :type 'user-error)))
+        (should (string-match-p "not a regular file" (cadr err))))
+      (should-not (plist-get (rsr/agent-attachments--row id) :snapshot-key)))))
+
 (ert-deftest rsr/agent-attachments-diff-key-is-bound-in-the-list-and-history ()
   (rsr/agent-attachments-test--with-tree
     (rsr/agent-attachments-list (rsr/agent-attachments--owner 'workspace w))
