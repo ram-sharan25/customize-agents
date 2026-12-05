@@ -865,6 +865,30 @@ and (EVENT SID NAME) sends the terminal's hook NAME for agent session SID."
               (should (eql id rsr/agent-workspace-current))))
         (delete-directory parent t)))))
 
+;;;; Final review fixes
+
+(ert-deftest rsr/agent-sessions-branch-lands-beside-the-parent ()
+  "`b' files the child in the parent's workspace and folder, not the current one."
+  (rsr/agent-workspace-test--with-db
+    (let* ((other (rsr/agent-workspace--create "Parent ws"))
+           (here (rsr/agent-workspace--create "Here"))
+           (folder (plist-get (rsr/agent-sessions--folder-create "F" other) :id))
+           (dir (file-name-as-directory dir))
+           (landing :unset))
+      (rsr/agent-workspace--member-set "parent-sid" other folder)
+      (rsr/agent-workspace--set-current here)
+      (cl-letf (((symbol-function 'rsr/agent-sessions--session-at-point)
+                 (lambda () (list :agent-type 'claude :agent-session-id "parent-sid"
+                                  :worktree-path dir)))
+                ((symbol-function 'rsr/agent-sessions--create-terminal)
+                 (lambda (&rest _)
+                   (setq landing rsr/agent-workspace--landing-override)
+                   nil))
+                ((symbol-function 'rsr/agent-sessions--terminal-send) #'ignore))
+        (rsr/agent-sessions-branch))
+      (should (eql other (plist-get landing :workspace-id)))
+      (should (eql folder (plist-get landing :folder-id))))))
+
 ;;;; The schema and the changeover from schema 3
 
 (ert-deftest rsr/agent-workspace-store-schema-is-version-4 ()

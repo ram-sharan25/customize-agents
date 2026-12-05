@@ -164,9 +164,12 @@ branched from the one at point, shown as `↳ from …' in the dashboard."
      ((null session) (message "No session at point."))
      ((null sid) (message "Session at point has no resumable session id yet."))
      ((null path) (message "Session at point has no worktree to branch in."))
-     (t (rsr/agent-session--spawn
-         path agent sid rsr/agent-session-branch-commands
-         (cons sid (rsr/agent-sessions--session-short-label session)))))))
+     (t (let ((rsr/agent-workspace--landing-override
+               (rsr/agent-workspace--landing-for
+                (rsr/agent-workspace--session-key session) nil)))
+          (rsr/agent-session--spawn
+           path agent sid rsr/agent-session-branch-commands
+           (cons sid (rsr/agent-sessions--session-short-label session))))))))
 
 (defun rsr/agent-sessions-mark-parent ()
   "Record that the session at point was branched from another session.
