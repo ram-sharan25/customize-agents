@@ -62,11 +62,11 @@ reachable() { "$emacsclient" -e t >/dev/null 2>&1; }
 # answered with an error.  Callers that can wait or queue handle 3; the rest
 # go through `call_or_die'.
 #
-# The reply travels through a file, not emacsclient's stdout: a long reply is
-# sent in -print-nonl chunks, which an emacsclient older than its server (a
-# system one next to Emacs.app) prints undecoded, as "Unknown message" plus
-# text with spaces as &_ and "-" as &-.  Only a short acknowledgement goes
-# over the socket.
+# The reply travels through a file, not emacsclient's stdout: the client reads
+# the server's reply in separate reads and does not rejoin a message that
+# straddles two of them, so a long reply (sent in -print-nonl chunks) can come
+# out as "Unknown message" errors plus text still quoted, with spaces as &_
+# and "-" as &-.  Only a short acknowledgement goes over the socket.
 call() {
   file_=$(mktemp "${TMPDIR:-/tmp}/emacs-agent.XXXXXX") || file_=
   if [ -n "$file_" ]; then
