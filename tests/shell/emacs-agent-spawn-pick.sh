@@ -45,7 +45,7 @@ JSON
 ea() {
   rm -f "$tmp/call"
   env -u EMACSCLIENT PATH="$tmp/fake:/usr/bin:/bin" EMACS_AGENT_SESSION_ID=1-2 \
-    CODEXBAR_SNAPSHOT="$tmp/snap.json" AGENT_MODELS="$tmp/models.json" \
+    AGENT_QUOTA_BLOCKS="$tmp/no-blocks.json" CODEXBAR_SNAPSHOT="$tmp/snap.json" AGENT_MODELS="$tmp/models.json" \
     sh "$bin" spawn --worktree "$tmp" --task T "$@" >/dev/null 2>"$tmp/err"
 }
 sent() { grep -qF -- "$1" "$tmp/call" 2>/dev/null; }

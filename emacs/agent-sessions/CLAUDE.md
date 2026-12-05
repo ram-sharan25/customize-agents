@@ -584,6 +584,21 @@ snapshot's reason and the CLI's; nothing is guessed. The week window comes from
 `secondary`, from a `weekly` row in `usageRows`, or from the 10080-minute entry
 of `extraRateWindows`, which is where the CLI puts it for antigravity.
 
+Some limits are in no reading at all. agy has a per-user limit ("Individual
+quota reached ... Resets in 2h19m20s", HTTP 429) that `agy usage` and
+`codexbar usage --provider antigravity` do not report: both go on showing the
+shared 5-hour and weekly windows mostly free while every request is refused
+(checked 2026-12-05; the message appears only in agy's own log after the
+refusal). So the coordinator records it: `agent-pick --block agy --for
+2h19m20s` (or `--until TIME`) writes `{"agy": "<UTC time>"}` into
+`~/.customize-agents/quota-blocks.json` (`AGENT_QUOTA_BLOCKS` moves it).
+`--unblock agy` removes it. The name may be an agent, family or quota name from
+the catalog. An unexpired block rules the options out before any quota is read
+(reason "agy blocked until ... (quota refusal recorded)", so it never costs a
+CLI refresh); an expired one is ignored and dropped on the next write. A
+damaged file is exit 2 rather than "no blocks". The tests point
+`AGENT_QUOTA_BLOCKS` at a scratch path so a real block file never reaches them.
+
 `bin/emacs-agent` lets an agent start another agent in another worktree and
 block until it reports. Its verbs are spawn, send, send-and-wait, done, ask,
 check, wait, list, and worktrees. It reaches Emacs the way `emacs-share`

@@ -24,6 +24,8 @@ PY
 SH
 chmod +x "$tmp/bin/codexbar"
 export PATH="$tmp/bin:$PATH" CALLS="$tmp/calls"
+# The user's own block file must never reach a test; $blocks starts absent.
+blocks="$tmp/blocks.json"; export AGENT_QUOTA_BLOCKS="$blocks"
 
 cat > "$tmp/catalog.json" <<'JSON'
 { "max_age_minutes": 15,
@@ -111,6 +113,89 @@ said "CodexBar refresh timed out" "refresh timeout reason"
 PATH="/usr/bin:/bin" refuses 5 "no CLI" --strength 1 --only pi
 said "CodexBar CLI not found on PATH" "no CLI reason"
 snapshot 10 10 90
+
+# Quota blocks: a refusal CodexBar cannot see (agy's per-user limit) is recorded
+# with --block, and the family counts as having nothing left until it resets.
+snapshot 10 10 90
+blocked_until() { python3 -I - "$blocks" "$1" <<'PY'
+import datetime as dt, json, sys
+d = json.load(open(sys.argv[1]))
+t = dt.datetime.fromisoformat(d[sys.argv[2]].replace("Z", "+00:00"))
+print(round((t - dt.datetime.now(dt.timezone.utc)).total_seconds()))
+PY
+}
+rm -f "$blocks"
+"$pick" --catalog "$tmp/catalog.json" --block agy --for 2h19m20s > "$out" 2> "$err" \
+  || fail "--block --for: exit $?: $(cat "$err")"
+[ ! -s "$out" ] || fail "--block printed on stdout: $(cat "$out")"
+said "agy blocked until" "block confirmation"
+left=$(blocked_until agy); [ "$left" -ge 8355 ] && [ "$left" -le 8365 ] || fail "block lasts $left s, want 8360"
+picks "--agent claude --model big-c --effort medium" "blocked agy is passed over" --strength 4
+refuses 3 "only a blocked family" --strength 2 --only agy
+said "agy blocked until" "blocked reason"
+said "quota refusal recorded" "blocked reason says why"
+run --strength 4 --explain
+said "gem-high" "explain lists the blocked option"
+# Blocked options are not read: no CLI call and no reading needed for agy.
+patch 'by["antigravity"]["primary"] = "x"'
+rm -f "$CALLS"
+picks "--agent claude --model big-c --effort medium" "blocked family needs no reading" --strength 4
+[ ! -e "$CALLS" ] || fail "a blocked family must not be refreshed"
+snapshot 10 10 90
+# A block matches the agent, the family or the quota provider.
+for name in google antigravity; do
+  rm -f "$blocks"
+  "$pick" --catalog "$tmp/catalog.json" --block $name --until 2999-01-01T00:00:00Z 2> "$err" \
+    || fail "--block $name: $(cat "$err")"
+  picks "--agent claude --model big-c --effort medium" "block by $name" --strength 4
+done
+[ "$(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1]))["antigravity"])' "$blocks")" = 2999-01-01T00:00:00Z ] \
+  || fail "--until not stored in UTC form"
+# --until with an offset is stored as UTC; a second block replaces the first
+# and keeps the others.
+"$pick" --catalog "$tmp/catalog.json" --block pi --until 2999-01-01T02:00:00+02:00 2> "$err" || fail "offset: $(cat "$err")"
+"$pick" --catalog "$tmp/catalog.json" --block antigravity --for 1h 2> "$err" || fail "replace: $(cat "$err")"
+left=$(blocked_until antigravity); [ "$left" -le 3605 ] || fail "block was not replaced: $left"
+[ "$(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1]))["pi"])' "$blocks")" = 2999-01-01T00:00:00Z ] \
+  || fail "offset time or other block lost"
+# A block that has expired is ignored, and is dropped on the next write.
+printf '{"agy": "2020-01-01T00:00:00Z"}\n' > "$blocks"
+picks "--agent agy --model gem-high --effort high" "expired block" --strength 4
+"$pick" --catalog "$tmp/catalog.json" --block pi --for 1h 2> "$err" || fail "write after expiry: $(cat "$err")"
+grep -q agy "$blocks" && fail "expired block kept: $(cat "$blocks")"
+# --unblock clears one family and says nothing when it was not blocked.
+"$pick" --catalog "$tmp/catalog.json" --unblock pi 2> "$err" || fail "--unblock: $(cat "$err")"
+grep -q '"pi"' "$blocks" && fail "--unblock left it: $(cat "$blocks")"
+said "pi unblocked" "unblock confirmation"
+"$pick" --catalog "$tmp/catalog.json" --unblock pi 2> "$err" || fail "--unblock twice: $(cat "$err")"
+said "pi is not blocked" "unblock of a free family"
+# Mistakes are refused, and nothing is written.
+rm -f "$blocks"
+blockbad() { # blockbad LABEL ARGS...
+  local label=$1; shift
+  "$pick" --catalog "$tmp/catalog.json" "$@" > "$out" 2> "$err"
+  [ $? -eq 2 ] || fail "$label: expected exit 2: $(cat "$err")"
+  [ ! -e "$blocks" ] || fail "$label wrote a block file"
+}
+blockbad "unknown family" --block mistral --for 1h
+blockbad "no end" --block agy
+blockbad "both ends" --block agy --for 1h --until 2999-01-01T00:00:00Z
+blockbad "bad duration" --block agy --for soon
+blockbad "zero duration" --block agy --for 0s
+blockbad "bad time" --block agy --until tomorrow
+blockbad "past time" --block agy --until 2020-01-01T00:00:00Z
+blockbad "--for alone" --for 1h
+# A damaged block file is an error, never silently no blocks.
+printf 'not json' > "$blocks"
+refuses 2 "damaged block file" --strength 1
+printf '{"agy": "whenever"}' > "$blocks"
+refuses 2 "damaged block entry" --strength 1
+rm -f "$blocks"
+# The default place is ~/.customize-agents/quota-blocks.json.
+home2="$tmp/home2"; mkdir -p "$home2"
+env -u AGENT_QUOTA_BLOCKS HOME="$home2" "$pick" --catalog "$tmp/catalog.json" --block agy --for 1h 2> "$err" \
+  || fail "default location: $(cat "$err")"
+[ -s "$home2/.customize-agents/quota-blocks.json" ] || fail "block not written under HOME"
 
 # Ties: equal cost goes to the stronger option, then to catalog order.
 cat > "$tmp/ties.json" <<'JSON'

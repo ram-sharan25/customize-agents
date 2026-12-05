@@ -4,6 +4,8 @@ family's plan has left.
 
   agent-pick --strength N [--trait T]... [--avoid FAMILIES] [--only FAMILIES]
              [--agent NAME] [--catalog FILE] [--explain]
+  agent-pick --block FAMILY (--for DURATION | --until TIME) [--catalog FILE]
+  agent-pick --unblock FAMILY [--catalog FILE]
 
   --strength  how capable the model must be, 1 to 5 (the caller judges it):
               1 reading or bulk edits, 3 ordinary coding, 5 hard design or a
@@ -17,6 +19,12 @@ family's plan has left.
   --agent     the caller named this agent: pick its model and effort, and
               refuse when --avoid or --only rule it out
   --explain   also print every option and why it was or was not chosen
+  --block     record that FAMILY (an agent, family or quota name, as for
+              --avoid) refused work for quota, until --for a DURATION such as
+              2h19m20s or 90m, or --until a TIME (ISO 8601, e.g.
+              2026-12-06T03:00:00Z; no zone means local time).  Until then
+              the family counts as having nothing left.
+  --unblock   forget that block (it was recorded wrongly, or the plan came back)
 
 On a pick it prints agent-launch's flags on stdout, e.g.
   --agent pi --model openai-codex/gpt-6.2-astra --effort high
@@ -34,6 +42,13 @@ quota provider has at least min_left_percent of its session and week left.
 Ties go to the stronger option, then to catalog order, so the same inputs
 give the same answer.
 
+Some limits no reader can see: agy's per-user "Individual quota reached ...
+Resets in 2h19m20s" is not in `agy usage` or CodexBar, which go on reporting
+the shared window as mostly free.  When a worker is refused for quota, the
+coordinator records it with --block; blocks live in $AGENT_QUOTA_BLOCKS or
+~/.customize-agents/quota-blocks.json as {"agy": "2026-12-06T03:00:00Z"} and
+lapse by themselves.  A blocked option is ruled out before any quota is read.
+
 Quota is read from the CodexBar app's widget snapshot. Missing or unusable
 readings (including one older than max_age_minutes) are refreshed through
 the CodexBar CLI, up to 30 seconds in all; when that fails too the pick
@@ -47,6 +62,7 @@ import argparse
 import datetime as dt
 import json
 import os
+import re
 import subprocess
 import sys
 import time
@@ -77,6 +93,80 @@ def names(flag, value):
     if not out:
         die(f"{flag} names no family")
     return out
+
+
+def blocks_path():
+    return os.environ.get("AGENT_QUOTA_BLOCKS") or os.path.expanduser(
+        "~/.customize-agents/quota-blocks.json")
+
+
+def stamp(t):
+    return t.astimezone(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def load_blocks(now):
+    """family -> (until, as written), only for blocks still running.  An
+    unreadable file is an error: guessing "no blocks" would send work to a
+    family that just refused it."""
+    path = blocks_path()
+    try:
+        with open(path) as f:
+            raw = json.load(f)
+    except FileNotFoundError:
+        return {}
+    except (OSError, ValueError) as e:
+        die(f"cannot read quota blocks {path}: {e}")
+    if not isinstance(raw, dict):
+        die(f"quota blocks {path}: expected an object of family: time")
+    out = {}
+    for fam, value in raw.items():
+        try:
+            until = dt.datetime.fromisoformat(value.replace("Z", "+00:00"))
+            if until.tzinfo is None:
+                raise ValueError("no time zone")
+        except (AttributeError, ValueError):
+            die(f"quota blocks {path}: {fam}: {value!r} is not a time with a zone")
+        if until > now:
+            out[fam] = (until, value)
+    return out
+
+
+def duration(text):
+    """Seconds in 2h19m20s, 90m, 1d, 45s: units in order, each optional."""
+    m = re.fullmatch(r"(?:(\d+)d)?(?:(\d+)h)?(?:(\d+)m)?(?:(\d+)s)?", text)
+    if not m or not any(m.groups()):
+        die(f"--for {text!r}: say it like 2h19m20s, 90m or 45s")
+    d, h, mi, sec = (int(g or 0) for g in m.groups())
+    total = ((d * 24 + h) * 60 + mi) * 60 + sec
+    if total <= 0:
+        die("--for must be longer than zero")
+    return dt.timedelta(seconds=total)
+
+
+def end_time(until, span, now):
+    if (until is None) == (span is None):
+        die("--block needs exactly one of --for DURATION or --until TIME")
+    if span is not None:
+        return now + duration(span)
+    try:
+        t = dt.datetime.fromisoformat(until.replace("Z", "+00:00"))
+    except ValueError:
+        die(f"--until {until!r}: say it like 2026-12-06T03:00:00Z")
+    if t.tzinfo is None:
+        t = t.astimezone()  # no zone given: the caller's local time
+    if t <= now:
+        die(f"--until {until} is already past")
+    return t
+
+
+def write_blocks(blocks):
+    path = blocks_path()
+    os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
+    tmp = f"{path}.{os.getpid()}.tmp"
+    with open(tmp, "w") as f:
+        json.dump({fam: stamp(t) for fam, (t, _) in sorted(blocks.items())}, f, indent=1)
+        f.write("\n")
+    os.replace(tmp, path)
 
 
 def catalog_path(arg):
@@ -210,6 +300,34 @@ def refresh(provider, max_age, deadline):
         return "CodexBar CLI returned invalid JSON"
 
 
+def block_verb(a):
+    if a.block is not None and a.unblock is not None:
+        die("--block and --unblock are separate commands")
+    if a.strength is not None or a.trait or a.avoid or a.only or a.agent or a.explain:
+        die("--block and --unblock take only a family and the time it lasts")
+    cat = load_catalog(catalog_path(a.catalog))
+    known = {m[k] for m in cat["models"] for k in ("agent", "family", "quota")}
+    fam = (a.block if a.block is not None else a.unblock).strip()
+    if fam not in known:
+        die(f"unknown family {fam!r} (known: {', '.join(sorted(known))})")
+    now = dt.datetime.now(dt.timezone.utc)
+    blocks = load_blocks(now)
+    if a.unblock is not None:
+        if a.until is not None or a.span is not None:
+            die("--unblock takes no time")
+        if blocks.pop(fam, None) is None:
+            print(f"agent-pick: {fam} is not blocked", file=sys.stderr)
+        else:
+            write_blocks(blocks)
+            print(f"agent-pick: {fam} unblocked", file=sys.stderr)
+        return 0
+    until = end_time(a.until, a.span, now)
+    blocks[fam] = (until, stamp(until))
+    write_blocks(blocks)
+    print(f"agent-pick: {fam} blocked until {stamp(until)}", file=sys.stderr)
+    return 0
+
+
 def main():
     p = argparse.ArgumentParser(add_help=False)
     p.add_argument("--strength")
@@ -219,6 +337,10 @@ def main():
     p.add_argument("--agent")
     p.add_argument("--catalog")
     p.add_argument("--explain", action="store_true")
+    p.add_argument("--block")
+    p.add_argument("--unblock")
+    p.add_argument("--until")
+    p.add_argument("--for", dest="span")
     p.add_argument("-h", "--help", action="store_true")
     a, rest = p.parse_known_args()
     if a.help:
@@ -226,6 +348,10 @@ def main():
         return 0
     if rest:
         die(f"unknown arguments: {' '.join(rest)}")
+    if a.block is not None or a.unblock is not None:
+        return block_verb(a)
+    if a.until is not None or a.span is not None:
+        die("--for and --until belong to --block")
     if a.strength not in {"1", "2", "3", "4", "5"}:
         die("--strength 1 to 5 is required")
     need = int(a.strength)
@@ -250,6 +376,8 @@ def main():
         if n not in known:
             die(f"unknown family {n!r} (known: {', '.join(sorted(known))})")
 
+    blocks = load_blocks(dt.datetime.now(dt.timezone.utc))
+
     def ruled_out(m, eff, strength):
         fam = {m["agent"], m["family"]}
         if avoid and fam & avoid:
@@ -258,6 +386,9 @@ def main():
             return "not in --only"
         if a.agent and m["agent"] != a.agent:
             return f"not {a.agent}"
+        held = sorted({m["agent"], m["family"], m["quota"]} & blocks.keys())
+        if held:
+            return f"{held[0]} blocked until {stamp(blocks[held[0]][0])} (quota refusal recorded)"
         if strength < need:
             return f"strength {strength} < {need}"
         missing = [t for t in a.trait if t not in m.get("traits", [])]
