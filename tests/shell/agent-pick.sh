@@ -12,13 +12,20 @@ cat > "$tmp/bin/codexbar" <<'SH'
 #!/bin/sh
 printf '%s\n' "$3" >> "$CALLS"
 [ "${REFRESH_SLOW:-0}" = 1 ] && sleep 5
+[ -n "${REFRESH_SLEEP:-}" ] && sleep "$REFRESH_SLEEP"
 [ "${REFRESH_OK:-0}" = 1 ] || exit 42
 python3 - "$3" <<'PY'
-import datetime as dt, json, sys
+import datetime as dt, json, os, sys
 provider = sys.argv[1]
 usage = {"updatedAt": dt.datetime.now(dt.timezone.utc).isoformat(),
          "primary": {"usedPercent": 99 if provider == "codex" else 10},
          "secondary": {"usedPercent": 10}}
+if provider == "antigravity":  # what the real CLI sends: the week is only here
+    del usage["secondary"]
+    usage["extraRateWindows"] = [
+        {"id": "antigravity-quota-summary-gemini-5h", "window": {"windowMinutes": 300, "usedPercent": 1}},
+        {"id": "antigravity-quota-summary-gemini-weekly",
+         "window": {"windowMinutes": 10080, "usedPercent": float(os.environ.get("AGY_WEEK_USED", 7))}}]
 print(json.dumps([{"provider": provider, "usage": usage}]))
 PY
 SH
@@ -244,6 +251,44 @@ home2="$tmp/home2"; mkdir -p "$home2"
 env -u AGENT_QUOTA_BLOCKS HOME="$home2" "$pick" --catalog "$tmp/catalog.json" --block agy --for 1h 2> "$err" \
   || fail "default location: $(cat "$err")"
 [ -s "$home2/.customize-agents/quota-blocks.json" ] || fail "block not written under HOME"
+
+# The week window of antigravity is only in extraRateWindows, in the snapshot
+# and in what the CLI returns; 10080 minutes is the week, 300 the session.
+snapshot 10 10 90
+patch 'e = by["antigravity"]; del e["usageRows"]; e["extraRateWindows"] = [{"id": "x", "window": {"windowMinutes": 300, "usedPercent": 1}}, {"id": "y", "window": {"windowMinutes": 10080, "usedPercent": 97}}]'
+refuses 3 "week in extraRateWindows" --strength 2 --only agy
+said "antigravity week 3% left (min 10)" "extraRateWindows week read"
+patch 'by["antigravity"]["extraRateWindows"][1]["window"]["usedPercent"] = 20'
+picks "--agent agy --model gem-high --effort high" "extraRateWindows week with room" --strength 2 --only agy
+snapshot 10 10 90 30
+rm -f "$CALLS"
+REFRESH_OK=1 AGY_WEEK_USED=95 refuses 3 "CLI week in extraRateWindows" --strength 2 --only agy
+said "antigravity week 5% left (min 10)" "CLI extraRateWindows week read"
+REFRESH_OK=1 AGY_WEEK_USED=7 picks "--agent agy --model gem-high --effort high" "CLI week with room" --strength 2 --only agy
+# With no snapshot at all, every provider that could win is asked of the CLI.
+rm -f "$CALLS" "$tmp/snap.json"
+REFRESH_OK=1 picks "--agent claude --model cheap-c --effort low" "no snapshot, refresh works" --strength 1
+[ "$(sort "$CALLS" | tr '\n' ' ')" = "antigravity claude codex " ] || fail "no snapshot asked: $(cat "$CALLS")"
+# The 30 s budget is shared: with 3 s and 2 s per call, the second provider
+# gets only the 1 s left and times out; the first call's success does not reset it.
+rm -f "$CALLS"
+REFRESH_OK=1 REFRESH_SLEEP=2 AGENT_PICK_REFRESH_TIMEOUT=3 refuses 5 "shared budget" --strength 1
+said "CodexBar refresh timed out" "shared budget reason"
+[ "$(wc -l < "$CALLS" | tr -d ' ')" = 2 ] || fail "budget: expected exactly 2 calls: $(cat "$CALLS")"
+snapshot 10 10 90
+# --until with no time zone is the caller's local time.
+rm -f "$blocks"
+naive=$(python3 -I -c 'import datetime as dt; print((dt.datetime.now() + dt.timedelta(hours=2)).strftime("%Y-%m-%dT%H:%M:%S"))')
+"$pick" --catalog "$tmp/catalog.json" --block agy --until "$naive" 2> "$err" || fail "naive --until: $(cat "$err")"
+left=$(blocked_until agy); [ "$left" -ge 7190 ] && [ "$left" -le 7205 ] || fail "naive time kept as $left s from now, want 7200"
+rm -f "$blocks"
+# Mixed commands and options that do not belong are refused.
+blockbad "block and unblock" --block agy --unblock agy --for 1h
+blockbad "unblock with a time" --unblock agy --for 1h
+blockbad "block with strength" --block agy --for 1h --strength 3
+blockbad "block with explain" --block agy --for 1h --explain
+blockbad "block with avoid" --block agy --for 1h --avoid claude
+refuses 2 "--for without --block" --strength 1 --for 1h
 
 # Ties: equal cost goes to the stronger option, then to catalog order.
 cat > "$tmp/ties.json" <<'JSON'
