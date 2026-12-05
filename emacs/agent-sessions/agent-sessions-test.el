@@ -3301,3 +3301,14 @@ its label, and reports `retyped', which is neither a new row nor a repeat."
     (dolist (fn '("rsr/agent-sessions-share-folder" "rsr/agent-sessions-share-history"))
       (goto-char (point-min))
       (should (re-search-forward (format "^;;;###autoload\n(defun %s " (regexp-quote fn)) nil t)))))
+
+(ert-deftest rsr/agent-sessions-tests-delete-only-directories-they-made ()
+  "No test deletes a directory derived from a global such as the database file."
+  (dolist (file (directory-files (file-name-directory (locate-library "agent-sessions-test.el"))
+                                 t "-test\\.el\\'"))
+    (with-temp-buffer
+      (insert-file-contents file)
+      (goto-char (point-min))
+      (when (search-forward (concat "(delete-directory " "(file-name-directory rsr/") nil t)
+        (ert-fail (format "%s:%d deletes a directory derived from a global"
+                          (file-name-nondirectory file) (line-number-at-pos)))))))

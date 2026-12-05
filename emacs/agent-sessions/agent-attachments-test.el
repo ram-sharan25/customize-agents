@@ -11,8 +11,9 @@
 (defmacro rsr/agent-attachments-test--with-db (&rest body)
   "Run BODY in a temp directory with a fresh workspace W and session S."
   (declare (indent 0))
-  `(let* ((default-directory (file-name-as-directory (make-temp-file "attachments-" t)))
-          (rsr/agent-sessions-db-file (expand-file-name "test.db"))
+  `(let* ((rsr/agent-attachments-test--root (file-name-as-directory (make-temp-file "attachments-" t)))
+          (default-directory rsr/agent-attachments-test--root)
+          (rsr/agent-sessions-db-file (expand-file-name "test.db" rsr/agent-attachments-test--root))
           (rsr/agent-sessions--db nil))
      (unwind-protect
          (let* ((w (rsr/agent-workspace--create "A"))
@@ -21,7 +22,8 @@
            ,@body)
        (when (sqlitep rsr/agent-sessions--db)
          (sqlite-close rsr/agent-sessions--db))
-       (delete-directory (file-name-directory rsr/agent-sessions-db-file) t))))
+       ;; The directory this macro made, not one derived from a variable a test may set.
+       (delete-directory rsr/agent-attachments-test--root t))))
 
 (defun rsr/agent-attachments-test--folder (workspace-id)
   "Seed and return a folder owner in WORKSPACE-ID."
