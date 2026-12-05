@@ -1808,7 +1808,7 @@ item is its own session's."
   (let* ((row (rsr/agent-attachments--editable-row-at-point))
          (owner (rsr/agent-attachments--read-owner (rsr/agent-attachments--row-owner row))))
     (rsr/agent-attachments--move (plist-get row :id) owner)
-    (rsr/agent-attachments--redraw)))
+    (rsr/agent-attachments--redraw-and-refresh)))
 
 (defun rsr/agent-attachments-attach-here ()
   "Attach something to this level: ask for its kind by letter, then pick it."

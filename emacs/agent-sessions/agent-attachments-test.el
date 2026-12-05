@@ -1937,6 +1937,17 @@ shows no diff, so stays unread."
           (rsr/agent-attachments-test--press "y")))
       (should (= 1 refreshes)))))
 
+(ert-deftest rsr/agent-attachments-list-moving-an-inbox-item-refreshes-the-dashboard ()
+  (rsr/agent-attachments-test--with-tree
+    (let ((refreshes 0))
+      (rsr/agent-attachments--attach s 'other "https://example.invalid/m" "Movable" 'inbox "sender")
+      (rsr/agent-attachments-list s)
+      (rsr/agent-attachments-test--list-goto "Movable")
+      (rsr/agent-attachments-test--counting-refreshes refreshes
+        (cl-letf (((symbol-function 'rsr/agent-attachments--read-owner) (lambda (&rest _) a2)))
+          (rsr/agent-attachments-test--press "m")))
+      (should (= 1 refreshes)))))
+
 (ert-deftest rsr/agent-attachments-diff-marking-read-refreshes-the-dashboard ()
   (rsr/agent-attachments-test--with-versions
     (let* ((file (expand-file-name "report.md"))
