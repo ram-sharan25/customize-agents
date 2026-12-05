@@ -320,12 +320,95 @@ plan folder attached by hand: it keeps its label, and the list edits it."
       (should (equal (plist-get (car launched) :skill) "clarify-requirements"))
       (should-not (plist-get (car launched) :task)))))
 
+(defun rsr/agent-workflow-test--plan-dir (name)
+  "A fresh task folder NAME-… as a truename directory."
+  (file-name-as-directory (file-truename (make-temp-file (concat name "-") t))))
+
+(ert-deftest rsr/agent-workflow-child-asks-with-several-plans ()
+  "With several plans attached the child's task is asked for, never the
+first by default, and the chosen one decides the task and the brief's folder."
+  (rsr/agent-workflow-test--with-db
+    (let* ((a (rsr/agent-workflow-test--plan-dir "plan-a"))
+           (b (rsr/agent-workflow-test--plan-dir "plan-b"))
+           (parent (list :agent-session-id "thread-p" :buffer nil))
+           asked)
+      (rsr/agent-sessions--attach-session parent "plan" a nil 'attachment)
+      (rsr/agent-sessions--attach-session parent "plan" b nil 'attachment)
+      (rsr/agent-workflow-test--capturing-launch
+        (cl-letf (((symbol-function 'rsr/agent-workflow--parent-session)
+                   (lambda () (cons "term-p" parent)))
+                  ((symbol-function 'completing-read)
+                   (lambda (prompt collection &optional _pred _req _init _hist def)
+                     (push (list prompt (copy-sequence collection) def) asked)
+                     (car (seq-find (lambda (c) (string-match-p "plan-b" (car c))) collection)))))
+          (call-interactively (lookup-key rsr/agent-workflow-map (kbd "c P"))))
+        (should (= 1 (length asked)))
+        (should (equal "Which plan: " (car (car asked))))
+        (should (= 2 (length (nth 1 (car asked)))))
+        (should-not (nth 2 (car asked)))
+        (should (equal b (plist-get (car launched) :task)))
+        (should (string-prefix-p b (plist-get (car launched) :dir)))))))
+
+(ert-deftest rsr/agent-workflow-child-takes-the-one-plan ()
+  (rsr/agent-workflow-test--with-db
+    (let* ((a (rsr/agent-workflow-test--plan-dir "plan-a"))
+           (parent (list :agent-session-id "thread-p" :buffer nil))
+           asked)
+      (write-region "" nil (expand-file-name "plan.org" a))
+      (rsr/agent-sessions--attach-session parent "plan" a nil 'attachment)
+      ;; A plan that is not a directory is not a task folder.
+      (rsr/agent-sessions--attach-session parent "plan" (expand-file-name "plan.org" a) nil 'attachment)
+      (rsr/agent-workflow-test--capturing-launch
+        (cl-letf (((symbol-function 'rsr/agent-workflow--parent-session)
+                   (lambda () (cons "term-p" parent)))
+                  ((symbol-function 'completing-read)
+                   (lambda (&rest _) (setq asked t) "x")))
+          (call-interactively (lookup-key rsr/agent-workflow-map (kbd "c P"))))
+        (should-not asked)
+        (should (equal a (plist-get (car launched) :task)))))))
+
+(ert-deftest rsr/agent-workflow-child-named-plan-is-used-without-asking ()
+  "A task named at launch is used as is: plans A and B attached, launch
+named B, no prompt, and the brief and the child's directory are in B."
+  (rsr/agent-workflow-test--with-db
+    (let* ((a (rsr/agent-workflow-test--plan-dir "plan-a"))
+           (b (rsr/agent-workflow-test--plan-dir "plan-b"))
+           (parent (list :agent-session-id "thread-p" :buffer nil)))
+      (rsr/agent-sessions--attach-session parent "plan" a nil 'attachment)
+      (rsr/agent-sessions--attach-session parent "plan" b nil 'attachment)
+      (rsr/agent-workflow-test--capturing-launch
+        (cl-letf (((symbol-function 'rsr/agent-workflow--parent-session)
+                   (lambda () (cons "term-p" parent)))
+                  ((symbol-function 'completing-read)
+                   (lambda (&rest _) (ert-fail "asked although the task was named"))))
+          (rsr/agent-workflow-open-child "review-plan" "claude" nil b))
+        (let ((args (car launched)))
+          (should (equal b (plist-get args :task)))
+          (should (string-prefix-p b (plist-get args :dir)))
+          (should (string-prefix-p b (plist-get args :brief)))
+          (should (string-match-p (regexp-quote b)
+                                  (with-temp-buffer
+                                    (insert-file-contents (plist-get args :brief))
+                                    (buffer-string)))))))))
+
+(ert-deftest rsr/agent-workflow-child-with-no-plan-asks-for-a-task-folder ()
+  (rsr/agent-workflow-test--with-db
+    (let ((task (rsr/agent-workflow-test--plan-dir "task"))
+          (parent (list :agent-session-id "thread-p" :buffer nil)))
+      (rsr/agent-workflow-test--capturing-launch
+        (cl-letf (((symbol-function 'rsr/agent-workflow--parent-session)
+                   (lambda () (cons "term-p" parent)))
+                  ((symbol-function 'rsr/agent-workflow--read-task)
+                   (lambda (&rest _) task)))
+          (call-interactively (lookup-key rsr/agent-workflow-map (kbd "c P"))))
+        (should (equal task (plist-get (car launched) :task)))))))
+
 (ert-deftest rsr/agent-workflow-child-inherits-the-parent-task-folder ()
   (rsr/agent-workflow-test--with-db
     (let* ((task (file-name-as-directory (file-truename (make-temp-file "task-" t))))
            (parent (list :agent-session-id "thread-p" :buffer nil))
            asked)
-      (rsr/agent-sessions--register-folder parent "plans" task)
+      (rsr/agent-sessions--attach-session parent "plan" task nil 'attachment)
       (rsr/agent-workflow-test--capturing-launch
         (cl-letf (((symbol-function 'rsr/agent-workflow--parent-session)
                    (lambda () (cons "term-p" parent)))
@@ -532,18 +615,25 @@ returns, standing in for the `emacsclient' call a blocked Emacs never answers."
 
 ;;;; `a': the user's review in Plannotator
 
+(defun rsr/agent-workflow-test--inbox (session)
+  "The inbox rows of SESSION, as plists."
+  (rsr/agent-attachments--rows
+   (list (rsr/agent-attachments--owner 'session (rsr/agent-workspace--session-key session)))
+   nil 'inbox))
+
 (defmacro rsr/agent-workflow-test--with-plannotator (script &rest body)
   "Run BODY with a fake Plannotator whose shell body is SCRIPT.
 The fake gets the real arguments, so `$6' is the result file.  BODY sees
-`task' (a task folder holding plan.org), `session', `shared' (the
-`--share-file' calls) and `messages'; `run' calls the command and waits."
+`task' (a task folder holding plan.org, attached to `session' as its plan),
+`session', `shared' (the inbox rows of `session', read from the store each
+time) and `messages'; `run' calls the command and waits."
   (declare (indent 1) (debug t))
   `(rsr/agent-workflow-test--with-db
      (let* ((bin (make-temp-file "plannotator-test-" t))
             (task (file-name-as-directory (file-truename (make-temp-file "task-" t))))
             (rsr/agent-workflow-plannotator (expand-file-name "plannotator" bin))
             (session (list :agent-session-id "thread-a"))
-            shared messages)
+            messages)
        (unwind-protect
            (progn
              (with-temp-file rsr/agent-workflow-plannotator
@@ -551,24 +641,23 @@ The fake gets the real arguments, so `$6' is the result file.  BODY sees
              (set-file-modes rsr/agent-workflow-plannotator #o755)
              (with-temp-file (expand-file-name "plan.org" task)
                (insert "#+title: Plan\n#+status: DRAFT\n"))
-             (rsr/agent-sessions--register-folder session "plans" task)
+             (rsr/agent-sessions--attach-session session "plan" task nil 'attachment)
              (cl-letf (((symbol-function 'rsr/agent-workflow--parent-session)
                         (lambda () (cons "term-a" session)))
                        ((symbol-function 'completing-read)
                         (lambda (_prompt collection &rest _) (car (all-completions "" collection))))
-                       ((symbol-function 'rsr/agent-sessions--share-file)
-                        (lambda (s path label) (push (list s path label) shared)))
                        ((symbol-function 'rsr/agent-sessions--refresh-if-visible) #'ignore)
                        ((symbol-function 'message)
                         (lambda (fmt &rest args) (push (apply #'format fmt args) messages))))
-               (cl-flet ((run ()
-                           (let ((before (process-list)))
-                             (rsr/agent-workflow-annotate)
-                             (dolist (proc (seq-difference (process-list) before))
-                               (while (process-live-p proc)
-                                 (accept-process-output proc 0.1)))
-                             (accept-process-output nil 0.1))))
-                 ,@body)))
+               (cl-symbol-macrolet ((shared (rsr/agent-workflow-test--inbox session)))
+                 (cl-flet ((run ()
+                             (let ((before (process-list)))
+                               (rsr/agent-workflow-annotate)
+                               (dolist (proc (seq-difference (process-list) before))
+                                 (while (process-live-p proc)
+                                   (accept-process-output proc 0.1)))
+                               (accept-process-output nil 0.1))))
+                   ,@body))))
          (delete-directory bin t)
          (delete-directory task t)))))
 
@@ -595,10 +684,32 @@ The fake gets the real arguments, so `$6' is the result file.  BODY sees
       (should (string-match-p "#\\+status: DRAFT" findings))
       (should (string-match-p "Step 2 misses the timeout\\." findings))
       (should (equal (length shared) 1))
-      (pcase-let ((`(,s ,path ,label) (car shared)))
-        (should (eq s session))
-        (should (equal path (expand-file-name "summary.md" dir)))
-        (should (equal label "human-review plan.org: ready to bring in"))))))
+      (let ((row (car shared)))
+        (should (equal (plist-get row :target)
+                       (concat "file:" (expand-file-name "summary.md" dir))))
+        (should (equal (plist-get row :label) "human-review plan.org: ready to bring in"))))))
+
+(ert-deftest rsr/agent-workflow-annotate-is-inbox ()
+  "The review lands as an unread inbox item with its versions saved, never as
+a plain attachment: it is something sent, and `y' brings it in."
+  (rsr/agent-workflow-test--with-plannotator
+      "printf '{\"decision\":\"annotated\",\"feedback\":\"Fix step 2.\"}' > \"$6\""
+    (run)
+    (should (equal (length shared) 1))
+    (let ((row (car shared)))
+      (should (eq (plist-get row :category) 'inbox))
+      (should (eq (plist-get row :kind) 'file))
+      (should-not (plist-get row :read-at))
+      (should (plist-get row :snapshot-key))
+      (should (equal 1 (caar (sqlite-select (rsr/agent-sessions--db)
+                                            "SELECT COUNT(*) FROM shared_file_snapshots"))))
+      ;; The plan itself is still the session's one plain attachment.
+      (should (equal (list (concat "file:" task))
+                     (mapcar (lambda (r) (plist-get r :target))
+                             (rsr/agent-attachments--rows
+                              (list (rsr/agent-attachments--owner
+                                     'session (rsr/agent-workspace--session-key session)))
+                              nil 'attachment)))))))
 
 (ert-deftest rsr/agent-workflow-annotate-approval-is-recorded ()
   (rsr/agent-workflow-test--with-plannotator
@@ -646,8 +757,7 @@ The fake gets the real arguments, so `$6' is the result file.  BODY sees
     (setq session (list :agent-session-id "thread-unregistered"))
     (cl-letf (((symbol-function 'rsr/agent-workflow--read-task) (lambda (&rest _) task)))
       (run))
-    (should (equal (rsr/agent-sessions--session-folder-paths session "plans")
-                   (list task)))))
+    (should (equal (rsr/agent-workflow--attached-plans session) (list task)))))
 
 (ert-deftest rsr/agent-workflow-a-is-bound ()
   (should (eq (lookup-key rsr/agent-sessions-mode-map (kbd "a"))

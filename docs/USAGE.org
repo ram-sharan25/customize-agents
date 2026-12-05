@@ -70,9 +70,9 @@ From =rsr/agent-sessions-mode-map= (=agent-sessions.el=) and the four keys =agen
 | =S=           | Toggle lifting rows that need you to the top of their group.                                |
 | =S-TAB=       | Show one more level: workspaces, folders, sessions, then back.                |
 | =g=           | Refresh, re-reading git worktrees and branches from disk.                                    |
-| =c=           | The workflow menu with "as child" on: open a stage as a child of the row's session.          |
+| =c=           | The workflow menu with "as child" on: open a stage as a child of the row's session, in its plan (asks which plan when it has several). |
 | =y=           | Bring an inbox item at point into an agent's session as a read prompt and attachment; on a folder or workspace, asks which live agent should read it. |
-| =a=           | Review a document of the row's Plans folder yourself in Plannotator.                         |
+| =a=           | Review a document of the row's plan yourself in Plannotator (asks which plan when the row has several); the result lands as an unread inbox item of the row. |
 | =?=, =h=      | This mode's help, beside the dashboard.                                                      |
 
 More: prefix arguments and fine print.

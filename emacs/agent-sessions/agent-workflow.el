@@ -194,14 +194,45 @@ Pointers only, never transcript: the child works from the files."
               "(=instructions/shared/workflow-conventions.md=, \"Children and report-back\").\n"))
     brief))
 
-(defun rsr/agent-workflow-open-child (skill agent &optional model)
+(defun rsr/agent-workflow--attached-plans (session)
+  "The task folders SESSION has attached as plans, newest attached first.
+They are its `plan' attachments whose target is a directory (a plan that is a
+file, or a folder since removed, is not a task folder)."
+  (let (plans)
+    (dolist (row (rsr/agent-attachments--rows
+                  (mapcar (lambda (key) (rsr/agent-attachments--owner 'session key))
+                          (rsr/agent-sessions--member-keys session))
+                  '(plan) 'attachment))
+      (when-let* ((parts (rsr/agent-attachments--file-parts (plist-get row :target)))
+                  (path (car parts)))
+        (when (and (string-suffix-p "/" path) (file-directory-p path))
+          (push (cons (let ((stamp (plist-get row :updated-at)))
+                        (if (stringp stamp) (string-to-number stamp) (or stamp 0)))
+                      path)
+                plans))))
+    (delete-dups (mapcar #'cdr (sort plans (lambda (a b) (> (car a) (car b))))))))
+
+(defun rsr/agent-workflow--task-folder (session)
+  "The task folder a session opened from SESSION works in.
+SESSION's plans (`rsr/agent-workflow--attached-plans'): one is that folder;
+several are asked, never the first by default; none, the task folder asked
+for as a top-level key asks it.  Nil when the user names none."
+  (let ((plans (rsr/agent-workflow--attached-plans session)))
+    (cond
+     ((null plans) (rsr/agent-workflow--read-task))
+     ((null (cdr plans)) (car plans))
+     (t (let ((choices (mapcar (lambda (dir) (cons (abbreviate-file-name dir) dir)) plans)))
+          (cdr (assoc (completing-read "Which plan: " choices nil t) choices)))))))
+
+(defun rsr/agent-workflow-open-child (skill agent &optional model task)
   "Open a SKILL session with AGENT as a child of the current session.
-MODEL, when given, is the model AGENT runs on.  The child inherits the
-parent's registered Plans folder; when the parent has none, the user is
-asked, as for a top-level key."
+MODEL, when given, is the model AGENT runs on.  TASK, when given, is the task
+folder, used as is with no prompt.  Otherwise the child works in the
+parent's plan (`rsr/agent-workflow--task-folder'): the one attached, one of
+several asked, or, with none, a task folder asked for as a top-level key does."
   (pcase-let* ((`(,parent-id . ,parent) (rsr/agent-workflow--parent-session))
-               (task (or (car (rsr/agent-sessions--session-folder-paths parent "plans"))
-                         (rsr/agent-workflow--read-task)
+               (task (or task
+                         (rsr/agent-workflow--task-folder parent)
                          (user-error "A child needs a task folder")))
                (dir (rsr/agent-workflow--child-dir task skill))
                (brief (rsr/agent-workflow--write-child-brief
@@ -334,30 +365,31 @@ chooses; a dismissal or a failure leaves nothing behind."
      (t
       (let ((summary (rsr/agent-workflow--write-human-review
                       dir task doc status decision)))
-        (rsr/agent-sessions--share-file
-         session summary
-         (format "human-review %s: ready to bring in" (file-name-nondirectory doc)))
+        ;; Sent, not recorded: inbox, with its versions saved, for `y'.
+        (rsr/agent-sessions--attach-session
+         session "file" summary
+         (format "human-review %s: ready to bring in" (file-name-nondirectory doc))
+         'inbox)
         (rsr/agent-sessions--refresh-if-visible)
         (message "Your review of %s is ready to bring in (y)"
                  (file-name-nondirectory doc)))))))
 
 (defun rsr/agent-workflow-annotate ()
   "Review a task document of the session at point yourself, in Plannotator.
-Asks which document of the session's Plans folder (or, with none registered,
-which task folder, and registers it), then opens it in Plannotator's browser
+Asks which document of the session's plan (`rsr/agent-workflow--task-folder':
+the one attached, one of several asked, or, with none, a task folder, which
+is attached as its plan), then opens it in Plannotator's browser
 view.  The process runs asynchronously, since the review waits on the user for
 as long as they take.  When the user decides, the review lands under the
 session as ready to bring in, the same as a review child's, so the agent sees
 it only when `y' hands it over."
   (interactive)
   (pcase-let* ((`(,_id . ,session) (rsr/agent-workflow--parent-session))
-               (task (or (car (seq-filter #'file-directory-p
-                                          (rsr/agent-sessions--session-folder-paths
-                                           session "plans")))
-                         (let ((task (or (rsr/agent-workflow--read-task)
-                                         (user-error "A review needs a task folder"))))
-                           (rsr/agent-sessions--register-folder session "plans" task)
-                           task)))
+               (task (or (rsr/agent-workflow--task-folder session)
+                         (user-error "A review needs a task folder")))
+               (_ (unless (rsr/agent-workflow--attached-plans session)
+                    ;; A task asked for becomes the session's plan.
+                    (rsr/agent-sessions--attach-session session "plan" task nil 'attachment)))
                (docs (seq-filter (lambda (name)
                                    (file-exists-p (expand-file-name name task)))
                                  rsr/agent-workflow-annotate-documents))

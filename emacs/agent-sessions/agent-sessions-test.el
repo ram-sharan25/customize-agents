@@ -2211,9 +2211,9 @@ Each row is (AGENT-SID TYPE LABEL TITLE REPO CLOSED-AT)."
   (rsr/agent-sessions-test--with-restore-log
       '(("s1" "claude" "repo" "title" "/r/repo/" 10))
     (let ((session (list :agent-session-id "s1")))
-      (rsr/agent-sessions--register-folder session "plans" "/p/Plans/my-task/")
-      (rsr/agent-sessions--register-folder session "code" "/c/repo-a/")
-      (rsr/agent-sessions--register-folder session "code" "/c/repo-b")
+      (rsr/agent-sessions--attach-to session 'plan "file:/p/Plans/my-task/" nil 'attachment)
+      (rsr/agent-sessions--attach-to session 'file "file:/c/repo-a/" nil 'attachment)
+      (rsr/agent-sessions--attach-to session 'file "file:/c/repo-b/" nil 'attachment)
       (rsr/agent-sessions--note-set '(("session" "s1")) "first line\nsecond"))
     (let ((details (rsr/agent-sessions--log-details
                     (car (rsr/agent-sessions--log-rows "closed_at IS NOT NULL")))))

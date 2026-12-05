@@ -318,6 +318,24 @@ attached last, which a session's plan list puts first."
       (rsr/agent-attachments--touch id))
     id))
 
+(defun rsr/agent-sessions--attach-session (session kind target label category)
+  "Attach TARGET of KIND, as `emacs-share' names them, to SESSION; return (KIND TARGET).
+KIND and TARGET are resolved and checked as `rsr/agent-sessions--share-resolve'
+does; CATEGORY is `attachment' or `inbox'.  A file sent as inbox has its
+versions saved (`rsr/agent-sessions--share-file'), and an unmodified buffer
+visiting it is refreshed from disk.  Signal `user-error' with the message the
+caller prints.  This is what the CLI, the launcher and the workflow share."
+  (pcase-let* ((`(,kind . ,target) (rsr/agent-sessions--share-resolve kind target))
+               (label (and label (not (string-empty-p label)) label))
+               (path (substring target 5)))
+    (if (and (eq kind 'file) (eq category 'inbox)
+             (not (string-search "::" target)) (file-regular-p path))
+        (progn
+          (rsr/agent-sessions--revert-shared-file-buffer path)
+          (rsr/agent-sessions--share-file session path label))
+      (rsr/agent-sessions--attach-to session kind target label category))
+    (list kind target)))
+
 (defun rsr/agent-sessions--share-attach (terminal-id kind target label agent-sid to category)
   "Attach TARGET of KIND, as `emacs-share' names them, to a session; return (KIND TARGET).
 The session is the one in terminal TO (or with agent id TO) when given, else
@@ -339,17 +357,8 @@ message the caller prints."
                       "No Emacs agent session registered for agent id %s"
                     "No Emacs terminal registered for session id %s")
                   (if to to (or agent-sid terminal-id))))
-    (pcase-let* ((`(,kind . ,target) (rsr/agent-sessions--share-resolve kind target))
-                 (category (or category (if to 'inbox 'attachment)))
-                 (label (and label (not (string-empty-p label)) label))
-                 (path (substring target 5)))
-      (if (and (eq kind 'file) (eq category 'inbox)
-               (not (string-search "::" target)) (file-regular-p path))
-          (progn
-            (rsr/agent-sessions--revert-shared-file-buffer path)
-            (rsr/agent-sessions--share-file session path label))
-        (rsr/agent-sessions--attach-to session kind target label category))
-      (list kind target))))
+    (rsr/agent-sessions--attach-session
+     session kind target label (or category (if to 'inbox 'attachment)))))
 
 ;;;###autoload
 (defun rsr/agent-sessions-share-attach (terminal-id kind target &optional label
@@ -536,25 +545,6 @@ folder registered on a bare terminal is still found once the agent has an id."
         (unless (member path paths)
           (setq paths (append paths (list path))))))
     paths))
-
-(defun rsr/agent-sessions--register-folder (session kind path)
-  "Register PATH as SESSION's folder of KIND; return SESSION's folders of KIND.
-A plain attachment of SESSION: \"plans\" a plan, \"code\" a codebase or a
-worktree at a checkout's root, else a file.  Registering only adds: a
-folder already attached keeps its label, and no other is removed.  A session
-works on one task, so the Plans folder registered last is its plan, listed
-first; a task may span several repositories, so code folders accumulate."
-  (let* ((key (plist-get (rsr/agent-workspace--ensure-member session) :key))
-         (owner (rsr/agent-attachments--owner 'session key))
-         (dir (file-name-as-directory (expand-file-name path)))
-         (target (rsr/agent-sessions--canonical-target (concat "file:" dir))))
-    (rsr/agent-attachments--touch
-     (plist-get (rsr/agent-attachments--attach
-                 owner
-                 (if (equal kind "plans") 'plan (or (rsr/agent-sessions--checkout-kind dir) 'file))
-                 target)
-                :id))
-    (rsr/agent-sessions--session-folder-paths session kind)))
 
 ;;;###autoload
 ;;;###autoload

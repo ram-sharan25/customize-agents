@@ -1116,8 +1116,15 @@ the agent getting an id. Registering only adds: a folder
 already attached keeps its label, and no other is removed (a plan folder the
 user attached by hand used to be deleted by the next registration). A
 session works on one task, so its Plans folder is the one registered (or
-attached) last, listed first, as the old one-slot registration gave it; the
-older ones stay attached. Code folders accumulate, one per repository of a
+attached) last, listed first; the older ones stay attached, and a child or a
+review opened from the session **asks which plan** when it has several
+(`rsr/agent-workflow--task-folder`, "Which plan: ", no default: the first is
+not a guess to make for the user), takes the one when there is one, and asks
+for a task folder as a top-level key does when there is none. A task folder
+named at launch (`rsr/agent-workflow-open-child`'s TASK) is used as is, with
+no prompt, and decides both the child's `--task` and the folder its brief and
+`--dir` are in. Only a `plan` attachment that is a directory counts as a task
+folder. Code folders accumulate, one per repository of a
 multi-repository task. `O c` asks which one when there are
 several; it never falls back to the session's directory, because a planning
 session's directory is the Plans folder and opening it in magit would be a
@@ -1126,7 +1133,8 @@ guess.
 **The user registers folders too, through the same write.** `O c`/`O p` on a
 session row with nothing registered asks for a folder instead of giving up,
 and `O C`/`O P` ask even when one is registered; both go through
-`--register-folder`, so the user and the agent share one field and the last
+the same attach (`rsr/agent-sessions--attach-session`, the function behind
+`emacs-share attach`), so the user and the agent share one field and the last
 writer wins, as with the state column. Assigning works only on a session row: a
 heading's folders are the union of its sessions', so it has no slot of its own
 to write. The code picker offers projectile's known projects, magit's
@@ -1139,7 +1147,8 @@ opens a document of the row's Plans folder in Plannotator's browser view by
 running the CLI itself, not through the agent, because the sessions are
 Claude, Pi or anything else interchangeably and only Pi has an in-session
 command. The decision is written to `artifacts/<date>-human-review/` and its
-summary shared as "ready to bring in", so `y` hands it over when the user
+summary is attached to the session as an inbox item with its versions saved
+(sent, not recorded), "ready to bring in", so `y` hands it over when the user
 chooses, beside the agent review's findings. Pasting it into the session on
 submit was rejected: it could land in a half-typed draft and would start a
 turn before the user meant to. A dismissal or failure removes the folder. The
@@ -1265,8 +1274,8 @@ id) to the new owner's.
 **The working view shares the mode.** `rsr/agent-sessions-working-view` opens `*agent-sessions: working*` through `rsr/agent-sessions--open-buffer` with buffer-local `rsr/agent-sessions--view-filter` set to `'working`. `rsr/agent-sessions--refresh` filters `--build-tree`'s workspace nodes against `rsr/agent-workspace--working-view` and inserts `"No workspace in the working view; W on a workspace adds it\n"` when none match. `rsr/agent-sessions--refresh-if-visible` refreshes both `*Agent Sessions*` and `*agent-sessions: working*`.
 
 **The old functions are adapters until their callers move.**
-`--session-files`, `--share-file`, `--register-folder`,
-`--session-folder-paths`, `--detach-*`, `--set-*visited`, the `--shared-*-table`
+`--session-files`, `--share-file`,
+`--session-folder-paths` (the restore picker's detail line still reads it), `--detach-*`, `--set-*visited`, the `--shared-*-table`
 caches and `--folder-for-session` keep their signatures and return shapes
 over the new store. `--share-link` is gone: the CLI's `rsr/agent-sessions-share-*`
 entry points go through `rsr/agent-sessions-share-attach` (and
