@@ -613,6 +613,30 @@ and (EVENT SID NAME) sends the terminal's hook NAME for agent session SID."
         (when (timerp rsr/agent-workspace--startup-timer)
           (cancel-timer rsr/agent-workspace--startup-timer))))))
 
+(ert-deftest rsr/agent-workspace-ending-error-does-not-half-kill-the-terminal ()
+  "An error ending a member neither aborts the kill nor turns it into a detach."
+  (rsr/agent-workspace-test--with-db
+    (let* ((a (rsr/agent-workspace--create "A"))
+           (rsr/agent-sessions (make-hash-table :test 'equal))
+           (rsr/agent-session-id->buffer (make-hash-table :test 'equal))
+           (term (generate-new-buffer " *kill-native*")))
+      (rsr/agent-workspace--member-set "kill-native" a)
+      (rsr/agent-workspace--member-set "keel:kill-owner" a)
+      (cl-letf (((symbol-function 'rsr/agent-workspace--member-ended)
+                 (lambda (&rest _) (error "Database is locked")))
+                ((symbol-function 'message) #'ignore))
+        (with-current-buffer term
+          (setq-local rsr/agent-session-id "kill-native")
+          (add-hook 'kill-buffer-hook #'rsr/agent-session--cleanup nil t))
+        (puthash "kill-native" term rsr/agent-session-id->buffer)
+        (should (kill-buffer term))
+        (should-not (buffer-live-p term))
+        (cl-letf (((symbol-function 'rsr/agent-keel--call) (lambda (&rest _) t))
+                  ((symbol-function 'rsr/agent-keel--mark-ended) #'ignore)
+                  ((symbol-function 'rsr/agent-keel--log-row-for) #'ignore)
+                  ((symbol-function 'rsr/agent-keel--buffer-for-owner-id) #'ignore))
+          (should (eq t (rsr/agent-keel-kill-terminal "kill-owner"))))))))
+
 ;;;; The schema and the changeover from schema 3
 
 (ert-deftest rsr/agent-workspace-store-schema-is-version-4 ()

@@ -650,7 +650,10 @@ When the owner cannot answer, retain membership for the next reconciliation."
                      (signal (car err) (cdr err)))))))
     (when ended
       (rsr/agent-keel--mark-ended owner-id)
-      (when key (rsr/agent-workspace--member-ended key title)))
+      ;; The owner has ended it: a failure here must not turn this into a detach.
+      (when key
+        (condition-case err (rsr/agent-workspace--member-ended key title)
+          (error (message "keel: could not end %s: %s" key (error-message-string err))))))
     ended))
 
 (defun rsr/agent-keel--on-kill ()

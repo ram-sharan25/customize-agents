@@ -46,7 +46,11 @@
         (remhash rsr/agent-session--previous-id rsr/agent-session-id->buffer))
       (remhash rsr/agent-session-id rsr/agent-sessions)
       (remhash rsr/agent-session-id rsr/agent-orchestration--mail)
-      (when key (rsr/agent-workspace--member-ended key title))
+      ;; The buffer is dying anyway: a failure here must not abort its kill.
+      (when key
+        (condition-case err (rsr/agent-workspace--member-ended key title)
+          (error (message "agent-sessions: could not end %s: %s" key
+                          (error-message-string err)))))
       (rsr/agent-sessions--refresh-if-visible))))
 
 (defun rsr/agent-sessions--vterm-advice (orig-fun pop-to-buf-fun &optional arg)
