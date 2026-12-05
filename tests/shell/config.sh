@@ -13,7 +13,7 @@ check() { if ! "$@"; then echo "FAIL: $*"; fail=1; fi; }
 
 # The same defaults in the shell, Lisp and TypeScript readers.
 sh_defaults=$(sed -n 's/^ *\([A-Z_]*\)) echo '"'"'\(.*\)'"'"' ;;$/\1=\2/p' "$repo/scripts/ca-config" | sort)
-el_defaults=$(sed -n 's/^ *'"'"'*(*("\([A-Z_]*\)" \. "\(.*\)").*/\1=\2/p' "$repo/emacs/agent-sessions/agent-sessions.el" | sort)
+el_defaults=$(sed -n 's/^ *'"'"'*(*("\([A-Z_]*\)" \. "\(.*\)").*/\1=\2/p' "$repo/emacs/agent-sessions/agent-sessions-base.el" | sort)
 ts_defaults=$(sed -n 's/^	\([A-Z_]*\): "\(.*\)",$/\1=\2/p' "$repo/extensions/pi/lib/config.ts" | sort)
 check test -n "$sh_defaults"
 check test "$sh_defaults" = "$el_defaults"

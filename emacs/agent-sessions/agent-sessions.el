@@ -23,516 +23,12 @@
 ;; `rsr/agent-orchestration-launch-commands', and a spawn is the first thing
 ;; that would notice it missing — long after this file loaded cleanly.
 (require 'format-spec)
+(require 'agent-sessions-base)
+(require 'agent-sessions-wiring)
+(require 'agent-sessions-db)
 (require 'agent-sessions-spool)
 (require 'agent-sessions-keel)
 (require 'agent-sessions-keel-layout)
-
-;;; Personal values (~/.customize-agents/config)
-
-(defconst rsr/agent-sessions-config-file
-  "~/.customize-agents/config"
-  "The personal-values file install.sh writes: KEY=value lines.")
-
-(defconst rsr/agent-sessions--config-defaults
-  '(("PLANS_DIR" . "~/agent-plans")
-    ("NOTES_DIR" . "~/notes"))
-  "Values used when the config file does not set a key.
-The same table as scripts/ca-config and extensions/pi/lib/config.ts.")
-
-(defun rsr/agent-sessions-config (key)
-  "KEY's value in `rsr/agent-sessions-config-file', expanded, or its default.
-Nil for a key that is neither set nor defaulted.  A value must start with
-/ or ~/; it comes back absolute, without a trailing slash, as
-scripts/ca-config prints it, and any other value is an error.  Read on each
-call: it only feeds `defcustom' defaults, which are computed once."
-  (let ((value (cdr (assoc key rsr/agent-sessions--config-defaults)))
-        (file (expand-file-name rsr/agent-sessions-config-file)))
-    (when (file-readable-p file)
-      (with-temp-buffer
-        (insert-file-contents file)
-        (goto-char (point-min))
-        (while (re-search-forward
-                (concat "^[ \t]*" (regexp-quote key) "[ \t]*=[ \t]*\\(.*?\\)[ \t]*$")
-                nil t)
-          (unless (string-empty-p (match-string 1))
-            (setq value (match-string 1))))))
-    (when value
-      (unless (or (equal value "~") (string-prefix-p "~/" value)
-                  (string-prefix-p "/" value))
-        (error "%s in %s must start with / or ~/: %s" key file value))
-      ;; `expand-file-name' keeps a leading // (POSIX leaves its meaning open).
-      (replace-regexp-in-string "\\`//+" "/"
-                                (directory-file-name (expand-file-name value))))))
-
-(defun rsr/agent-sessions--config-default (key)
-  "KEY's value for a `defcustom' default: as `rsr/agent-sessions-config'.
-A value that function refuses is reported as a warning, and the built-in
-default is used instead, so a mistake in the file does not stop the
-package from loading."
-  (condition-case err
-      (rsr/agent-sessions-config key)
-    (error
-     (display-warning 'agent-sessions
-                      (format "%s; using %s" (error-message-string err)
-                              (cdr (assoc key rsr/agent-sessions--config-defaults))))
-     (directory-file-name
-      (expand-file-name (cdr (assoc key rsr/agent-sessions--config-defaults)))))))
-
-;;; Repository and window helpers
-
-(defun rsr/agent-sessions--safe-name (string)
-  "STRING made safe as a group name (`.', `:' and spaces become `-')."
-  (replace-regexp-in-string "[.: ]" "-" string))
-
-(defun rsr/agent-sessions--recorded-repo-name (main)
-  "The repo name recorded in the git config of the main checkout MAIN, or nil.
-A repo laid out as REPO/<branch>/ has its main checkout named after a branch,
-so its name is kept as `agent-sessions.repo-name' rather than read from a
-folder.  Reads `.git/config' rather than running git."
-  (with-temp-buffer
-    (ignore-errors
-      (insert-file-contents (expand-file-name ".git/config" main)))
-    (let ((case-fold-search t))
-      (and (re-search-forward "^\\[agent-sessions\\][ \t]*$" nil t)
-           (let ((end (save-excursion
-                        (if (re-search-forward "^\\[" nil t)
-                            (match-beginning 0)
-                          (point-max)))))
-             (and (re-search-forward
-                   "^[ \t]*repo-name[ \t]*=[ \t]*\\(.*?\\)[ \t]*$" end t)
-                  (match-string-no-properties 1)))))))
-
-(defun rsr/agent-sessions--checkout (dir)
-  "For DIR inside a git checkout, return (REPO WORKTREE ROOT MAIN), else nil.
-REPO is the repository's name, WORKTREE nil for the main checkout and the
-linked worktree's name otherwise, ROOT the checkout's top directory and MAIN
-the main checkout's, which is ROOT outside a linked worktree.  Reads
-the `.git' file of a linked worktree (\"gitdir: <main>/.git/worktrees/X\")
-rather than running git.  A worktree folder named REPO-X is called X.  REPO
-is the name recorded by `rsr/agent-sessions--recorded-repo-name' when there is one."
-  (when-let ((root (locate-dominating-file dir ".git")))
-    (let* ((root (file-name-as-directory (expand-file-name root)))
-           (dotgit (expand-file-name ".git" root))
-           (folder (file-name-nondirectory (directory-file-name root))))
-      (if (file-directory-p dotgit)
-          (list (or (rsr/agent-sessions--recorded-repo-name root) folder) nil root root)
-        (let* ((gitdir (with-temp-buffer
-                         (ignore-errors (insert-file-contents dotgit))
-                         (and (re-search-forward "^gitdir: *\\(.+\\)$" nil t)
-                              (expand-file-name (match-string 1) root))))
-               (main (and gitdir
-                          (string-match "\\`\\(.*\\)/\\.git/worktrees/[^/]+/?\\'" gitdir)
-                          (match-string 1 gitdir))))
-          (if (not main)
-              ;; A submodule or other `.git' file: a checkout of its own.
-              (list folder nil root root)
-            (let ((repo (or (rsr/agent-sessions--recorded-repo-name main)
-                            (file-name-nondirectory (directory-file-name main)))))
-              (list repo
-                    (if (and (string-prefix-p (concat repo "-") folder)
-                             (> (length folder) (1+ (length repo))))
-                        (substring folder (1+ (length repo)))
-                      folder)
-                    root
-                    (file-name-as-directory main)))))))))
-
-(defconst rsr/agent-sessions-other-window-action
-  '((display-buffer-reuse-window
-     rsr/agent-sessions--display-buffer-in-selected-window
-     display-buffer-use-some-window)
-    (inhibit-same-window . t)
-    (some-window . mru))
-  "How a session, its file or its link is shown from the dashboard.
-Reuse a window already showing the buffer, else replace the most recently used
-other window; never split.  The dashboard sits in a side window, which
-`display-buffer' will not reuse, so its default action split the frame anew
-on every open.  From an ordinary window with no other beside it (a
-notification click, an Org link, a new terminal), there is no other window,
-so the selected one is used rather than split.")
-
-(defun rsr/agent-sessions--display-buffer-in-selected-window (buffer alist)
-  "`display-buffer' action: the selected window, when nothing else will do.
-That is when it already shows BUFFER, or is the only ordinary window in the
-frame.  `inhibit-same-window' would otherwise put a second copy of BUFFER
-beside it, or split it.  The dashboard's side window is never used."
-  (let ((window (selected-window)))
-    (when (and (not (window-parameter window 'window-side))
-               (not (window-dedicated-p window))
-               (not (window-minibuffer-p window))
-               (or (eq (window-buffer window) buffer)
-                   (not (get-mru-window nil nil t))))
-      (window--display-buffer buffer window 'reuse alist))))
-
-(defconst rsr/agent-sessions--dir
-  (file-name-directory (or load-file-name buffer-file-name
-                           (locate-library "agent-sessions") default-directory))
-  "Directory this package lives in; its hook forwarder scripts sit beside it.")
-
-(defconst rsr/agent-sessions--bin-dir
-  (expand-file-name "bin" rsr/agent-sessions--dir)
-  "Directory of the commands an agent may run from inside a session terminal.
-Placed on the PATH of every session terminal, so `emacs-share' is simply there
-— nothing for the user to install and nothing for the agent to locate.")
-
-(defvar rsr/agent-sessions--extra-terminal-env nil
-  "Extra `VAR=VALUE' strings to inject into the next terminal created.
-Bound around a terminal-creating call.  It exists because the environment is
-assembled by the vterm/eat advice, deep inside those packages' own internals,
-so there is no argument to thread through: see `rsr/agent-orchestration-spawn',
-the only binder.  A worker learns its role and its coordinator from the
-environment rather than from its launch command because the id it is addressed
-by is minted by that same advice, and so is not known to the caller yet.")
-
-(defvar rsr/agent-sessions--open-options nil
-  "Options for the next terminal a backend opens.
-A plist: `:name' names the terminal; `:silent' non-nil skips showing it in
-Emacs afterwards.  Bound around a
-terminal-creating call, for the reason `rsr/agent-sessions--extra-terminal-env'
-is: the backend is reached through `rsr/agent-sessions--create-terminal',
-which has no argument to carry them.  See `rsr/agent-sessions-launch-spawn'.")
-
-(defun rsr/agent-sessions--terminal-environment (id)
-  "Environment entries to inject into a session terminal identified by ID.
-The PATH entry is built from the PATH the terminal was going to inherit anyway
-\(`process-environment' is what the subprocess gets), so this is strictly
-additive.  Assembling one from anywhere else could silently *shrink* the
-shell's PATH, which is the failure mode worth designing away here."
-  (append (list (format "EMACS_AGENT_SESSION_ID=%s" id)
-                (format "AGENT_DEFAULT=%s" (rsr/agent-sessions-select-agent))
-                (format "PATH=%s%s%s" rsr/agent-sessions--bin-dir path-separator
-                        (or (getenv "PATH") "")))
-          rsr/agent-sessions--extra-terminal-env))
-
-(defvar rsr/agent-session-id->buffer (make-hash-table :test 'equal)
-  "Session id -> vterm buffer, populated for every vterm buffer at creation.")
-
-(defvar rsr/agent-sessions (make-hash-table :test 'equal)
-  "Session id -> plist of live agent state and its terminal buffer.
-Includes agent identity, hook status, repo/worktree, and Claude's most recently
-submitted prompt when its `UserPromptSubmit' hook provided one.
-Populated lazily: an entry only exists once a hook event has fired for it.")
-
-(defvar rsr/agent-session-counter 0)
-
-(defconst rsr/agent-orchestration-message-types
-  '("status" "done" "blocked" "question" "answer")
-  "The types an inter-agent message may carry.
-Deliberately short: `done' is the one an orchestrator waits on, `blocked' and
-`question' are the two ways a worker stops short of it, `answer' closes a
-question or replies to later mail delivered to a resting worker, and `status'
-is everything else.  A larger vocabulary would have to earn itself by changing
-what some command *does*, not just what a row says.")
-
-(defconst rsr/agent-orchestration-actionable-message-types
-  '("done" "blocked" "question" "answer")
-  "Mail types important enough to steer a running Codex turn.
-Plain `status' mail waits for the recipient to become idle, unless actionable
-mail is queued with it, so progress chatter cannot repeatedly steer active
-work and earlier context still stays ordered with the actionable message.")
-
-(defvar rsr/agent-orchestration--mail (make-hash-table :test 'equal)
-  "Recipient terminal id -> list of message plists, oldest first.
-A message is (:id :from :from-key :from-label :to :to-key :type :subject :body
-:files :report :sent-at :read).
-
-This is the working copy, keyed the way mail is *addressed* at runtime; the
-record is the `mail' table, keyed by durable identity.  Both exist because they
-answer different questions: the render path reads this one (it must never touch
-the database), and a session that outlives this Emacs is found again through the
-other.  Filled from the database by `rsr/agent-orchestration--hydrate' when a
-session's identity becomes known, and dropped for a terminal when it is killed
-\(`rsr/agent-session--cleanup') — dropping the working copy, never the record.")
-
-(defvar rsr/agent-orchestration--waiting (make-hash-table :test 'equal)
-  "Terminal id -> the time until which its `emacs-agent wait' counts as polling.
-Each wait poll pushes the time forward; `rsr/agent-orchestration-deliver' leaves
-mail unread until it passes, so the wait collects the mail instead of the
-conversation receiving it while the wait polls on.")
-
-(defvar rsr/agent-orchestration--counter 0
-  "Source of message and brief ids within this Emacs.")
-
-(defvar-local rsr/agent-orchestration-coordinator nil
-  "Terminal id of the agent that spawned this one, when it was spawned by one.
-Set on the worker's buffer at spawn, which is what `emacs-agent list' reads to
-answer \"whose workers are these\" without consulting the message log.")
-
-(defvar-local rsr/agent-session-id nil
-  "Unique id injected into this vterm buffer's shell environment, if any.")
-
-(defvar-local rsr/agent-session--created-at nil
-  "When this terminal buffer was created; the dashboard's stable sort key.
-Lives on the buffer rather than in the session plist because the plist is
-rebuilt from scratch on every hook event, and because plain terminals that
-have never fired a hook need the same key.  See
-`rsr/agent-sessions--sort-entries'.")
-
-(defvar-local rsr/agent-session--viewed-at nil
-  "When the user most recently selected this terminal buffer.
-Used to order the agent picker shown by `rsr/agent-sessions-send-region',
-and as the history `rsr/agent-sessions-visit-last-agent' goes back through.")
-
-(defvar rsr/agent-sessions--last-focused-buffer nil
-  "Buffer seen by the previous focus-hook run.
-This distinguishes actually selecting a terminal from hook runs caused by
-output arriving in a terminal that was already selected.")
-
-(defvar-local rsr/agent-session--resuming-session-id nil
-  "Agent session id this terminal was opened to resume.
-This bridges startup until the agent's first hook confirms its identity, so a
-message addressed through an older terminal can find this live replacement.")
-
-(defvar-local rsr/agent-session--folder-id nil
-  "Folder chosen for this terminal before or between agent session ids.")
-
-(defconst rsr/agent-sessions-buffer-name "*Agent Sessions*")
-
-(defgroup rsr/agent-sessions nil
-  "Dashboard of agent sessions running in terminals."
-  :group 'tools)
-
-(defcustom rsr/agent-sessions-default-agent 'claude
-  "Default agent for fresh sessions: `claude' or `pi'.
-Set this in local.el before loading the package.  A prefix argument on
-agent-launching commands selects the other agent.  Explicit agent choices
-and existing-session identities are never changed by this preference."
-  :type '(choice (const claude) (const pi))
-  :group 'rsr/agent-sessions)
-
-(defun rsr/agent-sessions-select-agent (&optional alternate)
-  "Return the default agent name, or the other agent when ALTERNATE is non-nil."
-  (unless (memq rsr/agent-sessions-default-agent '(claude pi))
-    (user-error "Invalid default agent: %S (expected claude or pi)"
-                rsr/agent-sessions-default-agent))
-  (symbol-name (if alternate
-                   (if (eq rsr/agent-sessions-default-agent 'pi) 'claude 'pi)
-                 rsr/agent-sessions-default-agent)))
-
-(defcustom rsr/agent-sessions-terminal 'vterm
-  "Terminal emulator backend used for agent sessions.
-One of `vterm', `eat', `ghostel' or `keel'.  Only the selected package
-needs to be installed; it is loaded lazily the first time a session terminal is created.
-`keel' runs each terminal under the keel owner and shows it in a ghostel pane;
-see agent-sessions-keel.el."
-  :type '(choice (const :tag "vterm" vterm)
-                 (const :tag "eat" eat)
-                 (const :tag "ghostel" ghostel)
-                 (const :tag "keel" keel)))
-
-(defcustom rsr/agent-session-notify-on-attention t
-  "When non-nil, show a desktop notification when a session needs attention.
-The notification fires only on the transition into `needs-attention'/`error',
-not on every hook event, so a session that stays waiting is announced once."
-  :type 'boolean)
-
-(defvar rsr/agent-sessions-sort-by-activity nil
-  "When non-nil, sort repos and sessions by most recent activity.
-Off by default because `:updated-at' changes on every hook event, so two
-sessions running at once continually swap places in the dashboard.  The
-default is a stable alphabetical repo order with sessions in creation order.
-Toggle with `s' \(`rsr/agent-sessions-toggle-sort').")
-
-(defcustom rsr/agent-sessions-sort-by-attention nil
-  "When non-nil, the stable order lifts rows that need you to the top.
-Within a worktree or folder, rows then sort error, needs-attention, running,
-rest, and only then by age, so a row moves when its status changes.  When nil,
-the default, rows keep their creation order and never move on their own.
-Toggle with `S' \(`rsr/agent-sessions-toggle-attention-sort').  Has no effect
-while `s' \(activity order) is on."
-  :type 'boolean)
-
-(defcustom rsr/agent-sessions-icons t
-  "When non-nil, start each dashboard line with an icon saying what it is.
-Icons come from `nerd-icons' and are left out when it is not installed."
-  :type 'boolean
-  :group 'rsr/agent-sessions)
-
-(defcustom rsr/agent-sessions-display-side 'left
-  "Side of the frame `rsr/agent-sessions-list' opens the dashboard on.
-A side window stays put while other buffers come and go, so the dashboard can
-sit beside the work.  nil opens it in an ordinary window via `pop-to-buffer'."
-  :type '(choice (const left) (const right) (const top) (const bottom)
-                 (const :tag "Ordinary window" nil))
-  :group 'rsr/agent-sessions)
-
-(defcustom rsr/agent-sessions-window-width 45
-  "Width in columns of the dashboard's side window on the left or right."
-  :type 'integer
-  :group 'rsr/agent-sessions)
-
-(defvar rsr/agent-sessions--window-width nil
-  "Width the dashboard's side window last had in this Emacs, or nil.
-Reopening the dashboard uses it, so a width set by hand survives closing it;
-a new Emacs starts again from `rsr/agent-sessions-window-width'.")
-
-(defcustom rsr/agent-sessions-worktree-label 'branch
-  "What a worktree is shown as after its `@': its branch or its folder name.
-A branch label falls back to the folder name on a detached HEAD."
-  :type '(choice (const branch) (const folder))
-  :group 'rsr/agent-sessions)
-
-(defconst rsr/agent-session-status-alist
-  '((claude . ((SessionStart . stopped)
-               (Stop . needs-attention)
-               (StopFailure . error)
-               (PermissionRequest . needs-attention)
-               (TeammateIdle . needs-attention)
-               (UserPromptSubmit . running)))
-    (codex . ((Stop . needs-attention)
-              (PermissionRequest . needs-attention)
-              (UserPromptSubmit . running)
-              (agent-turn-complete . needs-attention)))
-    (pi . ((SessionStart . stopped)
-           (Stop . needs-attention)
-           (StopFailure . error)
-           (UserPromptSubmit . running)))
-    (agy . ((SessionStart . stopped)
-            (PreInvocation . running)
-            (Stop . needs-attention))))
-  "Per-agent hook/notify event name -> status.
-Events not listed here (PreToolUse, PostToolUse, SubagentStart/Stop, etc.)
-leave a session's existing status unchanged rather than resetting it — hook
-invocations are independent async processes with no delivery ordering
-guarantee, so an informational event can arrive after Stop/PermissionRequest
-and must not clobber the needs-attention state those set.  SessionStart maps
-to `stopped', never `running': pi and Claude fire it when the TUI opens at an
-idle prompt (and Claude on --resume), so a brand-new session would otherwise
-fall through to the `running' default in `rsr/agent-hook-notify' and read as
-mid-turn while sitting at its prompt.  No entry for Codex — its SessionStart
-fires lazily on the first prompt, in the same instant as UserPromptSubmit, so
-mapping it would risk clobbering `running' under unordered delivery.  agy has
-no prompt event; `PreInvocation' (before each model call) marks the turn.")
-
-(defun rsr/agent-session--status-for (agent-type event-name)
-  "Return the status EVENT-NAME maps to, or nil if it shouldn't change status."
-  (cdr (assq (intern event-name)
-             (alist-get (intern agent-type) rsr/agent-session-status-alist))))
-
-(defun rsr/agent-sessions--canonical-path (path)
-  "Return PATH canonicalized to a directory name for use as a hash-table key."
-  (and path (file-name-as-directory (file-truename path))))
-
-(defun rsr/agent-sessions--worktree-label (path branch)
-  "Return the display label for the worktree at PATH on BRANCH.
-Shows the worktree directory name and, when known, its branch as
-`<dir> (<branch>)' so sessions sharing a repo but on different worktrees are
-easy to tell apart.  Falls back to just the directory name when BRANCH is nil
-(detached HEAD)."
-  (let ((dir (file-name-nondirectory (directory-file-name path))))
-    (if branch
-        (format "%s (%s)" dir branch)
-      dir)))
-
-(defun rsr/agent-sessions--head-branch (path)
-  "The branch checked out in the git worktree at PATH, read from its HEAD file.
-Returns the branch name, `detached' for a detached HEAD, or nil when PATH is
-not a readable worktree.  Reading the file rather than asking git keeps a
-render free of subprocesses, yet still follows a branch switched since the
-session was registered."
-  (when path
-    (ignore-errors
-      (let* ((dotgit (expand-file-name ".git" path))
-             (gitdir (if (file-directory-p dotgit)
-                         dotgit
-                       ;; A linked worktree's .git is a file naming its gitdir.
-                       (with-temp-buffer
-                         (insert-file-contents dotgit)
-                         (and (looking-at "gitdir: *\\(.*\\)$")
-                              (expand-file-name (match-string 1) path)))))
-             (head (with-temp-buffer
-                     (insert-file-contents (expand-file-name "HEAD" gitdir))
-                     (buffer-substring-no-properties
-                      (point-min) (line-end-position)))))
-        (if (string-prefix-p "ref: refs/heads/" head)
-            (substring head (length "ref: refs/heads/"))
-          'detached)))))
-
-(defun rsr/agent-sessions--at-label (path folder branch)
-  "The `@' label for the worktree at PATH named FOLDER, last seen on BRANCH.
-The live HEAD wins over BRANCH; BRANCH only stands in when HEAD is unreadable.
-See `rsr/agent-sessions-worktree-label'."
-  (let* ((head (rsr/agent-sessions--head-branch path))
-         (branch (if head (and (stringp head) head) branch))
-         (folder (or folder
-                     (and path (file-name-nondirectory
-                                (directory-file-name path)))
-                     "?")))
-    (concat "@" (if (and branch (eq rsr/agent-sessions-worktree-label 'branch))
-                    branch
-                  folder))))
-
-(defun rsr/agent-sessions--repo-name (root)
-  "The display name of the repo whose main checkout is ROOT.
-The name recorded in its git config when it is laid out as REPO/<branch>/
-\(see `rsr/agent-sessions-new-worktree'), else ROOT's folder name."
-  (or (rsr/agent-sessions--recorded-repo-name root)
-      (file-name-nondirectory (directory-file-name root))))
-
-(defun rsr/agent-session--repo-info (dir)
-  "Return session repo/worktree info for the git repo containing DIR.
-The plist has :repo NAME, :repo-root ROOT (the main worktree's directory),
-:worktree LABEL, :worktree-name NAME, :branch BRANCH, and :worktree-path DIR."
-  (let* ((default-directory dir)
-         (toplevel (ignore-errors (magit-toplevel))))
-    (if (not toplevel)
-        (list :repo nil :repo-root nil :worktree nil :worktree-name nil
-              :branch nil :worktree-path nil)
-      (let* ((common-dir (ignore-errors
-                            (let ((default-directory toplevel))
-                              (magit-git-string "rev-parse" "--path-format=absolute"
-                                                 "--git-common-dir"))))
-             (main-root (if common-dir
-                            (file-name-as-directory (expand-file-name ".." common-dir))
-                          toplevel))
-             (repo-name (rsr/agent-sessions--repo-name main-root))
-             (branch (ignore-errors (let ((default-directory toplevel))
-                                       (magit-get-current-branch))))
-             (worktree-label (rsr/agent-sessions--worktree-label toplevel branch)))
-        (list :repo repo-name
-              :repo-root (file-name-as-directory main-root)
-              :worktree worktree-label
-              :worktree-name (file-name-nondirectory
-                              (directory-file-name toplevel))
-              :branch branch
-              :worktree-path (file-name-as-directory toplevel))))))
-
-(defun rsr/agent-sessions--compute-worktrees (root)
-  "Return (:label L :path P) for every non-bare worktree of the repo at ROOT.
-Runs git; use `rsr/agent-sessions--all-worktrees' for the cached version."
-  (ignore-errors
-    (let ((default-directory root))
-      (delq nil
-            (mapcar
-             (lambda (wt)
-               ;; (PATH COMMIT BRANCH BARE DETACHED LOCKED PRUNABLE)
-               (unless (nth 3 wt)
-                 (let* ((path (car wt))
-                        (branch (nth 2 wt))
-                        (label (rsr/agent-sessions--worktree-label path branch)))
-                   (list :label label :path (file-name-as-directory path)
-                         :branch branch))))
-             (magit-list-worktrees))))))
-
-(defvar rsr/agent-sessions--worktrees-cache (make-hash-table :test 'equal)
-  "Cache of repo ROOT -> git worktree list, to keep refreshes cheap.
-`magit-list-worktrees' spawns a git subprocess per repo, which made
-re-rendering (e.g. toggling the sort with `s') slow.  Invalidated by
-`rsr/agent-sessions-refresh' (\\`g'), which re-reads git.")
-
-(defun rsr/agent-sessions--all-worktrees (root)
-  "Return the cached git worktree list for the repo at ROOT.
-Populates the cache on first use; `rsr/agent-sessions-refresh' clears it."
-  (let ((cached (gethash root rsr/agent-sessions--worktrees-cache 'miss)))
-    (if (eq cached 'miss)
-        (puthash root (rsr/agent-sessions--compute-worktrees root)
-                 rsr/agent-sessions--worktrees-cache)
-      cached)))
-
-(defvar-local rsr/agent-session--previous-id nil
-  "The terminal id a previous Emacs gave this session, when it was reattached.
-Its agent still carries that id in `EMACS_AGENT_SESSION_ID', so hooks and
-`emacs-share' keep resolving through it.
-See `rsr/agent-keel--register'.")
 
 (defun rsr/agent-session--cleanup ()
   ;; A keel pane detached on purpose keeps its log row open and its identity
@@ -562,34 +58,6 @@ See `rsr/agent-keel--register'.")
       (rsr/agent-sessions--log-open buf)
       (rsr/agent-sessions--refresh-if-visible))
     buf))
-
-(defvar-local rsr/agent-session-title nil
-  "Terminal title most recently set by this vterm's process (OSC escape), if any.
-Agents typically set this to something like the current task/session summary.")
-
-(defvar-local rsr/agent-session-title-override nil
-  "A user-chosen title for this session, set via the dashboard's `SPC' command.
-When non-nil it takes precedence over `rsr/agent-session-title' everywhere the
-session is labelled, so the agent's OSC title updates don't clobber it.")
-
-(defvar-local rsr/agent-session--branched-from nil
-  "When non-nil, a cons (PARENT-SID . LABEL) recording the session this one was
-branched/forked from.  Set on a freshly branched terminal (by the `b' command
-or `rsr/agent-sessions-mark-parent') so its agent session records the parentage
-once its first hook fires, and preserved across subsequent hook events.")
-
-(defvar-local rsr/agent-session--parent-detached-p nil
-  "Non-nil when this session was explicitly detached from its fork parent.
-This prevents fork auto-detection from restoring a relationship removed with
-`rsr/agent-sessions-detach-parent'.")
-
-(defvar-local rsr/agent-session--marked-unread nil
-  "When non-nil, the user marked this session as needing attention (`u').
-Kept on the buffer rather than in `rsr/agent-sessions' so it works for a plain
-terminal that has no registry entry yet, and so a later hook event's status
-computation (which honours the *previous* status) can't be skewed by it.  The
-flag only overrides the status at display time, and is cleared the same way a
-real needs-attention is: by looking at the session.")
 
 (defun rsr/agent-sessions--capture-title (title)
   (setq-local rsr/agent-session-title title))
@@ -690,14 +158,6 @@ See `rsr/agent-session--clear-attention-on-focus'."
           (setq changed t))))
     (when changed
       (rsr/agent-sessions--refresh-if-visible))))
-
-(defcustom rsr/agent-session-terminal-notifier
-  "/Applications/terminal-notifier.app/Contents/MacOS/terminal-notifier"
-  "The `terminal-notifier' binary used for clickable macOS notifications.
-It must live inside an app bundle in /Applications or ~/Applications: macOS
-grants notification permission only to apps in those locations, so Homebrew's
-copy under /opt/homebrew/Cellar is refused.  When missing, `osascript' is used."
-  :type 'file)
 
 (defun rsr/agent-session-focus-from-notification (name)
   "Raise Emacs and show the session terminal buffer called NAME.
@@ -1029,59 +489,6 @@ to the terminal that actually owns the event."
     (rsr/agent-sessions--refresh-if-visible))
   nil)
 
-(defvar-local rsr/agent-sessions--repo-info-cache nil
-  "Cons of (DIRECTORY . REPO-INFO-PLIST) cached per terminal buffer.
-Computing repo info shells out to git, so cache it per buffer and only
-recompute when the buffer's `default-directory' changes (e.g. after a `cd').")
-
-(defun rsr/agent-sessions--parent-home (buf)
-  "The live session BUF was opened under, when it is placed in a repo, or nil.
-BUF's recorded parent (`rsr/agent-session--branched-from') is looked up by
-its agent session id, so a parent whose terminal is gone does not count."
-  (when-let* ((parent-sid (car (buffer-local-value
-                                'rsr/agent-session--branched-from buf)))
-              (parent (rsr/agent-sessions--session-for-agent-id parent-sid))
-              ((plist-get parent :repo-root)))
-    parent))
-
-(defun rsr/agent-sessions--buffer-repo-info (buf)
-  "Return `rsr/agent-session--repo-info' for BUF, cached on its directory.
-A keel pane outside any git repository takes its place from elsewhere.  A
-child (a review in its Plans folder, say) belongs with its parent, so it
-carries the parent's repo and worktree: that is where its folder is, and the
-only group it can nest under the parent in.  Any other such pane is grouped
-by its keel group: the group's name stands in for the repo name and the
-pane's own directory for the repo root.  Either way the group's name is the
-worktree label (which the session log keeps, so a resume knows the session)
-and the pane's own directory the worktree path (which the log keeps as the
-place to resume in)."
-  (with-current-buffer buf
-    (let* ((dir default-directory)
-           (info (if (and rsr/agent-sessions--repo-info-cache
-                          (equal (car rsr/agent-sessions--repo-info-cache) dir))
-                     (cdr rsr/agent-sessions--repo-info-cache)
-                   (cdr (setq rsr/agent-sessions--repo-info-cache
-                              (cons dir (rsr/agent-session--repo-info dir)))))))
-      (if (and (null (plist-get info :repo))
-               (rsr/agent-keel-pane-p buf))
-          (let ((session rsr/agent-keel--group)
-                (parent (rsr/agent-sessions--parent-home buf)))
-            (if parent
-                (list :repo (plist-get parent :repo)
-                      :repo-root (plist-get parent :repo-root)
-                      :worktree session
-                      :worktree-name (rsr/agent-sessions--session-worktree-name
-                                      parent)
-                      :branch (rsr/agent-sessions--session-branch parent)
-                      :worktree-path (rsr/agent-sessions--canonical-path dir))
-              (list :repo session
-                    :repo-root (rsr/agent-sessions--canonical-path dir)
-                    :worktree session
-                    :worktree-name session
-                    :branch nil
-                    :worktree-path (rsr/agent-sessions--canonical-path dir))))
-        info))))
-
 (defun rsr/agent-sessions--buffer-terminal-type (buf)
   "Return a symbol naming BUF's terminal backend (`vterm', `eat', `ghostel', or `term')."
   (if (rsr/agent-keel-pane-p buf)
@@ -1109,9 +516,6 @@ the pair comes from ghostel's own probe instead."
              (attrs (and pid (ignore-errors (process-attributes pid)))))
         (and (assq 'tpgid attrs)
              (cons (cdr (assq 'tpgid attrs)) (cdr (assq 'pgrp attrs))))))))
-
-(defvar-local rsr/agent-sessions--foreground-cache nil
-  "Cache for `rsr/agent-sessions--foreground-command': (TPGID . NAME).")
 
 (defun rsr/agent-sessions--foreground-command (buf)
   "Name of the command running in the foreground of BUF's terminal, or nil.
@@ -1202,21 +606,6 @@ pane whose terminal went with the owner is no session."
     (unless (rsr/agent-keel-gone-pane-p (plist-get session :buffer))
       session)))
 
-(defun rsr/agent-sessions--session-for-agent-id (agent-session-id)
-  "Return the live session whose durable id is AGENT-SESSION-ID.
-Unlike a terminal id, this identity belongs to the Claude or Codex session and
-therefore remains trustworthy when a shared agent daemon has retained an older
-terminal's environment."
-  (catch 'found
-    (maphash
-     (lambda (_id session)
-       (when (and (equal agent-session-id
-                         (plist-get session :agent-session-id))
-                  (buffer-live-p (plist-get session :buffer)))
-         (throw 'found session)))
-     rsr/agent-sessions)
-    nil))
-
 (defun rsr/agent-sessions--session-for-share (terminal-id agent-session-id)
   "Resolve a share command's TERMINAL-ID and AGENT-SESSION-ID.
 Prefer a supplied durable agent identity.  If it is unknown, return nil rather
@@ -1249,20 +638,6 @@ Used when prompting the user to pick a session."
           (or (rsr/agent-sessions--session-title session)
               (plist-get session :agent-session-id)
               "")))
-
-(defcustom rsr/agent-session-auto-detect-branches t
-  "When non-nil, auto-detect that a Claude session was forked from another.
-A fork (`claude --resume … --fork-session', or Claude's own fork feature)
-copies the parent's transcript verbatim, so the child's message uuids include
-the parent's, sharing the same root uuid.  On the child's first hook we scan
-tracked sessions and record the best-matching parent as `:branched-from', the
-same field the `b' command and `rsr/agent-sessions-mark-parent' set by hand."
-  :type 'boolean)
-
-(defvar rsr/agent-sessions--uuid-cache (make-hash-table :test 'equal)
-  "Transcript PATH -> (MTIME ROOT-UUID . UUID-HASHSET).
-Caches the message uuids of a JSONL transcript, keyed on file mtime so a
-grown transcript is re-read but an unchanged one is not.")
 
 (defun rsr/agent-sessions--transcript-uuids (path)
   "Return (ROOT-UUID . SET) of message uuids in the JSONL transcript at PATH.
@@ -1435,31 +810,11 @@ more.")
   '((t :inherit font-lock-function-name-face :weight bold))
   "Face for `rsr/agent-sessions-on-screen-glyph'.")
 
-(defcustom rsr/agent-sessions-on-screen-glyph "▸"
-  "Drawn at the left edge of the row whose terminal is on screen.
-It takes the place of the row's first indent column, so nothing shifts."
-  :type 'string
-  :group 'rsr/agent-sessions)
-
 (defun rsr/agent-sessions--face-for (status)
   (pcase status
     ('needs-attention 'rsr/agent-session-needs-attention)
     ('error 'rsr/agent-session-error)
     (_ 'default)))
-
-(defvar-local rsr/agent-sessions--row-status nil
-  "Alist of (LINE-POS . STATUS) for the rows as last rendered, in buffer order.
-Filled by the render path and consumed by `N'/`P'.  It exists because the
-status a row *shows* is not the one in the registry — `rsr/agent-sessions--
-unread-status' overlays the `u' mark onto a copy at display time — so a
-navigation command that re-derives status from the registry silently skips
-every manually marked row.  Record what was drawn; don't derive it twice.")
-
-(defvar-local rsr/agent-sessions--row-buffers nil
-  "Alist of (LINE-POS . BUFFER) for the session rows as last rendered.
-Filled beside `rsr/agent-sessions--row-status', for the same reason: the
-on-screen mark (`rsr/agent-sessions--mark-on-screen') moves between renders
-and must find the rows that were drawn, not look them up again.")
 
 (defun rsr/agent-orchestration--messages (id)
   (gethash id rsr/agent-orchestration--mail))
@@ -1578,21 +933,6 @@ an agent reading its inbox must not fail because the database is busy."
   '((t :inherit font-lock-builtin-face))
   "Face for the kind label of a shared link.")
 
-(defconst rsr/agent-sessions--icon-specs
-  '((repo nerd-icons-octicon "nf-oct-repo" rsr/agent-session-repo)
-    (worktree nerd-icons-octicon "nf-oct-file_directory" font-lock-function-name-face)
-    (folder nerd-icons-mdicon "nf-md-folder_star" font-lock-function-name-face)
-    (note nerd-icons-mdicon "nf-md-note_text_outline" rsr/agent-session-note)
-    (link nerd-icons-octicon "nf-oct-link_external" rsr/agent-session-link-kind)
-    ("claude" nerd-icons-codicon "nf-cod-claude" font-lock-constant-face)
-    ("pi" nerd-icons-mdicon "nf-md-pi_box" font-lock-type-face)
-    ("codex" nerd-icons-mdicon "nf-md-code_braces" font-lock-string-face)
-    ("agy" nerd-icons-mdicon "nf-md-google" font-lock-keyword-face)
-    (agent nerd-icons-mdicon "nf-md-robot_outline" rsr/agent-session-agent))
-  "(KIND FUNCTION NAME FACE) for each line icon.
-KIND is a line kind, or an agent type string for a session row (`agent' for an
-agent not listed); FACE colors the icon.")
-
 (declare-function nerd-icons-icon-for-file "nerd-icons")
 
 (defun rsr/agent-sessions--icon (kind &optional file)
@@ -1612,11 +952,6 @@ strips a plain `face', and without its font the glyph does not render."
       (concat (propertize (substring-no-properties icon) 'font-lock-face
                           (if spec (list font (nth 3 spec)) font))
               " "))))
-
-(defconst rsr/agent-sessions--highlight-faces
-  '(rsr/agent-session-needs-attention rsr/agent-session-error
-    rsr/agent-session-file-unvisited rsr/agent-session-link-unvisited)
-  "Line faces that must keep their color over the parts' own faces.")
 
 (defun rsr/agent-sessions--dress (string face)
   "STRING with FACE as the `font-lock-face' of every part, layered with its own.
@@ -1839,13 +1174,6 @@ Items whose TIME-FN returns nil (no activity, e.g. empty worktrees) sort last."
                   (ta t)
                   (t nil))))))
 
-(defconst rsr/agent-sessions--status-rank
-  '((error . 0) (needs-attention . 1) (running . 2))
-  "Sort rank per status; anything unlisted (stopped, idle, nil) ranks last.
-Only these coarse buckets participate in ordering: a status change is a rare,
-meaningful event (a session started waiting on you), so a row moving between
-buckets carries information, whereas a row moving because a tool ran does not.")
-
 (defun rsr/agent-sessions--entry-rank (entry)
   (or (alist-get (plist-get (plist-get entry :session) :status)
                  rsr/agent-sessions--status-rank)
@@ -1857,10 +1185,6 @@ buckets carries information, whereas a row moving because a tool ran does not.")
   (let ((buf (plist-get (plist-get entry :session) :buffer)))
     (and (buffer-live-p buf)
          (buffer-local-value 'rsr/agent-session--created-at buf))))
-
-(defun rsr/agent-sessions--session-buffer-name (session)
-  (let ((buf (plist-get session :buffer)))
-    (or (and (buffer-live-p buf) (buffer-name buf)) "")))
 
 (defun rsr/agent-sessions--entry-buffer-name (entry)
   (rsr/agent-sessions--session-buffer-name (plist-get entry :session)))
@@ -1893,494 +1217,6 @@ order (e.g. for buffers with no creation stamp)."
                       (t (string< (rsr/agent-sessions--entry-buffer-name a)
                                   (rsr/agent-sessions--entry-buffer-name b))))))))))
 
-;;; Persisted user intent ---------------------------------------------------
-;;
-;; Everything else in this file is rebuilt from live buffers, but the manual
-;; order (below) and the notes (further down) record decisions the *user* made,
-;; not observed session state, so they are written to disk (see CLAUDE.md).
-;; All three live in one SQLite file: the notes, the manual order, and the
-;; session log that `R' and `rsr/agent-sessions-restore-previous' read.  The log
-;; is what forced a database — it is append-heavy, queried by recency, and
-;; grows without bound, so the old rewrite-the-whole-file-per-change approach
-;; was never going to fit it.  Notes and order moved in alongside so there is
-;; exactly one persistent thing to back up, inspect, or delete.
-;;
-;; Both of those are still cached in a hash table and read from it: the render
-;; path must never touch the database.  The database is read once on first use
-;; and written only when something actually changes.
-
-(defcustom rsr/agent-sessions-db-file
-  (expand-file-name "agent-sessions.db" user-emacs-directory)
-  "SQLite file holding the notes, the manual order, and the session log."
-  :type 'file)
-
-(defconst rsr/agent-sessions--schema-version 3)
-
-(defvar rsr/agent-sessions--db nil
-  "Open SQLite handle, or nil before the database is first used.")
-
-(defvar rsr/agent-sessions--heartbeat-timer nil
-  "Timer stamping `meta.last_seen'; see `rsr/agent-sessions--db-heartbeat'.")
-
-(defconst rsr/agent-sessions--db-schema
-  '("CREATE TABLE IF NOT EXISTS meta (
-       key   TEXT PRIMARY KEY,
-       value TEXT NOT NULL)"
-
-    ;; One row per agent session — not per terminal.  A terminal you run
-    ;; `claude' in twice produces two rows, so either can be restored.
-    "CREATE TABLE IF NOT EXISTS sessions (
-       id           INTEGER PRIMARY KEY,
-       emacs_sid    TEXT    NOT NULL,
-       agent_type   TEXT,
-       agent_sid    TEXT,
-       worktree     TEXT    NOT NULL,
-       repo         TEXT,
-       label        TEXT,
-       title        TEXT,
-       opened_at    INTEGER NOT NULL,
-       closed_at    INTEGER,
-       close_reason TEXT)"
-    "CREATE INDEX IF NOT EXISTS sessions_recent ON sessions (closed_at DESC)"
-    "CREATE INDEX IF NOT EXISTS sessions_open
-       ON sessions (emacs_sid) WHERE closed_at IS NULL"
-    "CREATE INDEX IF NOT EXISTS sessions_agent ON sessions (agent_sid)"
-
-    "CREATE TABLE IF NOT EXISTS folders (
-       id   INTEGER PRIMARY KEY,
-       repo TEXT NOT NULL,
-       name TEXT NOT NULL COLLATE NOCASE,
-       UNIQUE (repo, name))"
-    "CREATE TABLE IF NOT EXISTS session_folders (
-       agent_sid TEXT PRIMARY KEY,
-       folder_id INTEGER NOT NULL)"
-
-    "CREATE TABLE IF NOT EXISTS notes (
-       kind       TEXT NOT NULL,
-       key        TEXT NOT NULL,
-       note       TEXT NOT NULL,
-       updated_at INTEGER NOT NULL,
-       PRIMARY KEY (kind, key))"
-
-    ;; The scope columns default to '' rather than NULL on purpose: SQLite
-    ;; treats NULLs as distinct from each other in a primary key, so a NULL
-    ;; scope would make every write insert a duplicate instead of replacing.
-    ;; The workflow state a session is in (`t' in the dashboard).  Keyed like a
-    ;; note, because it is the same kind of thing: something the user chose
-    ;; about a session, which would be useless if it evaporated on restart.
-    "CREATE TABLE IF NOT EXISTS session_states (
-       kind       TEXT NOT NULL,
-       key        TEXT NOT NULL,
-       state      TEXT NOT NULL,
-       updated_at INTEGER NOT NULL,
-       PRIMARY KEY (kind, key))"
-
-    "CREATE TABLE IF NOT EXISTS order_entries (
-       kind           TEXT    NOT NULL,
-       scope_repo     TEXT    NOT NULL DEFAULT '',
-       scope_worktree TEXT    NOT NULL DEFAULT '',
-       member         TEXT    NOT NULL,
-       position       INTEGER NOT NULL,
-       PRIMARY KEY (kind, scope_repo, scope_worktree, member))"
-    "CREATE INDEX IF NOT EXISTS order_group
-       ON order_entries (kind, scope_repo, scope_worktree, position)"
-
-    ;; Files an agent handed the user to look at, keyed by the same identity a
-    ;; session's note uses.  Two timestamps, not one: `shared_at' is the first
-    ;; time a path was shared and is what orders the list, while `updated_at'
-    ;; is the latest, so an agent re-sharing a changed file can light its row
-    ;; up again without the row moving out from under the cursor.
-    ;; Mail between agents.  Filed under the same durable identity a note or a
-    ;; shared file uses, never under the terminal id it was addressed to at
-    ;; runtime: terminal ids carry this Emacs's pid and die with it, while the
-    ;; agent session id is what `R' resumes, so mail filed under it comes back
-    ;; attached to the conversation it belongs to.  Read messages are kept
-    ;; rather than deleted, the way `sessions' keeps closed rows: what the
-    ;; workers reported is the record of the run.
-    "CREATE TABLE IF NOT EXISTS mail (
-       id         TEXT PRIMARY KEY,
-       from_kind  TEXT NOT NULL,
-       from_key   TEXT NOT NULL,
-       from_label TEXT,
-       to_kind    TEXT NOT NULL,
-       to_key     TEXT NOT NULL,
-       type       TEXT NOT NULL,
-       subject    TEXT NOT NULL,
-       body       TEXT,
-       files      TEXT,
-       report     TEXT,
-       sent_at    INTEGER NOT NULL,
-       read_at    INTEGER)"
-    "CREATE INDEX IF NOT EXISTS mail_inbox ON mail (to_kind, to_key, read_at)"
-
-    "CREATE TABLE IF NOT EXISTS shared_files (
-       kind       TEXT    NOT NULL,
-       key        TEXT    NOT NULL,
-       path       TEXT    NOT NULL,
-       label      TEXT,
-       shared_at  INTEGER NOT NULL,
-       updated_at INTEGER NOT NULL,
-       visited_at INTEGER,
-       PRIMARY KEY (kind, key, path))"
-
-    ;; The two most recent copies made when an agent shared a file.  The
-    ;; contents live outside SQLite in `rsr/agent-sessions-file-snapshot-directory';
-    ;; this table only follows the same durable owner identity as the file row.
-    "CREATE TABLE IF NOT EXISTS shared_file_snapshots (
-       kind          TEXT    NOT NULL,
-       key           TEXT    NOT NULL,
-       path          TEXT    NOT NULL,
-       previous_path TEXT,
-       current_path  TEXT    NOT NULL,
-       updated_at    INTEGER NOT NULL,
-       PRIMARY KEY (kind, key, path))"
-
-    ;; External work items an agent wants to keep visible beside its shared
-    ;; files.  Each URL has its own row; retrying a registration is idempotent.
-    "CREATE TABLE IF NOT EXISTS shared_links (
-       owner_kind TEXT    NOT NULL,
-       owner_key  TEXT    NOT NULL,
-       link_kind  TEXT    NOT NULL,
-       url        TEXT    NOT NULL,
-       label      TEXT,
-       shared_at  INTEGER NOT NULL,
-       updated_at INTEGER NOT NULL,
-       visited_at INTEGER,
-       PRIMARY KEY (owner_kind, owner_key, url))"
-
-    ;; Folders a workflow stage registered for its session: the task's Plans
-    ;; folder and its code folder(s).  They are not rendered as rows; `O' on
-    ;; the dashboard opens them (agent-workflow.el).
-    "CREATE TABLE IF NOT EXISTS registered_folders (
-       owner_kind  TEXT    NOT NULL,
-       owner_key   TEXT    NOT NULL,
-       folder_kind TEXT    NOT NULL,
-       path        TEXT    NOT NULL,
-       shared_at   INTEGER NOT NULL,
-       PRIMARY KEY (owner_kind, owner_key, folder_kind, path))")
-  "Statements that bring an empty or existing database up to date.
-Schema migrations are handled by `rsr/agent-sessions--db-migrate'.")
-
-(defun rsr/agent-sessions--db-migrate (db)
-  "Migrate existing tables in DB after the additive schema is installed."
-  (when (< (string-to-number (or (caar (sqlite-select db
-                                                "SELECT value FROM meta WHERE key = 'schema_version'"))
-                                 "0")) 2)
-    (sqlite-execute db "CREATE TABLE shared_links_v2 (
-       owner_kind TEXT NOT NULL, owner_key TEXT NOT NULL,
-       link_kind TEXT NOT NULL, url TEXT NOT NULL, label TEXT,
-       shared_at INTEGER NOT NULL, updated_at INTEGER NOT NULL,
-       visited_at INTEGER, PRIMARY KEY (owner_kind, owner_key, url))")
-    (sqlite-execute db "INSERT INTO shared_links_v2 SELECT * FROM shared_links")
-    ;; Existing manual-order keys were link kinds.  Each kind had one URL.
-    (sqlite-execute db "UPDATE order_entries SET member = (
-       SELECT url FROM shared_links
-        WHERE owner_key = order_entries.scope_repo
-          AND link_kind = order_entries.member)
-       WHERE kind = 'links' AND EXISTS (
-       SELECT 1 FROM shared_links
-        WHERE owner_key = order_entries.scope_repo
-          AND link_kind = order_entries.member)")
-    (sqlite-execute db "DROP TABLE shared_links")
-    (sqlite-execute db "ALTER TABLE shared_links_v2 RENAME TO shared_links")
-    (sqlite-execute db "UPDATE meta SET value = '2' WHERE key = 'schema_version'")
-    (when (boundp 'rsr/agent-sessions--order)
-      (setq rsr/agent-sessions--order nil)))
-  (when (< (string-to-number (or (caar (sqlite-select db
-                                                "SELECT value FROM meta WHERE key = 'schema_version'"))
-                                 "0")) 3)
-    (sqlite-execute db "CREATE TABLE folders_v3 (
-       id INTEGER PRIMARY KEY, repo TEXT NOT NULL,
-       name TEXT NOT NULL COLLATE NOCASE, UNIQUE (repo, name))")
-    ;; A folder used in more than one repo becomes one folder in each repo.
-    ;; The session log records the canonical repo root for durable sessions.
-    (sqlite-execute db "INSERT OR IGNORE INTO folders_v3 (repo, name)
-       SELECT repos.repo, f.name FROM folders f CROSS JOIN (
-         SELECT DISTINCT s.repo FROM session_folders sf
-         JOIN sessions s ON s.agent_sid = sf.agent_sid
-         WHERE s.repo IS NOT NULL AND s.repo != '') repos")
-    ;; Keep unmatched and empty legacy folders available for assignment when
-    ;; a session next appears, rather than silently dropping their names.
-    (sqlite-execute db "INSERT OR IGNORE INTO folders_v3 (repo, name)
-       SELECT '', name FROM folders")
-    (sqlite-execute db "UPDATE session_folders SET folder_id = (
-       SELECT f3.id FROM folders_v3 f3
-       JOIN folders old ON old.name = f3.name COLLATE NOCASE
-       WHERE old.id = session_folders.folder_id
-         AND f3.repo = COALESCE((SELECT repo FROM sessions
-             WHERE agent_sid = session_folders.agent_sid
-               AND repo IS NOT NULL AND repo != ''
-             ORDER BY id DESC LIMIT 1), ''))")
-    (sqlite-execute db "DROP TABLE folders")
-    (sqlite-execute db "ALTER TABLE folders_v3 RENAME TO folders")
-    (sqlite-execute db "UPDATE meta SET value = '3' WHERE key = 'schema_version'")
-    (when (boundp 'rsr/agent-sessions--folders-loaded-p)
-      (setq rsr/agent-sessions--folders-loaded-p nil))))
-
-(defun rsr/agent-sessions--now () (truncate (float-time)))
-
-(defun rsr/agent-sessions--db ()
-  "Return the open database handle, creating the file on first use.
-Opening also reaps (see `rsr/agent-sessions--db-reap'), which is why every
-caller goes through here rather than touching `rsr/agent-sessions--db'."
-  (if (sqlitep rsr/agent-sessions--db)
-      rsr/agent-sessions--db
-    (let ((db (sqlite-open rsr/agent-sessions-db-file)))
-      ;; WAL so a second Emacs reading the file can't block this one; the
-      ;; timeout so that if one does write, we wait rather than signalling.
-      (sqlite-execute db "PRAGMA journal_mode=WAL")
-      (sqlite-execute db "PRAGMA busy_timeout=3000")
-      (with-sqlite-transaction db
-        (dolist (stmt rsr/agent-sessions--db-schema)
-          (sqlite-execute db stmt))
-        (sqlite-execute db "INSERT OR IGNORE INTO meta VALUES ('schema_version', ?)"
-                        (list (number-to-string rsr/agent-sessions--schema-version)))
-        (rsr/agent-sessions--db-migrate db))
-      (setq rsr/agent-sessions--db db)
-      (rsr/agent-sessions--db-reap db)
-      db)))
-
-;; Re-run the schema against an already-open handle, so *loading* this file
-;; picks up a schema addition.  `--db' migrates only when it opens the file,
-;; and the handle is cached for the life of the Emacs — so without this the
-;; documented way to develop this package (reload into the running server)
-;; leaves the new code querying a table the old connection never created,
-;; which is a flood of "no such table" rather than a clean failure.  Every
-;; statement is `IF NOT EXISTS', so re-running them costs nothing.
-(when (sqlitep rsr/agent-sessions--db)
-  (with-sqlite-transaction rsr/agent-sessions--db
-    (dolist (stmt rsr/agent-sessions--db-schema)
-      (sqlite-execute rsr/agent-sessions--db stmt))
-    (rsr/agent-sessions--db-migrate rsr/agent-sessions--db)))
-
-(defun rsr/agent-sessions--meta-get (db key)
-  (caar (sqlite-select db "SELECT value FROM meta WHERE key = ?" (list key))))
-
-(defun rsr/agent-sessions--meta-set (db key value)
-  (sqlite-execute db "INSERT INTO meta VALUES (?, ?)
-                      ON CONFLICT(key) DO UPDATE SET value = excluded.value"
-                  (list key (format "%s" value))))
-
-(defun rsr/agent-sessions--emacs-alive-p (emacs-sid)
-  "Non-nil when the Emacs that minted terminal id EMACS-SID is still running.
-Terminal ids are \"PID-COUNTER\", so the pid is read off the front.  A live
-process with that pid counts only if it is an Emacs, which keeps a reused pid
-from shielding a dead Emacs's rows forever."
-  (let ((pid (string-to-number emacs-sid)))
-    (or (= pid (emacs-pid))
-        (let ((comm (alist-get 'comm (and (> pid 0)
-                                          (process-attributes pid)))))
-          (and comm (string-match-p "emacs" (downcase comm)))))))
-
-(defun rsr/agent-sessions--db-reap (db)
-  "Close session rows that a previous Emacs left open by dying.
-This is the whole crash-detection scheme: a row still marked open belongs to
-an Emacs that never ran its `kill-emacs-hook' — unless that Emacs is still
-running.  Rows whose Emacs is alive are left alone, because any second Emacs
-that opens this file (a batch test run, most of all) would otherwise close a
-live Emacs's sessions as crashed.  Its terminals never reopen a closed row,
-so those sessions would drop out of the log for good: restore-previous would
-miss them, and killing them later could not be recorded.  The heartbeat in
-`meta' dates the death; without one we fall back to when the session opened."
-  (let ((seen (rsr/agent-sessions--meta-get db "last_seen")))
-    (dolist (row (sqlite-select db "SELECT DISTINCT emacs_sid FROM sessions
-                                     WHERE closed_at IS NULL"))
-      (unless (rsr/agent-sessions--emacs-alive-p (car row))
-        (sqlite-execute db
-                        "UPDATE sessions
-                            SET closed_at = COALESCE(?, opened_at),
-                                close_reason = 'crash'
-                          WHERE closed_at IS NULL AND emacs_sid = ?"
-                        (list (and seen (string-to-number seen))
-                              (car row)))))))
-
-(defun rsr/agent-sessions--db-heartbeat ()
-  "Record that Emacs was alive just now, so a crash can be dated.
-Deliberately a no-op until the database has been opened for some other
-reason — an Emacs with no agent sessions has nothing to date."
-  (when (sqlitep rsr/agent-sessions--db)
-    (rsr/agent-sessions--meta-set rsr/agent-sessions--db
-                                 "last_seen" (rsr/agent-sessions--now))))
-
-;;; Session log -------------------------------------------------------------
-;;
-;; A history of every agent session that has run, so one can be brought back
-;; after it is gone: `R' for one you ended yourself, and
-;; `rsr/agent-sessions-restore-previous' for the lot that went down with Emacs.
-;;
-;; This is the one thing here that records *observed session state* rather than
-;; something the user chose, which the ephemerality rule in CLAUDE.md otherwise
-;; forbids.  It earns the exception by never feeding the dashboard: rows still
-;; come only from live buffers, so nothing here can make a dead session look
-;; alive.  It is a record of what happened, including the dying.
-;;
-;; How a session's ending is classified, and why it can be:
-;;
-;;   killed      `kill-buffer-hook' fired — `k' in the dashboard, `C-x k' on
-;;               the terminal, or the shell exiting under it.
-;;   agent-exit  the agent reported `SessionEnd' but the terminal lives on.
-;;   superseded  a different agent session id appeared in the same terminal,
-;;               so the previous one had ended without us hearing.
-;;   emacs-exit  `kill-emacs-hook' fired: Emacs quit with this still running.
-;;   crash       no hook fired at all; found still-open at the next startup.
-;;
-;; The first three mean "you ended it" and are what `R' offers; the last two
-;; mean "it was taken from you" and are what restore-previous offers.  Emacs
-;; runs `kill-emacs-hook' but *not* `kill-buffer-hook' when it exits, and that
-;; asymmetry is the only reason the two can be told apart at all.
-
-(defvar-local rsr/agent-session--log-row nil
-  "Row id in the `sessions' table for this terminal's current agent session.
-On the buffer rather than looked up, because a terminal can run several agent
-sessions in turn and each gets its own row.")
-
-(defvar-local rsr/agent-session--log-state nil
-  "Last (AGENT-SID AGENT-TYPE TITLE) written for `rsr/agent-session--log-row'.
-Compared before every write so a busy session touches the database once per
-agent session instead of once per hook event.  The dashboard re-renders on
-every event; the database must stay off that path.")
-
-(defvar-local rsr/agent-session--log-ended-sid nil
-  "Agent session id this terminal has already logged the end of.
-Hook events have no delivery-order guarantee, so an informational event can
-land after `SessionEnd'.  Without this, such a straggler would open a fresh
-row and resurrect a session that has already finished.")
-
-(defun rsr/agent-sessions--log-open (buf)
-  "Insert a session-log row for BUF and remember its id on the buffer."
-  (with-current-buffer buf
-    (let* ((info (rsr/agent-sessions--buffer-repo-info buf))
-           (db (rsr/agent-sessions--db)))
-      (sqlite-execute
-       db "INSERT INTO sessions (emacs_sid, worktree, repo, label, opened_at)
-           VALUES (?, ?, ?, ?, ?)"
-       (list rsr/agent-session-id
-             (or (plist-get info :worktree-path)
-                 (rsr/agent-sessions--canonical-path default-directory))
-             (plist-get info :repo-root)
-             (plist-get info :worktree)
-             (rsr/agent-sessions--now)))
-      (setq-local rsr/agent-session--log-state nil)
-      (setq-local rsr/agent-session--log-row
-                  (caar (sqlite-select db "SELECT last_insert_rowid()"))))))
-
-(defun rsr/agent-sessions--log-close-row (row reason)
-  "Close session-log ROW with REASON, if it is still open."
-  (sqlite-execute (rsr/agent-sessions--db)
-                  "UPDATE sessions SET closed_at = ?, close_reason = ?
-                    WHERE id = ? AND closed_at IS NULL"
-                  (list (rsr/agent-sessions--now) reason row)))
-
-(defun rsr/agent-sessions--log-supersede (row)
-  "Retire ROW, whose terminal has started a *different* agent session.
-Usually that means the previous agent exited without us hearing, and the row
-is closed.  The exception is the fork transient: at `SessionStart' a
-`--fork-session' child reports its parent's id before minting its own, so ROW
-may be a copy of a session still open in another terminal.  Such a row is an
-artifact of the fork rather than a session that ever ran here, so it is
-deleted instead of being offered by `R' as a resumable duplicate.
-
-Note this reads the *log*, never the fork-detection state — see CLAUDE.md on
-why a `sid == parent-sid' test must not go anywhere near that logic."
-  (let ((db (rsr/agent-sessions--db)))
-    (if (sqlite-select db
-                       "SELECT 1 FROM sessions a
-                         WHERE a.id = ?
-                           AND EXISTS (SELECT 1 FROM sessions b
-                                        WHERE b.agent_sid = a.agent_sid
-                                          AND b.id <> a.id
-                                          AND b.closed_at IS NULL)"
-                       (list row))
-        (sqlite-execute db "DELETE FROM sessions WHERE id = ?" (list row))
-      (rsr/agent-sessions--log-close-row row "superseded"))))
-
-(defun rsr/agent-sessions--log-update (buf agent-type agent-sid)
-  "Bring BUF's session-log row in line with the hook event just processed."
-  (with-current-buffer buf
-    (let* ((title (or rsr/agent-session-title-override rsr/agent-session-title))
-           (state (list agent-sid agent-type title)))
-      (unless (or (equal state rsr/agent-session--log-state)
-                  (and agent-sid
-                       (equal agent-sid rsr/agent-session--log-ended-sid)))
-        (let ((prev-sid (car rsr/agent-session--log-state)))
-          (when (and rsr/agent-session--log-row prev-sid agent-sid
-                     (not (equal prev-sid agent-sid)))
-            (rsr/agent-sessions--log-supersede rsr/agent-session--log-row)
-            (setq-local rsr/agent-session--log-row nil))
-          (unless rsr/agent-session--log-row
-            (rsr/agent-sessions--log-open buf))
-          (sqlite-execute (rsr/agent-sessions--db)
-                          "UPDATE sessions
-                              SET agent_type = ?, agent_sid = ?, title = ?
-                            WHERE id = ?"
-                          (list agent-type agent-sid title
-                                rsr/agent-session--log-row))
-          (setq-local rsr/agent-session--log-state state))))))
-
-(defun rsr/agent-sessions--log-title (buf)
-  "Write BUF's current title to its open session-log row now.
-The log otherwise learns a title only at the next hook event, so a session
-renamed with `t' and closed before its agent reported again would be offered
-by `R' under its old name.  Does nothing until a hook has given the row an
-agent identity: an earlier rename is picked up by that first hook anyway."
-  (with-current-buffer buf
-    (when-let ((state rsr/agent-session--log-state))
-      (rsr/agent-sessions--log-update buf (nth 1 state) (car state)))))
-
-(defun rsr/agent-sessions--log-end (buf)
-  "Close BUF's current log row: its agent reported that it is exiting.
-The terminal itself lives on, and running an agent in it again opens a fresh
-row rather than reviving this one."
-  (with-current-buffer buf
-    (when rsr/agent-session--log-row
-      (rsr/agent-sessions--log-close-row rsr/agent-session--log-row "agent-exit")
-      (setq-local rsr/agent-session--log-ended-sid
-                  (car rsr/agent-session--log-state))
-      (setq-local rsr/agent-session--log-row nil)
-      (setq-local rsr/agent-session--log-state nil))))
-
-(defun rsr/agent-sessions--log-close-buffer ()
-  "Close the log rows of the terminal being killed, from `kill-buffer-hook'.
-Covers both `k' in the dashboard (which is a plain `kill-buffer') and `C-x k'
-on the terminal.  Does nothing when the database was never opened, which means
-this Emacs logged no sessions and so has none to close."
-  (when (and rsr/agent-session-id (sqlitep rsr/agent-sessions--db))
-    (sqlite-execute rsr/agent-sessions--db
-                    "UPDATE sessions SET closed_at = ?, close_reason = 'killed'
-                      WHERE emacs_sid = ? AND closed_at IS NULL"
-                    (list (rsr/agent-sessions--now) rsr/agent-session-id))))
-
-(defun rsr/agent-sessions--log-close-all ()
-  "Mark every still-open session as ended by Emacs exiting.
-Runs from `kill-emacs-hook'.  Also stamps the heartbeat, so that if this Emacs
-is *killed* mid-exit the reap still has a recent time to date the crash from."
-  (when (sqlitep rsr/agent-sessions--db)
-    (rsr/agent-sessions--db-heartbeat)
-    (sqlite-execute rsr/agent-sessions--db
-                    "UPDATE sessions
-                        SET closed_at = ?, close_reason = 'emacs-exit'
-                      WHERE closed_at IS NULL"
-                    (list (rsr/agent-sessions--now)))))
-
-;;; Manual order ------------------------------------------------------------
-;;
-;; `M-n' / `M-p' nudge the thing at point within its group, overriding the
-;; automatic order of `--build-tree' for that group only.
-
-(defvar rsr/agent-sessions--order nil
-  "Hash table SCOPE -> ordered list of item keys, or nil before first load.
-One scope per group that can be reordered: the repo list, each repo's
-folders, and each folder's sessions.  A scope is a list — (\"folders\"
-REPO-KEY) and friends — rather than a joined string, so no separator character
-can ever appear inside a path component and blur two scopes together.
-
-Item keys are stable identities rather than display labels, which change with
-a branch checkout: a canonical repo root, a canonical worktree path, and — for
-a session — its buffer name, the only session-level identity that can outlive
-a restart.  Backed by the `order_entries' table.")
-
-(defconst rsr/agent-sessions--repos-scope '("repos"))
-
 (defun rsr/agent-sessions--sessions-scope (repo-key worktree-key)
   (list "sessions" repo-key worktree-key))
 
@@ -2392,12 +1228,6 @@ a restart.  Backed by the `order_entries' table.")
 
 (defun rsr/agent-sessions--folder-key (folder)
   (format "%s" (or (plist-get folder :id) "none")))
-
-(defun rsr/agent-sessions--repo-key (repo)
-  "Manual-order key for REPO: its canonical root, else its display name."
-  (or (rsr/agent-sessions--canonical-path (plist-get repo :root))
-      (plist-get repo :name)
-      "?"))
 
 (defun rsr/agent-sessions--order-scope-row (scope)
   "Return (KIND SCOPE-REPO SCOPE-WORKTREE) for SCOPE, for use as query values.
@@ -2484,31 +1314,6 @@ than displacing anything the user placed deliberately."
                                     (lambda (a b) (< (car a) (car b)))))
                 (nreverse rest))))))
 
-;;; Notes -------------------------------------------------------------------
-;;
-;; `e' attaches a free-form, multi-line note to the repo, worktree, or session
-;; at point; it renders under that thing's heading.  Persisted for the same
-;; reason as the manual order: it is something the user wrote, not session
-;; state, so it has to outlive both the session and Emacs.
-
-(defvar rsr/agent-sessions--states nil
-  "Hash of (KIND KEY) -> workflow state string, or nil before first use.
-Loaded from `session_states' once and written through on change, like the
-notes table: the render path reads it on every row and must never query the
-database.")
-
-(defvar rsr/agent-sessions--notes nil
-  "Hash table KEY -> note string, or nil before the notes are first read.
-A KEY is (\"repo\" REPO-KEY), (\"worktree\" WORKTREE-KEY) or (\"session\" ID),
-reusing the stable identities of the manual order.  The type tag is not
-decoration: a repo's *main* worktree has the same canonical path as the repo
-itself, so an untagged key would make those two share one note.
-
-For a session, ID is the agent's own session id when it has one — that
-survives renaming the terminal buffer — and the terminal id otherwise, which is
-all a plain terminal has to be identified by.  See
-`rsr/agent-sessions--session-note-keys'.")
-
 (defun rsr/agent-sessions--notes-table ()
   "Return the notes table, loading it from the database once."
   (or rsr/agent-sessions--notes
@@ -2556,18 +1361,6 @@ with the session instead of waiting for the next share to collapse it."
             (state (rsr/agent-sessions--session-state session)))
         (when note (rsr/agent-sessions--note-set keys note))
         (when state (rsr/agent-sessions--state-set keys state))))))
-
-;;; Folders -----------------------------------------------------------------
-;; Folder names and durable session assignments are user choices.  A plain
-;; terminal keeps its choice on the buffer until an agent supplies an id.
-
-(defvar rsr/agent-sessions--folders-loaded-p nil)
-(defvar rsr/agent-sessions--folders-cache-version nil
-  "Schema version used to populate the in-memory folder cache.")
-(defvar rsr/agent-sessions--folders nil
-  "List of (:id ID :repo ROOT :name NAME) folders, loaded once from SQLite.")
-(defvar rsr/agent-sessions--folder-assignments nil
-  "Hash of agent session id to folder id, loaded with the folder list.")
 
 (defun rsr/agent-sessions--load-folders ()
   "Load folder choices once; subsequent dashboard renders use memory only."
@@ -2816,21 +1609,6 @@ one note per identity it has had."
         (sqlite-execute db "DELETE FROM notes WHERE kind = ? AND key = ?"
                         (car keys))))))
 
-(defcustom rsr/agent-sessions-states
-  '("TODO" "PLANNING" "PLAN-REVIEW" "IMPLEMENTING" "IMPL-REVIEW" "PR-OPEN"
-    "AUTOFIX" "REVIEW" "DONE" "BLOCKED" "LEARN")
-  "Workflow states a session can be in, in the order `t' cycles them.
-`t' moves a session to the next one and off the end back to no state, so the
-order is the only thing that decides how many presses a given state costs.  No
-state is a state — a session nobody has triaged should not have to claim to be
-anything.
-
-PLANNING through DONE follow the phases of the issue-workflow skill, in its
-order, so an agent running it can report where it is with `emacs-share
-state'.  The *-REVIEW states and PR-OPEN are its gates: the agent has stopped
-and the next move is the user's."
-  :type '(repeat string))
-
 (defface rsr/agent-session-state-todo '((t :inherit org-todo))
   "Face for the TODO state, borrowed from Org so it matches the agenda.")
 
@@ -3024,16 +1802,6 @@ re-edits the note point is sitting in."
   (interactive)
   (insert "\n"))
 
-(defvar rsr/agent-sessions-note-minibuffer-map
-  (let ((map (make-sparse-keymap)))
-    (set-keymap-parent map minibuffer-local-map)
-    (define-key map (kbd "C-j") #'rsr/agent-sessions-note-newline)
-    map)
-  "Keymap used while reading a note with `rsr/agent-sessions-edit-note'.
-Notes are multi-line, but `minibuffer-local-map' binds \\`C-j' to
-`exit-minibuffer' just like \\`RET', so it has to be rebound here; \\`RET'
-still accepts the note.")
-
 (defun rsr/agent-sessions-edit-note (&optional remove)
   "Attach or edit a note on the repo, worktree, or session at point.
 The note is free-form text shown under that thing's heading, foldable with TAB,
@@ -3059,64 +1827,6 @@ note by hand is tedious, since \\[kill-line] only kills the line point is on."
                   "Note saved for %s.")
                 label)))
     (_ (message "Point is not on a repo, worktree, session, file, or link."))))
-
-;;; Shared files ------------------------------------------------------------
-;;
-;; An agent that wants the user to read something runs `emacs-share file FILE
-;; ["why"]' (`bin/emacs-share-file' remains a compatibility symlink); the
-;; file then hangs under that agent's row in the dashboard, highlighted until
-;; the user opens it.  It exists because a terminal is a bad inbox: "look at
-;; /tmp/plan.md" scrolls away, and is only seen at all if you are already in
-;; that buffer.
-;;
-;; This is persisted for the same reason notes and the manual order are — it is
-;; something someone *chose* to put there, not observed session state — and it
-;; obeys the same rules: loaded into a hash table once, written on change, and
-;; never queried from the render path.
-;;
-;; Two design points worth keeping:
-;;
-;; - **A file is attached to the session's most durable identity, not to its
-;;   terminal.**  It reuses `rsr/agent-sessions--session-note-keys' verbatim: the
-;;   agent's own session id when it has one, the terminal id otherwise, reading
-;;   both and collapsing onto the first once the agent id is known.  So renaming a terminal keeps
-;;   its files, a file shared into a bare shell survives `claude' starting in
-;;   it, and a session brought back with `R' comes back with its files.  The
-;;   caller passes the *terminal* id (that is what the shell env has), and this
-;;   layer resolves it — the same split the hook path makes.
-;;
-;; - **Re-sharing a path means "I changed it, look again", not "add it twice".**
-;;   The row's `visited_at' is cleared so it lights up exactly as it did the
-;;   first time, but its `shared_at' — and therefore its position — is left
-;;   alone.  That follows the ordering rule the dashboard already lives by: a
-;;   row may move when something meaningful changes, and a re-share is not that;
-;;   a row jumping to the bottom of the list is the thing the user is trying to
-;;   aim at moving out from under them.
-;;
-;; - **Every share snapshots the file before returning to the agent.**  The
-;;   cache retains the two most recently submitted contents for that session
-;;   and path, independent of Git.  This is deliberately done in the share
-;;   path rather than when `D' is pressed: by then the live file may have been
-;;   edited again, and would no longer be the version the agent handed over.
-
-(defcustom rsr/agent-sessions-file-snapshot-directory
-  (expand-file-name ".cache/agent-sessions-file-snapshots/"
-                    user-emacs-directory)
-  "Directory containing the latest two submitted versions of shared files."
-  :type 'directory)
-
-(defvar rsr/agent-sessions--shared-files nil
-  "Hash table KEY -> list of shared-file plists, or nil before first load.
-A KEY is (\"session\" ID), exactly as in `rsr/agent-sessions--notes'.  Each
-plist is (:path P :label L :shared-at TS :updated-at TS :visited-at TS-or-nil);
-`:visited-at' nil is what makes a row render highlighted.  Backed by the
-`shared_files' table.")
-
-(defvar rsr/agent-sessions--shared-paths nil
-  "Hash set of `file-truename's of every shared file, or nil when it is stale.
-Consulted by the focus hook on every buffer switch, so it has to be a set
-lookup rather than a scan; `rsr/agent-sessions--shared-paths-invalidate' drops
-it whenever the file table changes.")
 
 (defun rsr/agent-sessions--shared-files-table ()
   "Return the shared-files table, loading it from the database once."
@@ -3443,20 +2153,6 @@ channel back, so a failure has to be reported in the value, not signalled."
       (rsr/agent-sessions--refresh-if-visible)
       (format "Shared %s" (abbreviate-file-name (expand-file-name path)))))))
 
-;;; Shared links ------------------------------------------------------------
-
-(defconst rsr/agent-sessions--link-kind-labels
-  '(("linear" . "Linear")
-    ("pr" . "PR"))
-  "Supported external link kinds and their dashboard labels.")
-
-(defvar rsr/agent-sessions--shared-links nil
-  "Hash table KEY -> list of shared-link plists, or nil before first load.
-A KEY is the same durable session identity used by notes and shared files.
-Each plist is (:kind K :url U :label L :shared-at TS :updated-at TS
-:visited-at TS-or-nil).  A session can have multiple links of each kind;
-the data is backed by the `shared_links' table.")
-
 (defun rsr/agent-sessions--shared-links-table ()
   "Return the shared-links table, loading it from the database once."
   (or rsr/agent-sessions--shared-links
@@ -3658,16 +2354,6 @@ string for `emacs-share link'."
       (rsr/agent-sessions--refresh-if-visible)
       (format "Linked %s: %s" kind url)))))
 
-;;;; Registered folders (`emacs-share folder plans|code PATH')
-
-(defvar rsr/agent-sessions--registered-folders nil
-  "Hash table (KEY . FOLDER-KIND) -> list of paths, or nil before first load.
-KEY is the durable session identity used by notes and links; FOLDER-KIND is
-\"plans\" or \"code\".  Backed by the `registered_folders' table.")
-
-(defconst rsr/agent-sessions--folder-kinds '("plans" "code")
-  "Folder kinds a session can register.")
-
 (defun rsr/agent-sessions--registered-folders-table ()
   "Return the registered-folders table, loading it from the database once."
   (or rsr/agent-sessions--registered-folders
@@ -3783,18 +2469,6 @@ Point may be on the link row or inside its note."
                 (seq-find (lambda (link)
                             (equal (plist-get link :url) url))
                           (rsr/agent-sessions--session-links session))))))))
-
-(defcustom rsr/agent-sessions-linear-org-file
-  (expand-file-name "output/linear.org" (rsr/agent-sessions--config-default "NOTES_DIR"))
-  "Org file of pulled Linear issues, one heading per issue with ID-LINEAR.
-RET on a Linear link row jumps to the issue's heading here.  nil, or a
-missing file, sends every Linear link to `rsr/agent-sessions-linear-app'."
-  :type '(choice file (const :tag "None" nil)))
-
-(defcustom rsr/agent-sessions-linear-app "/Applications/Linear.app"
-  "Linear desktop app that opens Linear links not found in Org.
-nil, or an app that is not installed, opens them with `browse-url'."
-  :type '(choice directory (const :tag "Browser" nil)))
 
 (defun rsr/agent-sessions--linear-issue-id (url)
   "Return the issue identifier, such as \"EX-5\", in Linear URL, or nil."
@@ -3960,9 +2634,6 @@ not make them learn two highlights for it.")
   "Face for the URL of an external link the user has already opened.
 Only the URL carries it, and without `link''s underline: spread over the whole
 row, the underline ran from the left edge and read as a rule between rows.")
-
-(defvar rsr/agent-sessions--attachment-width 28
-  "Name column width for file and link rows; bound per session when rendering.")
 
 (defun rsr/agent-sessions--link-kind-label (link)
   "The label naming LINK's kind on its row, e.g. `Linear'."
@@ -4276,9 +2947,6 @@ reordering still find the group."
         (set-window-start win (min wstart (point-max)) t)))
     (rsr/agent-sessions--mark-on-screen (current-buffer))))
 
-(defvar-local rsr/agent-sessions--overview-level nil
-  "Current Shift+TAB level, from 0 (repos only) to the deepest open level.")
-
 (defun rsr/agent-sessions--overview-depth (section parent-depth)
   "Return SECTION's hierarchy depth, inheriting it for auxiliary sections."
   (pcase (oref section type)
@@ -4386,12 +3054,6 @@ invalidates the worktree cache and re-reads each session's repo/branch info."
   (rsr/agent-sessions--reread-repo-info)
   (rsr/agent-sessions--refresh))
 
-(defun rsr/agent-sessions--refresh-if-visible ()
-  (let ((buf (get-buffer rsr/agent-sessions-buffer-name)))
-    (when buf
-      (with-current-buffer buf
-        (rsr/agent-sessions--refresh)))))
-
 (defun rsr/agent-sessions--on-screen-buffers ()
   "Buffers in a window of a visible frame."
   (delete-dups (mapcar #'window-buffer (window-list-1 nil 'nomini 'visible))))
@@ -4427,9 +3089,6 @@ background of its own."
                                                   (point-max)))))))
               (overlay-put row 'rsr/agent-sessions-on-screen t)
               (overlay-put row 'face 'rsr/agent-session-on-screen))))))))
-
-(defvar rsr/agent-sessions--on-screen-timer nil
-  "The pending `rsr/agent-sessions--mark-on-screen-soon' update, if any.")
 
 (defun rsr/agent-sessions--mark-on-screen-soon (&rest _)
   "Move the dashboard's on-screen mark shortly, once for a burst of changes.
@@ -5132,15 +3791,6 @@ its live session count, `empty' for none, as the dashboard hides those."
                            folders)
                  (rsr/agent-sessions--folder-create choice repo))))))
 
-(defconst rsr/agent-sessions--new-folder-candidate "+ New folder"
-  "The first entry of a repo's folder list, which creates a folder.")
-
-(defvar rsr/agent-sessions-folder-list-map
-  (let ((map (make-sparse-keymap)))
-    (define-key map (kbd "C-k") #'rsr/agent-sessions-folder-list-delete)
-    map)
-  "Keys added to the minibuffer while a repo's folder list is open.")
-
 (defun rsr/agent-sessions-folder-list-delete ()
   "Leave the folder list to delete the folder highlighted in it."
   (interactive)
@@ -5593,13 +4243,6 @@ Off, rows stay in creation order whatever their status."
   (interactive)
   (rsr/agent-sessions--goto-row 'prev #'rsr/agent-sessions--attention-p))
 
-(defun rsr/agent-sessions--enclosing-section (type)
-  "Return the innermost section of TYPE at or above point, or nil."
-  (let ((section (magit-current-section)))
-    (while (and section (not (eq (oref section type) type)))
-      (setq section (oref section parent)))
-    section))
-
 (defun rsr/agent-sessions--group-at-point ()
   "Return (SCOPE KEYS KEY) for the reorderable thing at point, or nil.
 SCOPE is its manual-order scope, KEYS the manual-order keys of every sibling
@@ -5773,25 +4416,6 @@ as the editable default so it can be tweaked before confirming."
     (unless (string-empty-p new)
       (rename-buffer new t)
       (message "Renamed to %s" new))))
-
-(defcustom rsr/agent-session-resume-commands
-  '((claude . "claude --resume %s")
-    (codex  . "codex resume %s")
-    (pi     . "pi --session %s")
-    (agy    . "agy --conversation %s"))
-  "Alist mapping AGENT-TYPE symbol to a shell command that resumes a session.
-The %s is replaced with the agent's own session id."
-  :type '(alist :key-type symbol :value-type string))
-
-(defcustom rsr/agent-session-branch-commands
-  '((claude . "claude --resume %s --fork-session")
-    (codex  . "codex fork %s")
-    (pi     . "pi --fork %s"))
-  "Alist mapping AGENT-TYPE symbol to a shell command that branches a session.
-Branching forks the conversation into a new session that shares the parent's
-history but gets its own session id (`claude --fork-session' / `codex fork').
-The %s is replaced with the parent's own session id."
-  :type '(alist :key-type symbol :value-type string))
 
 (defun rsr/agent-session--spawn (worktree-path agent-type session-id commands
                                               &optional branched-from initial-prompt)
@@ -6013,9 +4637,6 @@ rollout file exists."
               (null (file-expand-wildcards
                      (expand-file-name (format "*/*_%s.jsonl" sid) dir)))))))))
 
-(defvar rsr/agent-sessions--restore-prompt nil
-  "When non-nil, the first prompt `rsr/agent-sessions--restore-row' resumes with.")
-
 (defun rsr/agent-sessions--restore-row (row)
   "Resume the session described by ROW, or jump to it if it is already open.
 A resumed session is given `rsr/agent-sessions--restore-prompt' when set."
@@ -6038,24 +4659,11 @@ A resumed session is given `rsr/agent-sessions--restore-prompt' when set."
        (rsr/agent-session-start wt type sid rsr/agent-sessions--restore-prompt)
        row)))))
 
-;;; The `R' picker
-
-(defvar rsr/agent-sessions--restore-filter-requested nil
-  "Non-nil when the `R' picker was left to change its repo filter.")
-
 (defun rsr/agent-sessions-restore-filter-repo ()
   "Leave the `R' picker to narrow it to one repo, or to widen it again."
   (interactive)
   (setq rsr/agent-sessions--restore-filter-requested t)
   (exit-minibuffer))
-
-(defvar rsr/agent-sessions-restore-minibuffer-map
-  (let ((map (make-sparse-keymap)))
-    (define-key map (kbd "C-c C-r") #'rsr/agent-sessions-restore-filter-repo)
-    map)
-  "Keys added to the minibuffer while `rsr/agent-sessions-restore' is reading.
-Layered over whatever map the completion UI installs, so it works under the
-default minibuffer and under Vertico alike.")
 
 (defun rsr/agent-sessions--log-row-repo (row)
   "The repo name ROW is filed under in the `R' picker's repo filter.
@@ -6466,114 +5074,6 @@ Sections fold with TAB; Shift+TAB toggles overview; `F' manages folders."
 ;; inherits `button-buffer-map', whose `forward-button' shadowed
 ;; `magit-section-toggle' ("No button").  Re-point it on every load.
 (set-keymap-parent rsr/agent-sessions-mode-map magit-section-mode-map)
-
-
-;;; Orchestration ------------------------------------------------------------
-;;
-;; An agent spawning other agents and talking to them.  Everything here is
-;; reached from `bin/emacs-agent' over emacsclient, so every entry point
-;; *returns* its failures as a string: emacsclient's printed value is the
-;; agent's only channel back, exactly as for `rsr/agent-sessions-share-file'.
-;;
-;; What this deliberately is not: there are no task rows, no dependency graph
-;; and no scheduler.  The orchestrator is an agent with a context window; that
-;; context *is* the plan, and duplicating it in a table would mean keeping two
-;; plans honest.  What Emacs owns is the part an agent cannot do for itself —
-;; starting a terminal, addressing another live one, and blocking until it
-;; answers.
-
-(defcustom rsr/agent-orchestration-launch-commands
-  '((claude . "claude %m \"$(cat %b)\"")
-    (codex  . "codex %m \"$(cat %b)\"")
-    (pi     . "pi %m \"$(cat %b)\"")
-    (agy    . "agy %m -i \"$(cat %b)\""))
-  "Shell command per agent type that starts a worker on a task brief.
-Rendered with `format-spec':
-
-  %b  path of the brief file `rsr/agent-orchestration-spawn' wrote, quoted
-  %m  the model flag for this spawn, or nothing when it named no model
-      (spelled by `rsr/agent-orchestration-model-flags')
-
-The brief is read by the shell instead of being passed as a literal argument
-because it is a two-kilobyte multi-line prompt, and typing that into a terminal
-as one quoted argument is exactly the sort of line a TUI mangles.  `cat' keeps
-the typed line short whichever agent is launched, and passing the task at
-launch avoids the race that sending it afterwards would have: a TUI that is
-still starting silently drops input.
-
-A template written before `%m' existed — one bare `%s' for the brief — still
-launches; it just has nowhere to put a model, so a spawn that names one against
-that type is refused rather than quietly run on the default model."
-  :type '(alist :key-type symbol :value-type string))
-
-(defcustom rsr/agent-orchestration-model-flags
-  '((claude . "--model %s")
-    (codex  . "--model %s")
-    (pi     . "--model %s")
-    (agy    . "--model %s"))
-  "How each agent type spells \"run on this model\", with %s for the model name.
-This is what `%m' in `rsr/agent-orchestration-launch-commands' expands to when a
-spawn names a model.  A type with no entry here takes no model, and a spawn
-naming one for it is refused: guessing a flag for a CLI we know nothing about
-would produce a worker that dies on its own usage message, which reaches the
-orchestrator as a worker that simply never reports.
-
-Model *names* are passed through unchecked — they are the agent CLI\='s
-vocabulary, not ours, and a list here would be wrong within a release."
-  :type '(alist :key-type symbol :value-type string))
-
-(defcustom rsr/agent-orchestration-effort-flags
-  '((claude . "--effort %s")
-    (codex  . "-c model_reasoning_effort=%s")
-    (pi     . "--thinking %s")
-    (agy    . "--effort %s"))
-  "How each agent type spells \"run at this effort\", with %s for the level.
-It goes into `%m' after the model flag.  As with
-`rsr/agent-orchestration-model-flags', a type with no entry takes no effort and
-a spawn naming one for it is refused."
-  :type '(alist :key-type symbol :value-type string))
-
-(defcustom rsr/agent-orchestration-push-when-idle t
-  "When non-nil, automatically hand queued mail to a recipient agent.
-Codex mail uses its native session queue, whether the conversation is running
-or resting, so it never shares the human's terminal composer.  Claude mail uses
-Claude Code's queue-submit action only when its composer is known to be safe.
-Mail that arrives while the human is drafting stays unread until the human
-submits that prompt, then queues behind it.  Claude's composer safety decides
-delivery regardless of message type or stale hook status; Codex retains its
-native-queue steering policy.  `emacs-agent wait' remains the explicit way for
-an agent to collect its own mail."
-  :type 'boolean)
-
-(defcustom rsr/agent-orchestration-claude-queue-submit-key "\C-x\r"
-  "Terminal bytes bound to Claude Code's `chat:queueSubmit' action.
-The default is Claude Code's default Ctrl+X Enter chord.  Keep this synchronized
-with `~/.claude/keybindings.json' if that action is rebound."
-  :type 'string)
-
-(defconst rsr/agent-orchestration--submit-delay 0.5
-  "Seconds between pasting a message into a TUI and pressing Enter.
-The pasted block only becomes the TUI's composed input after it has processed
-it; submitting in the same breath submits an empty prompt.")
-
-(defconst rsr/agent-orchestration--native-queue-timeout 5
-  "Seconds to wait for an agent's native queue command to acknowledge mail.")
-
-(defcustom rsr/agent-orchestration-codex-empty-prompt-regexp
-  "^›[[:blank:]]+Ask Codex to do anything[[:blank:]]*$"
-  "Regexp matching Codex's empty idle composer.
-This is the one terminal state where delivering mail through the composer is
-safe even when the last hook still says the session is running.  In
-particular, Codex does not emit a Stop hook when a turn is interrupted, and
-its native queue deliberately leaves messages pending while the thread has
-that internal state."
-  :type 'regexp)
-
-(defvar rsr/agent-orchestration--brief-dir
-  (expand-file-name "emacs-agent-briefs/" temporary-file-directory)
-  "Where task briefs are written.  Kept after the worker starts, on purpose:
-it is the only record of what a worker was actually told, and it is what makes
-a launch reproducible by hand (`claude \"$(cat …)\"').")
 
 ;;;; Ids and labels
 
@@ -7298,33 +5798,6 @@ RULES
       (insert (rsr/agent-orchestration--worker-preamble coordinator-id task)))
     path))
 
-;;;; Entry points (called from `bin/emacs-agent')
-
-(defcustom rsr/agent-orchestration-trust-new-worktrees t
-  "When non-nil, register a spawn's directory as trusted with the agent first.
-Both agent CLIs stop at an interactive trust prompt the first time they run in
-a directory they have not seen (\"Do you trust the contents of this
-directory?\"), and a worker stopped there never reads its brief — so an
-orchestrator spawning into a worktree it just created would sit waiting for a
-report that cannot come.  Registering the directory up front is what makes an
-unattended spawn possible.
-
-The cost is real and worth stating: any directory an orchestrator spawns into
-becomes trusted for that agent from then on.  Set this to nil to leave both
-configs alone and approve each new directory by hand instead — `spawn' then
-says which worker is waiting on you."
-  :type 'boolean)
-
-(defcustom rsr/agent-orchestration-claude-config-file
-  (expand-file-name "~/.claude.json")
-  "Claude Code's own config, where per-directory trust is recorded."
-  :type 'file)
-
-(defcustom rsr/agent-orchestration-codex-config-file
-  (expand-file-name "~/.codex/config.toml")
-  "Codex's config, where per-directory trust is recorded."
-  :type 'file)
-
 (defun rsr/agent-orchestration--trust-claude (dir)
   "Record DIR as trusted in Claude Code's config; nil when it already was.
 Reads and rewrites through this package's own JSON helpers, so everything else
@@ -7385,19 +5858,6 @@ rather than raised: a spawn that works and warns beats a spawn that fails."
         (error (format "could not pre-trust %s for %s (%s) — the worker may be sitting at a trust prompt"
                        (abbreviate-file-name path) agent
                        (error-message-string err)))))))
-
-(defcustom rsr/agent-orchestration-codex-skills-dir
-  (expand-file-name "~/.codex/skills/")
-  "Where Codex looks for skills, in the same `<name>/SKILL.md' layout Claude uses."
-  :type 'directory)
-
-(defcustom rsr/agent-orchestration-codex-prompts-dir
-  (expand-file-name "~/.codex/prompts/")
-  "Where Codex looks for custom prompts, each usable as `/<name>'."
-  :type 'directory)
-
-(defconst rsr/agent-orchestration--skill-name "orca"
-  "Name the skill is invoked by: `/orca', or `/orca --main' to coordinate.")
 
 (defun rsr/agent-orchestration--skill-dir ()
   "The repo's top-level `skills/orca', which install.sh links for every harness."
@@ -8004,35 +6464,6 @@ out one that is already taken — or hide one that just became available."
                           ""))))
             worktrees "")))))))
 
-;;; Creating worktrees ------------------------------------------------------
-;;
-;; `Z' (Magit's worktree key) makes a worktree for a branch inside a plain folder named after the
-;; repo, next to the main checkout: REPO/<branch>/ beside REPO/<main's branch>/.
-;; A repo not yet laid out so is offered a migration first.  The repo's name
-;; is recorded in its git config, because its main checkout's folder is now
-;; a branch name (see `rsr/agent-sessions--recorded-repo-name').
-
-(defcustom rsr/agent-sessions-worktree-agent nil
-  "Optional command override for `Z', including any command-line flags.
-When nil, use `rsr/agent-sessions-default-agent'.  A prefix argument ignores
-this override and launches the alternate of the configured default agent."
-  :type '(choice (const :tag "Use default agent" nil) string))
-
-(defcustom rsr/agent-sessions-symlink-directories
-  '(("~" . 1) ("~/.claude" . 4) ("~/.codex" . 4) ("~/.pi" . 4) ("~/.agents" . 4)
-    ("~/.config" . 4) ("~/.emacs.d" . 2) ("~/.local/bin" . 1))
-  "(DIRECTORY . DEPTH) searched for symlinks into a repo about to be migrated.
-A migration moves the repo's files, which breaks every link into them."
-  :type '(alist :key-type directory :value-type integer))
-
-(defcustom rsr/agent-sessions-history-directories
-  '(("~/.claude/projects" . claude) ("~/.pi/agent/sessions" . pi))
-  "(DIRECTORY . AGENT) of agent session stores with one folder per path.
-Claude keeps a project's sessions and memory in a folder named after the
-path it ran in, and pi its sessions; a migration offers to rename those
-folders so the agents still find them at the repo's new path."
-  :type '(alist :key-type directory :value-type symbol))
-
 (defun rsr/agent-sessions--history-folder-name (agent path)
   "The folder name AGENT's history store gives PATH."
   (let ((path (directory-file-name path)))
@@ -8532,313 +6963,6 @@ does.  `q' in the help puts the window's previous buffer back."
 (define-key rsr/agent-sessions-mode-map (kbd "M-n") #'rsr/agent-sessions-move-down)
 (define-key rsr/agent-sessions-mode-map (kbd "M-p") #'rsr/agent-sessions-move-up)
 (define-key rsr/agent-sessions-mode-map (kbd "C-c C-o") #'rsr/agent-sessions-clear-manual-order)
-
-;;; Wiring our hooks into Claude Code / Codex ------------------------------
-;;
-;; Both agents read a `{"hooks": {EVENT: [GROUP ...]}}' JSON config; each GROUP
-;; is `{"hooks": [{"type":"command","command":SCRIPT,...}], ["matcher":M]}'.  We
-;; own exactly the groups whose command runs one of our forwarder scripts (by
-;; filename), so we can add/remove them idempotently while leaving every other
-;; hook (orca's, the user's) untouched.
-
-(defcustom rsr/agent-sessions-claude-settings-file
-  (expand-file-name "~/.claude/settings.json")
-  "Claude Code user settings file that `rsr/agent-sessions-install' wires."
-  :type 'file)
-
-(defcustom rsr/agent-sessions-codex-hooks-file
-  (expand-file-name "~/.codex/hooks.json")
-  "Codex hooks file that `rsr/agent-sessions-install' wires."
-  :type 'file)
-
-(defcustom rsr/agent-sessions-agy-hooks-file
-  (expand-file-name "~/.gemini/config/hooks.json")
-  "Antigravity CLI (agy) hooks file that `rsr/agent-sessions-install' wires."
-  :type 'file)
-
-(defcustom rsr/agent-sessions-pi-extension-file
-  (expand-file-name "~/.pi/agent/extensions/agent-sessions-pi-hook.ts")
-  "Where `rsr/agent-sessions-install' installs the Pi event forwarder.
-Pi has no hooks.json — extensions are plain files in this directory — so
-installation is a copy, and uninstallation a delete."
-  :type 'file)
-
-(defcustom rsr/agent-sessions-claude-hook-events
-  '("SessionStart" "SessionEnd" "UserPromptSubmit" "Stop" "StopFailure"
-    "SubagentStop" "TeammateIdle"
-    ("PreToolUse" . "*") ("PostToolUse" . "*") ("PermissionRequest" . "*"))
-  "Claude hook events to forward to the dashboard.
-Each item is either an event name, or (EVENT . MATCHER) for tool-scoped events.
-`SessionEnd' earns its place by closing the session's log row the moment the
-agent exits, so `R' can offer it back while its terminal is still sitting
-there at a shell prompt.  Codex has no equivalent event; there the end is
-noticed when the terminal dies or another session starts in it."
-  :type '(repeat (choice string (cons string string))))
-
-(defcustom rsr/agent-sessions-codex-hook-events
-  '("SessionStart" "UserPromptSubmit" "PreToolUse" "PostToolUse"
-    "PermissionRequest" "Stop")
-  "Codex hook events to forward to the dashboard."
-  :type '(repeat (choice string (cons string string))))
-
-(defconst rsr/agent-sessions--claude-hook-script "agent-sessions-claude-hook.sh")
-(defconst rsr/agent-sessions--codex-hook-script "agent-sessions-codex-hook.sh")
-(defconst rsr/agent-sessions--pi-hook-script "agent-sessions-pi-hook.ts")
-(defconst rsr/agent-sessions--agy-hook-script "agent-sessions-agy-hook.sh")
-
-(defcustom rsr/agent-sessions-agy-hook-events
-  '("SessionStart" "PreInvocation" ("PostToolUse" . "*") "Stop")
-  "agy hook events to forward to the dashboard.
-Each item is an event name, or (EVENT . MATCHER) for tool-scoped events."
-  :type '(repeat (choice string (cons string string))))
-
-(defconst rsr/agent-sessions--agy-hook-name "agent-sessions"
-  "Our named hook in agy's hooks.json, beside other tools' (orca's).")
-
-(defun rsr/agent-sessions--read-json (file)
-  "Parse FILE as JSON into hash-tables + lists, or an empty object if absent.
-Signals a `user-error' (rather than clobbering) if FILE holds invalid JSON."
-  (if (file-exists-p file)
-      (condition-case err
-          (with-temp-buffer
-            (insert-file-contents file)
-            (goto-char (point-min))
-            ;; Arrays as vectors (not lists): native `json-serialize' treats a
-            ;; Lisp list as an alist/plist object, so JSON arrays must round-trip
-            ;; as vectors to come back out as arrays.
-            (json-parse-buffer :object-type 'hash-table :array-type 'array
-                               :null-object :null :false-object :false))
-        (error (user-error "agent-sessions: %s is not valid JSON (%s); left untouched"
-                           file (error-message-string err))))
-    (make-hash-table :test 'equal)))
-
-(defun rsr/agent-sessions--write-json (file obj)
-  "Write OBJ to FILE as pretty-printed JSON, backing up any existing FILE.
-`json-serialize' returns a *unibyte* string of UTF-8 bytes.  Inserted as-is,
-every non-ASCII character becomes a run of raw bytes, and `json-pretty-print-
-buffer' then re-encodes each of those as literal `\\302\\267' escape text —
-so a round-trip silently rewrites `·' as four visible characters, and does it
-to every em dash and accent in the file.  Decoding first is what makes the
-round-trip lossless."
-  (make-directory (file-name-directory file) t)
-  (when (file-exists-p file)
-    (copy-file file (concat file ".bak") t))
-  (let ((coding-system-for-write 'utf-8))
-    (with-temp-file file
-      (insert (decode-coding-string
-               (json-serialize obj :null-object :null :false-object :false)
-               'utf-8))
-      (json-pretty-print-buffer))))
-
-(defun rsr/agent-sessions--our-group-p (group script)
-  "Non-nil if hook GROUP runs our SCRIPT (matched by basename)."
-  (let ((cmds (and (hash-table-p group) (gethash "hooks" group)))
-        (name (regexp-quote (file-name-nondirectory script))))
-    (and (vectorp cmds)
-         (seq-some (lambda (h)
-                     (let ((c (and (hash-table-p h) (gethash "command" h))))
-                       (and (stringp c) (string-match-p name c))))
-                   cmds))))
-
-(defun rsr/agent-sessions--make-group (script matcher)
-  "Build a hook GROUP hash-table running SCRIPT, with optional MATCHER."
-  (let ((cmd (make-hash-table :test 'equal))
-        (grp (make-hash-table :test 'equal)))
-    (puthash "type" "command" cmd)
-    (puthash "command" script cmd)
-    (puthash "timeout" 10 cmd)
-    (when matcher (puthash "matcher" matcher grp))
-    (puthash "hooks" (vector cmd) grp)
-    grp))
-
-(defun rsr/agent-sessions--strip-hooks (events-map script)
-  "Remove our SCRIPT groups from EVENTS-MAP, dropping events left empty.
-Returns t when anything was removed."
-  (let (changed drop)
-    (maphash
-     (lambda (event groups)
-       (let* ((orig (if (vectorp groups) (append groups nil) nil))
-              (kept (seq-remove (lambda (g) (rsr/agent-sessions--our-group-p g script))
-                                orig)))
-         (unless (= (length kept) (length orig)) (setq changed t))
-         (if kept (puthash event (vconcat kept) events-map)
-           (push event drop))))
-     events-map)
-    (dolist (event drop) (remhash event events-map))
-    changed))
-
-(defun rsr/agent-sessions--claude-hook-command (script)
-  "SCRIPT as Claude runs it: through the checkout link when that leads here.
-install.sh links ~/.customize-agents/repo to this checkout; naming
-SCRIPT through it as `\"$HOME/...\"' (Claude runs a hook command in a
-shell) keeps a home path out of a settings.json that is a tracked file, and
-keeps the hook valid when the checkout moves.  The double quotes keep a
-home with a space in it one word.  Otherwise SCRIPT itself, shell-quoted."
-  (let* ((link "~/.customize-agents/repo/")
-         (root (and (file-directory-p link) (file-truename link)))
-         (true (file-truename script)))
-    (if (and root (string-prefix-p root true))
-        (concat "\"$HOME/.customize-agents/repo/"
-                (substring true (length root)) "\"")
-      (shell-quote-argument script))))
-
-(defun rsr/agent-sessions--wire (file events script)
-  "Add SCRIPT hook groups for EVENTS into FILE's `hooks' map, idempotently.
-Strips any stale groups of ours first (so re-running after moving the package
-or editing the event list self-heals), then appends fresh ones."
-  (let* ((root (rsr/agent-sessions--read-json file))
-         (hooks (let ((h (gethash "hooks" root)))
-                  (if (hash-table-p h) h (make-hash-table :test 'equal)))))
-    (rsr/agent-sessions--strip-hooks hooks script)
-    (dolist (ev events)
-      (let* ((event (if (consp ev) (car ev) ev))
-             (matcher (and (consp ev) (cdr ev)))
-             (existing (gethash event hooks))
-             (base (if (vectorp existing) existing [])))
-        (puthash event
-                 (vconcat base (vector (rsr/agent-sessions--make-group script matcher)))
-                 hooks)))
-    (puthash "hooks" hooks root)
-    (rsr/agent-sessions--write-json file root)))
-
-(defun rsr/agent-sessions--unwire (file script)
-  "Remove our SCRIPT hook groups from FILE, leaving other hooks intact.
-Returns t if FILE was changed."
-  (when (file-exists-p file)
-    (let* ((root (rsr/agent-sessions--read-json file))
-           (hooks (gethash "hooks" root)))
-      (when (and (hash-table-p hooks)
-                 (rsr/agent-sessions--strip-hooks hooks script))
-        (if (zerop (hash-table-count hooks))
-            (remhash "hooks" root)
-          (puthash "hooks" hooks root))
-        (rsr/agent-sessions--write-json file root)
-        t))))
-
-(defun rsr/agent-sessions--wire-pi (script)
-  "Install the Pi extension SCRIPT into `rsr/agent-sessions-pi-extension-file'.
-Pi has no hooks config to edit; extensions are whole files in
-`~/.pi/agent/extensions/', so wiring is a fresh copy — re-running after
-editing the source self-heals."
-  (make-directory (file-name-directory rsr/agent-sessions-pi-extension-file) t)
-  (copy-file script rsr/agent-sessions-pi-extension-file t))
-
-(defun rsr/agent-sessions--wire-agy (script)
-  "Set our named hook in `rsr/agent-sessions-agy-hooks-file' to run SCRIPT.
-agy's hooks.json maps hook names to their events, so ours is one entry,
-replaced whole on every run; an event's handlers are listed directly, and a
-tool event's are wrapped in a matcher group.  SCRIPT gets the event name as
-its argument because agy's payload does not carry it."
-  (let ((root (rsr/agent-sessions--read-json rsr/agent-sessions-agy-hooks-file))
-        (spec (make-hash-table :test 'equal)))
-    (dolist (ev rsr/agent-sessions-agy-hook-events)
-      (let* ((event (if (consp ev) (car ev) ev))
-             (handler (make-hash-table :test 'equal)))
-        (puthash "type" "command" handler)
-        (puthash "command" (format "%s %s" (shell-quote-argument script) event) handler)
-        (puthash "timeout" 10 handler)
-        (puthash event
-                 (if (consp ev)
-                     (let ((group (make-hash-table :test 'equal)))
-                       (puthash "matcher" (cdr ev) group)
-                       (puthash "hooks" (vector handler) group)
-                       (vector group))
-                   (vector handler))
-                 spec)))
-    (puthash rsr/agent-sessions--agy-hook-name spec root)
-    (rsr/agent-sessions--write-json rsr/agent-sessions-agy-hooks-file root)))
-
-(defun rsr/agent-sessions--unwire-agy ()
-  "Remove our named hook from agy's hooks.json.  Returns t if it was there."
-  (let ((file rsr/agent-sessions-agy-hooks-file))
-    (when (file-exists-p file)
-      (let ((root (rsr/agent-sessions--read-json file)))
-        (when (gethash rsr/agent-sessions--agy-hook-name root)
-          (remhash rsr/agent-sessions--agy-hook-name root)
-          (rsr/agent-sessions--write-json file root)
-          t)))))
-
-(defun rsr/agent-sessions--unwire-pi ()
-  "Remove the installed Pi extension.  Returns t if anything was removed."
-  (let ((file rsr/agent-sessions-pi-extension-file))
-    (when (file-exists-p file)
-      (delete-file file)
-      t)))
-
-;;;###autoload
-(defun rsr/agent-sessions-install (&optional force)
-  "Wire this package's hooks into Claude Code, Codex, Pi and agy.
-So a `claude'/`codex'/`pi'/`agy' run in any Emacs terminal reports to the dashboard,
-without depending on any external tool (e.g. orca).  Idempotent — re-run any
-time: after installing a second agent, moving this package, changing the hook
-event lists, or removing orca.  Only touches hook entries pointing at this
-package's own forwarder scripts; other hooks are left as-is.
-
-Wires Claude when `~/.claude' exists, Codex when `~/.codex' exists, Pi
-when `~/.pi' exists, and agy when `~/.gemini' exists; with a prefix arg (FORCE)
-wires all regardless,
-creating the config as needed.  Also starts the Emacs server, which the
-hooks need to reach us."
-  (interactive "P")
-  (let ((claude-script (expand-file-name rsr/agent-sessions--claude-hook-script
-                                         rsr/agent-sessions--dir))
-        (codex-script (expand-file-name rsr/agent-sessions--codex-hook-script
-                                        rsr/agent-sessions--dir))
-        (pi-script (expand-file-name rsr/agent-sessions--pi-hook-script
-                                     rsr/agent-sessions--dir))
-        (agy-script (expand-file-name rsr/agent-sessions--agy-hook-script
-                                      rsr/agent-sessions--dir))
-        done)
-    (dolist (s (list claude-script codex-script pi-script agy-script))
-      (if (file-exists-p s)
-          (set-file-modes s #o755)
-        (error "agent-sessions: missing hook script %s" s)))
-    (when (or force (file-directory-p
-                     (file-name-directory rsr/agent-sessions-claude-settings-file)))
-      (rsr/agent-sessions--wire rsr/agent-sessions-claude-settings-file
-                               rsr/agent-sessions-claude-hook-events
-                               (rsr/agent-sessions--claude-hook-command claude-script))
-      (push "Claude" done))
-    (when (or force (file-directory-p
-                     (file-name-directory rsr/agent-sessions-codex-hooks-file)))
-      (rsr/agent-sessions--wire rsr/agent-sessions-codex-hooks-file
-                               rsr/agent-sessions-codex-hook-events
-                               (shell-quote-argument codex-script))
-      (push "Codex" done))
-    (when (or force (file-directory-p "~/.pi"))
-      (rsr/agent-sessions--wire-pi pi-script)
-      (push "Pi" done))
-    (when (or force (file-directory-p "~/.gemini"))
-      (rsr/agent-sessions--wire-agy agy-script)
-      (push "agy" done))
-    (unless (server-running-p) (server-start))
-    (if done
-        (message "agent-sessions: wired %s (server running)"
-                 (string-join (nreverse done) " + "))
-      (message "agent-sessions: none of ~/.claude, ~/.codex, ~/.pi, ~/.gemini found; use `C-u M-x rsr/agent-sessions-install' to force"))))
-
-;;;###autoload
-(defun rsr/agent-sessions-uninstall ()
-  "Remove this package's hooks from Claude Code, Codex, Pi and agy config.
-Leaves every other hook (orca's, yours) intact, and leaves the forwarder
-scripts on disk.  Safe to run whether or not `rsr/agent-sessions-install' ran."
-  (interactive)
-  (let ((changed (delq nil
-                       (list (and (rsr/agent-sessions--unwire
-                                   rsr/agent-sessions-claude-settings-file
-                                   rsr/agent-sessions--claude-hook-script)
-                                  "Claude")
-                             (and (rsr/agent-sessions--unwire
-                                   rsr/agent-sessions-codex-hooks-file
-                                   rsr/agent-sessions--codex-hook-script)
-                                  "Codex")
-                             (and (rsr/agent-sessions--unwire-pi)
-                                  "Pi")
-                             (and (rsr/agent-sessions--unwire-agy)
-                                  "agy")))))
-    (message (if changed
-                 (format "agent-sessions: unhooked from %s" (string-join changed " + "))
-               "agent-sessions: nothing to remove"))))
 
 ;;;###autoload
 (defun rsr/agent-session-setup ()
