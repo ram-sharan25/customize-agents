@@ -799,15 +799,31 @@ An empty source workspace ends.  No attachments pass up during a move."
                          (list name))))
 
 (defun rsr/agent-workspace--history-clear (name)
-  "Delete the history of NAME without affecting any live workspace."
-  (let ((db (rsr/agent-sessions--db)))
+  "Delete the history of NAME without affecting any live workspace.
+Its heading note and manual-order places go too: a workspace id is reused by
+the next one made, which must not inherit them."
+  (let* ((db (rsr/agent-sessions--db))
+         (ids (mapcar (lambda (row) (number-to-string (car row)))
+                      (sqlite-select db "SELECT id FROM workspaces
+                                          WHERE name = ? AND ended_at IS NOT NULL"
+                                     (list name)))))
     (with-sqlite-transaction db
       (dolist (table (list "attachments" rsr/agent-workspace--folders-table))
         (sqlite-execute db (format "DELETE FROM %s WHERE workspace_id IN
                                    (SELECT id FROM workspaces WHERE name = ? AND ended_at IS NOT NULL)"
                                   table)
                         (list name)))
-      (sqlite-execute db "DELETE FROM workspaces WHERE name = ? AND ended_at IS NOT NULL" (list name)))))
+      (dolist (id ids)
+        (sqlite-execute db "DELETE FROM notes WHERE kind = 'workspace' AND key = ?" (list id))
+        (sqlite-execute db "DELETE FROM order_entries
+                             WHERE (kind = 'workspaces' AND member = ?)
+                                OR (kind IN ('folders', 'folder-sessions', 'sessions')
+                                    AND scope_repo = ?)"
+                        (list id id)))
+      (sqlite-execute db "DELETE FROM workspaces WHERE name = ? AND ended_at IS NOT NULL" (list name)))
+    ;; Both are read once and kept in memory; read them again.
+    (setq rsr/agent-sessions--notes nil
+          rsr/agent-sessions--order nil)))
 
 (defun rsr/agent-workspace--session-key (session)
   "Return the most durable membership key for SESSION, or nil if unidentifiable.

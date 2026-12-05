@@ -163,6 +163,53 @@
                        (sqlite-select db (format "SELECT workspace_id FROM %s"
                                                  rsr/agent-workspace--folders-table))))))))
 
+(ert-deftest rsr/agent-workspace-store-history-clear-leaves-no-note-for-a-reused-id ()
+  "A workspace made after a history clear does not inherit the old one's note or place."
+  (rsr/agent-workspace-test--with-db
+    (let* ((db (rsr/agent-sessions--db))
+           (keep (rsr/agent-workspace--create "Keep"))
+           (old (rsr/agent-workspace--create "Old"))
+           (old-key (rsr/agent-sessions--workspace-key (list :id old)))
+           (keep-key (rsr/agent-sessions--workspace-key (list :id keep)))
+           (rsr/agent-sessions--notes nil)
+           (rsr/agent-sessions--order nil))
+      (rsr/agent-sessions--note-set (list (list "workspace" old-key)) "OLD TASK NOTE")
+      (rsr/agent-sessions--note-set (list (list "workspace" keep-key)) "keep this note")
+      (rsr/agent-sessions--order-write-group rsr/agent-sessions--workspaces-scope nil
+                                             (list old-key keep-key))
+      (rsr/agent-sessions--order-write-group (rsr/agent-sessions--folders-scope old) nil
+                                             (list "7" "8"))
+      (rsr/agent-sessions--order-write-group (rsr/agent-sessions--folder-sessions-scope old 7) nil
+                                             (list "buf"))
+      (rsr/agent-sessions--order-write-group (rsr/agent-sessions--folders-scope keep) nil
+                                             (list "9"))
+      (rsr/agent-workspace--end old)
+      ;; Ending keeps the note with the workspace's history.
+      (should (equal "OLD TASK NOTE"
+                     (gethash (list "workspace" old-key) (rsr/agent-sessions--notes-table))))
+      (rsr/agent-workspace--history-clear "Old")
+      (let ((fresh (rsr/agent-workspace--create "Fresh")))
+        (should (= old fresh))
+        (should-not (gethash (list "workspace" old-key) (rsr/agent-sessions--notes-table)))
+        (should (equal '(("workspace" "keep this note"))
+                       (list (list (caar (sqlite-select db "SELECT kind FROM notes"))
+                                   (caar (sqlite-select db "SELECT note FROM notes"))))))
+        (should (equal (list keep-key)
+                       (cl-remove old-key
+                                  (gethash rsr/agent-sessions--workspaces-scope
+                                           (rsr/agent-sessions--order-table))
+                                  :test #'equal)))
+        (should-not (member old-key
+                            (gethash rsr/agent-sessions--workspaces-scope
+                                     (rsr/agent-sessions--order-table))))
+        (should-not (gethash (rsr/agent-sessions--folders-scope fresh)
+                             (rsr/agent-sessions--order-table)))
+        (should-not (gethash (rsr/agent-sessions--folder-sessions-scope fresh 7)
+                             (rsr/agent-sessions--order-table)))
+        (should (equal '(("folders" 1))
+                       (sqlite-select db "SELECT kind, COUNT(*) FROM order_entries
+                                           WHERE kind = 'folders'")))))))
+
 ;;;; Current workspace and creation
 
 (ert-deftest rsr/agent-workspace-current-switches-and-restores ()

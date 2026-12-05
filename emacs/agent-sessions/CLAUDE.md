@@ -1251,7 +1251,9 @@ that run meanwhile would otherwise take it.
 end removes membership. Exited or lost terminals remain rows until removed;
 `C-x k` with `n` just detaches. The model passes the removed member's things
 up to its folder or workspace and keeps unread inbox items unread. The last
-row ends the workspace; its folders and items remain in history, and Emacs
+row ends the workspace; its folders, items and heading note remain in history
+(clearing a name's history deletes them, with the workspace's manual-order
+places: workspace ids are reused, so a later workspace must not inherit them), and Emacs
 returns to the most recently used live workspace. Moving a terminal instead
 carries its items and can end an empty source without passing anything up.
 A merge onto a session that already has a row (a known agent resumed in a
