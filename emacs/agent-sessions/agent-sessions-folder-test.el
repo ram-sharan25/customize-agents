@@ -8,6 +8,8 @@
   (declare (indent 0))
   `(let* ((rsr/agent-sessions-db-file (make-temp-file "agent-folders-"))
           (rsr/agent-sessions--db nil)
+          (rsr/agent-workspace-current nil)
+          (rsr/agent-workspace--current-name nil)
           (rsr/agent-sessions--folders-loaded-p nil)
           (rsr/agent-sessions--folders-cache-version nil)
           (rsr/agent-sessions--folders nil)
@@ -596,9 +598,11 @@ reattaches, each giving it a new dashboard id."
                           :agent-session-id "filed"))
            (entries (list (list :id "filed" :title "Filed task"
                                 :session session)))
-           targets assigned prompts)
+           targets assigned prompts
+           (current (rsr/agent-workspace--create "Another current workspace")))
       (unwind-protect
           (progn
+            (rsr/agent-workspace--set-current current)
             (puthash "filed" session rsr/agent-sessions)
             (rsr/agent-sessions--folder-set session (plist-get folder :id))
             (with-current-buffer dashboard
@@ -610,9 +614,10 @@ reattaches, each giving it a new dashboard id."
                         ((symbol-function 'rsr/agent-sessions--create-terminal)
                          (lambda (dir &rest _)
                            (push dir targets)
+                           (push (plist-get rsr/agent-workspace--landing-override :folder-id) assigned)
+                           (should (plist-get rsr/agent-sessions--open-options :silent))
+                           (should (eql current rsr/agent-workspace-current))
                            (generate-new-buffer " *created*")))
-                        ((symbol-function 'rsr/agent-sessions--folder-set)
-                         (lambda (_ id) (push id assigned)))
                         ((symbol-function 'completing-read)
                          (lambda (prompt &rest _) (push prompt prompts) "Tasks"))
                         ((symbol-function 'rsr/agent-sessions--refresh-if-visible)
@@ -719,40 +724,36 @@ reattaches, each giving it a new dashboard id."
         (delete-directory root t)
         (delete-directory side t)))))
 
-(ert-deftest rsr/folders-keel-agent-asks-folder-outside-dashboard ()
-  "`C-c i i' away from the dashboard asks for a folder; in it, reads point."
+(ert-deftest rsr/folders-keel-agent-uses-current-outside-dashboard ()
+  "`C-c i i' outside the dashboard uses current, without a folder prompt."
   (rsr/folder-test-with-db
     (let* ((root (make-temp-file "repo-cii-" t))
            (repo (rsr/agent-sessions--canonical-path root))
-           (folder (rsr/agent-sessions--folder-create "Tasks" (rsr/agent-workspace--for-home repo)))
+           (workspace (rsr/agent-workspace--for-home repo))
            (created (generate-new-buffer " *cii-created*"))
-           at-point assigned sent prompts)
+           at-point assigned sent)
+      (rsr/agent-workspace--set-current workspace)
       (unwind-protect
           (cl-letf (((symbol-function 'rsr/agent-sessions--create-terminal)
-                     (lambda (&rest _) created))
+                     (lambda (&rest _)
+                       (setq assigned rsr/agent-workspace--landing-override)
+                       created))
                     ((symbol-function 'rsr/agent-sessions--new-terminal-at-point)
                      (lambda () (push t at-point) created))
-                    ((symbol-function 'rsr/agent-sessions--terminal-session)
-                     (lambda (buf) (list :buffer buf :repo-root root)))
                     ((symbol-function 'rsr/agent-sessions--terminal-send)
                      (lambda (_ program) (push program sent)))
-                    ((symbol-function 'rsr/agent-sessions--folder-set)
-                     (lambda (_ id) (push id assigned)))
-                    ((symbol-function 'completing-read)
-                     (lambda (prompt &rest _) (push prompt prompts) "Tasks"))
+                    ((symbol-function 'completing-read) (lambda (&rest _) (ert-fail "asked")))
                     ((symbol-function 'rsr/agent-sessions--refresh-if-visible)
                      #'ignore))
             (with-temp-buffer
               (rsr/agent-keel-agent "claude"))
-            (should (equal (list (plist-get folder :id)) assigned))
-            (should (equal '("Folder for the new agent: ") prompts))
+            (should (equal (list :workspace-id workspace) assigned))
             (should-not at-point)
             (with-temp-buffer
               (rsr/agent-sessions-mode)
               (rsr/agent-keel-agent "claude"))
             ;; In the dashboard `+''s placement ran instead of the prompt.
             (should (equal '(t) at-point))
-            (should (equal 1 (length prompts)))
             (should (equal '("claude" "claude") sent)))
         (kill-buffer created)
         (delete-directory root t)))))

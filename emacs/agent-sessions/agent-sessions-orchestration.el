@@ -802,8 +802,14 @@ stray worktree or branch behind."
              ;; must not be rearranged by a background action.  The buffer and
              ;; its process outlive the restored configuration.
              (buf (save-window-excursion
-                    (let ((rsr/agent-sessions--extra-terminal-env
-                           (list "EMACS_AGENT_ROLE=worker"
+                    (let* ((default-directory dir)
+                           (rsr/agent-workspace--landing-override
+                            (rsr/agent-workspace--landing-for
+                             (rsr/agent-workspace--session-key coordinator) nil))
+                           (rsr/agent-sessions--open-options '(:silent t))
+                           (rsr/agent-workspace--restoring t)
+                           (rsr/agent-sessions--extra-terminal-env
+                            (list "EMACS_AGENT_ROLE=worker"
                                  (format "EMACS_AGENT_COORDINATOR=%s" coordinator-id)
                                  (format "EMACS_AGENT_TASK_BRIEF=%s" brief))))
                       (rsr/agent-sessions--create-terminal
@@ -838,9 +844,10 @@ session always opens under keel.
 
 PARENT-ID, when non-empty, is the terminal id of the session this one is a
 child of: the row nests under it and the child learns it as
-`EMACS_AGENT_PARENT'.  SESSION, when non-empty, is the keel group to open
-in; otherwise a child takes its parent's group, a top-level session its
-opener's, and anything else the group of CWD.  CWD is the working directory, NAME the window name, ATTACH a
+`EMACS_AGENT_PARENT'.  A child joins its parent's workspace and folder;
+otherwise use the opener's placement or the current workspace.  SESSION is
+accepted for launcher compatibility; keel groups use workspace names.
+CWD is the working directory, NAME the window name, ATTACH a
 file to show under the new row (labelled ATTACH-LABEL, default \"brief\"),
 TITLE the row's title, COMMAND the shell line that starts the agent and ENV
 its extra `VAR=VALUE' entries, one per line.  DETACHED is accepted for the
@@ -851,11 +858,11 @@ opened from a dashboard session: the new session starts in that session's
 folder, as a fork starts in its parent's, without being nested under it.
 Returns \"Opened KEEL-ID TERMINAL-ID\" on success; failures are returned as
 text because emacsclient's printed value is the script's only channel back."
+  (ignore session) ; Retained for older launchers.
   (let* ((parent-id (and parent-id (not (string-empty-p parent-id)) parent-id))
          (parent (and parent-id (rsr/agent-sessions--session-for-id parent-id)))
-         (opener (and opener-id (not (string-empty-p opener-id)) (null parent)
+         (opener (and opener-id (not (string-empty-p opener-id))
                       (rsr/agent-sessions--session-for-id opener-id)))
-         (session (and session (not (string-empty-p session)) session))
          (cwd (and cwd (not (string-empty-p cwd))
                    (file-name-as-directory (expand-file-name cwd))))
          (attach (and attach (not (string-empty-p attach)) (expand-file-name attach)))
@@ -873,11 +880,13 @@ text because emacsclient's printed value is the script's only channel back."
       "Refusing to open a session with an empty command")
      (t
       (let ((buf (save-window-excursion
-                   (let ((rsr/agent-sessions-terminal 'keel)
-                         (rsr/agent-keel--group-override
-                          (or session
-                              (and parent (rsr/agent-keel--group-of-session parent))
-                              (and opener (rsr/agent-keel--group-of-session opener))))
+                   (let* ((default-directory cwd)
+                          (rsr/agent-sessions-terminal 'keel)
+                          (rsr/agent-workspace--landing-override
+                           (rsr/agent-workspace--landing-for
+                            (and parent (rsr/agent-workspace--session-key parent))
+                            (and opener (rsr/agent-workspace--session-key opener))))
+                          (rsr/agent-workspace--restoring t)
                          (rsr/agent-sessions--open-options
                           (list :name name :silent t))
                          (rsr/agent-sessions--extra-terminal-env
@@ -898,13 +907,6 @@ text because emacsclient's printed value is the script's only channel back."
                 (setq-local rsr/agent-session--branched-from
                             (cons parent-sid
                                   (rsr/agent-sessions--session-short-label parent))))
-              ;; The opener's folder is a default the first hook persists
-              ;; (`rsr/agent-sessions--folder-hydrate') only when the new
-              ;; session lands in the folder's repo.
-              (when-let* ((folder (and opener
-                                       (rsr/agent-sessions--folder-for-session
-                                        opener))))
-                (setq-local rsr/agent-session--folder-id folder))
               (when title
                 (setq-local rsr/agent-session-title-override title)))
             ;; The brief is what the session was told; it belongs under its

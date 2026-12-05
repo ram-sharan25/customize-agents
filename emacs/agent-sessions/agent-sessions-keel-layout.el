@@ -22,13 +22,14 @@
 (declare-function rsr/agent-sessions--checkout "agent-sessions")
 (declare-function rsr/agent-sessions--terminal-send "agent-sessions")
 (declare-function rsr/agent-sessions--new-terminal-at-point "agent-sessions")
-(declare-function rsr/agent-sessions--ask-folder-for "agent-sessions")
 (declare-function rsr/agent-sessions-select-agent "agent-sessions")
 (declare-function rsr/agent-sessions--restore-row "agent-sessions")
 (declare-function rsr/agent-sessions--buffer-for-agent-session "agent-sessions")
 (declare-function rsr/agent-sessions--display-buffer-here "agent-sessions")
 (declare-function rsr/agent-sessions--row-locations "agent-sessions")
 (declare-function rsr/agent-workspace--before-jump "agent-workspace")
+(declare-function rsr/agent-workspace--landing-interactive "agent-workspace")
+(defvar rsr/agent-workspace--landing-override)
 (declare-function ghostel "ghostel")
 (declare-function ghostel-send-key "ghostel")
 (declare-function magit-list-repos "magit-repos")
@@ -527,8 +528,12 @@ on screen to take its place; a pane alone keeps its window."
       default-directory))
 
 (defun rsr/agent-keel--open-shell (dir group)
-  "Open a silent shell in DIR for GROUP and return its pane."
+  "Open a silent shell in DIR from the user's current level and return its pane.
+GROUP is the legacy keel group, used only without the workspace model."
   (let ((rsr/agent-keel--group-override group)
+        (rsr/agent-workspace--landing-override
+         (or rsr/agent-workspace--landing-override
+             (rsr/agent-workspace--landing-interactive)))
         (rsr/agent-sessions--open-options '(:silent t)))
     (rsr/agent-sessions--create-terminal dir)))
 
@@ -682,7 +687,9 @@ A project shows its repository's terminal used last, or a new shell there."
 With PLAIN, open a plain ghostel shell instead."
   (interactive "P")
   (if plain
-      (ghostel)
+      (let ((rsr/agent-workspace--landing-override (rsr/agent-workspace--landing-interactive)))
+        (rsr/agent-workspace--before-jump)
+        (ghostel))
     (let ((group (if (rsr/agent-sessions--checkout default-directory)
                      (rsr/agent-keel-group-of default-directory)
                    (completing-read "Repository: " (rsr/agent-keel--groups)))))
@@ -693,14 +700,13 @@ With PLAIN, open a plain ghostel shell instead."
   "Open a tracked terminal under keel and run PROGRAM in it."
   (require 'agent-sessions)
   (let* ((rsr/agent-sessions-terminal 'keel)
+         (rsr/agent-workspace--landing-override (rsr/agent-workspace--landing-interactive))
          (dashboard (derived-mode-p 'rsr/agent-sessions-mode))
          (buf (if dashboard
                   (or (rsr/agent-sessions--new-terminal-at-point)
                       (user-error "No worktree at point"))
                 (rsr/agent-sessions--create-terminal default-directory))))
     (rsr/agent-sessions--terminal-send buf program)
-    (unless dashboard
-      (rsr/agent-sessions--ask-folder-for buf))
     buf))
 
 ;;;###autoload

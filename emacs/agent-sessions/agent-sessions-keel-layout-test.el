@@ -25,6 +25,9 @@
     (rsr/agent-keel-test--replayed (list buf))
     (let ((rsr/agent-keel--group-override group))
       (rsr/agent-keel--register buf id))
+    (let ((workspace (or (plist-get (rsr/agent-workspace--by-name group) :id)
+                         (rsr/agent-workspace--create group))))
+      (rsr/agent-workspace--member-set (rsr/agent-keel--owner-key id) workspace))
     (rsr/agent-keel--record buf)
     buf))
 

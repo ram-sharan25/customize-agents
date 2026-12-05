@@ -323,6 +323,7 @@ backend, and tears everything down (panes, server, directory, database)."
           (rsr/agent-workspace--state-before nil)
           (rsr/agent-workspace--state-frame nil)
           (rsr/agent-workspace--state-workspace nil)
+          (rsr/agent-workspace--arrival-selection nil)
           (rsr/agent-workspace--screen-timer nil)
           (rsr/agent-sessions--folders-loaded-p nil)
           (rsr/agent-sessions--folder-assignments nil)
@@ -1387,7 +1388,6 @@ fake's terminal, \"t1\" by default."
                (owner-parent (buffer-local-value 'rsr/agent-keel--id parent))
                (before (window-buffer (selected-window)))
                result child child-id)
-          (with-current-buffer parent (setq rsr/agent-keel--group "repo"))
           (setq result
                 (rsr/agent-sessions-launch-spawn
                  parent-id "" repo "review-plan" "" "review-plan: x" "claude -n x"
@@ -1409,7 +1409,8 @@ fake's terminal, \"t1\" by default."
                      (lambda () (= 2 (length (rsr/agent-keel-test--input-frames oid))))))
             (should (equal (rsr/agent-keel-test--input-frames oid)
                            '("claude -n x" "\r"))))
-          (should (equal (buffer-local-value 'rsr/agent-keel--group child) "repo"))
+          (should (equal (buffer-local-value 'rsr/agent-keel--group child)
+                         (buffer-local-value 'rsr/agent-keel--group parent)))
           (should (eq (window-buffer (selected-window)) before)))))))
 
 ;; The backend-independent contracts of `rsr/agent-sessions-launch-spawn':
@@ -1438,6 +1439,7 @@ the shared-file tables.  The parent is opened by hand, so the
            (puthash parent-id (list :buffer parent :agent-type "claude"
                                     :agent-session-id "parent-sid" :status 'stopped)
                     rsr/agent-sessions)
+           (rsr/agent-sessions--adopt-agent-id (gethash parent-id rsr/agent-sessions))
            (unwind-protect (progn ,@body)
              (remhash parent-id rsr/agent-sessions)))))))
 
@@ -1496,16 +1498,42 @@ the shared-file tables.  The parent is opened by hand, so the
   "A top-level session opened from a dashboard session takes that session's
 folder as its default, and is still not nested under it."
   (rsr/agent-keel-test--with-launch
-    (cl-letf (((symbol-function 'rsr/agent-sessions--folder-for-session)
-               (lambda (session) (and (eq (plist-get session :buffer) parent) 7))))
-      (let* ((child (rsr/agent-keel-test--launched
-                     (rsr/agent-sessions-launch-spawn
-                      "" "" work "implement-plan" "" "" "claude" ""
-                      nil "brief" parent-id)))
-             (start (car (last (rsr/agent-keel-test--starts)))))
-        (should-not (rsr/agent-keel-test--parent-env start))
-        (should-not (buffer-local-value 'rsr/agent-session--branched-from child))
-        (should (equal (buffer-local-value 'rsr/agent-session--folder-id child) 7))))))
+    (let* ((workspace (plist-get (rsr/agent-workspace--buffer-member parent) :workspace-id))
+           (folder (plist-get (rsr/agent-sessions--folder-create "Opener folder" workspace) :id))
+           (_ (rsr/agent-workspace--member-set "parent-sid" workspace folder))
+           (child (rsr/agent-keel-test--launched
+                   (rsr/agent-sessions-launch-spawn
+                    "" "" work "implement-plan" "" "" "claude" ""
+                    nil "brief" parent-id)))
+           (start (car (last (rsr/agent-keel-test--starts)))))
+      (should-not (rsr/agent-keel-test--parent-env start))
+      (should-not (buffer-local-value 'rsr/agent-session--branched-from child))
+      (should (eql folder (plist-get (rsr/agent-workspace--buffer-member child) :folder-id))))))
+
+(ert-deftest rsr/agent-workspace-landing-worker-follows-parent-not-cursor ()
+  (rsr/agent-keel-test--with-launch
+    (let* ((parent-ws (rsr/agent-workspace--create "Parent's work"))
+           (cursor-ws (rsr/agent-workspace--create "Cursor's work"))
+           (current (rsr/agent-workspace--create "Current work"))
+           (folder (plist-get (rsr/agent-sessions--folder-create "Parent folder" parent-ws) :id))
+           (cursor (let ((rsr/agent-workspace--landing-override (list :workspace-id cursor-ws))
+                         (rsr/agent-sessions--open-options '(:silent t)))
+                     (rsr/agent-sessions--create-terminal work))))
+      (rsr/agent-workspace--member-set "parent-sid" parent-ws folder)
+      (rsr/agent-workspace--set-current current)
+      (save-window-excursion
+        (set-window-buffer (selected-window) cursor)
+        (let* ((screen (current-window-configuration))
+               (child (rsr/agent-keel-test--launched
+                       (rsr/agent-sessions-launch-spawn
+                        parent-id "legacy group" work "x" "" "" "claude" "")))
+               (member (rsr/agent-workspace--buffer-member child)))
+          (should (= parent-ws (plist-get member :workspace-id)))
+          (should (= folder (plist-get member :folder-id)))
+          (should (equal "Parent's work" (buffer-local-value 'rsr/agent-keel--group child)))
+          (should (eql rsr/agent-workspace-current current))
+          (should (compare-window-configurations screen (current-window-configuration)))
+          (should-not (get-buffer-window child)))))))
 
 (ert-deftest rsr/agent-keel-launch-spawn-refuses-bad-requests ()
   (rsr/agent-keel-test--with-launch

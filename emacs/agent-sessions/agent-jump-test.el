@@ -20,6 +20,8 @@ and the `attachments' columns it started with: the jump adds no migration."
   `(let* ((db-file (make-temp-file "agent-jump-test-"))
           (rsr/agent-sessions-db-file db-file)
           (rsr/agent-sessions--db nil)
+          (rsr/agent-workspace-current nil)
+          (rsr/agent-workspace--current-name nil)
           (rsr/agent-sessions--shared-links nil)
           (rsr/agent-sessions--registered-folders nil)
           (rsr/agent-sessions--folders-loaded-p nil)
@@ -874,26 +876,28 @@ Its row stays a member of the folder until it is removed."
 
 ;;;; A new terminal
 
+(defvar rsr/agent-jump-test--cursor-id nil)
+
 (defmacro rsr/agent-jump-test--new-terminal (dir &rest body)
   "Run `rsr/agent-jump-new-terminal' from DIR, then BODY.
 `created' is the directory the terminal opened in and `shown' how it was
-shown; `filed' is (REPO-ROOT FOLDER-ID) when it joined a folder."
+shown; `filed' is the placement passed to the constructor."
   (declare (indent 1) (debug t))
   `(let ((term (generate-new-buffer " *jump-new*")) created shown filed silent)
      (unwind-protect
          (cl-letf (((symbol-function 'rsr/agent-sessions--create-terminal)
                     (lambda (d &rest _)
                       (setq created d
-                            silent (plist-get rsr/agent-sessions--open-options :silent))
+                            silent (plist-get rsr/agent-sessions--open-options :silent)
+                            filed rsr/agent-workspace--landing-override)
                       term))
                    ((symbol-function 'rsr/agent-sessions--show-terminal)
                     (lambda (buf &rest _)
                       (setq shown (list buf (car display-buffer-overriding-action)))))
-                   ((symbol-function 'rsr/agent-sessions--folder-set)
-                    (lambda (session id) (setq filed (list (plist-get session :repo-root) id))))
                    ((symbol-function 'rsr/agent-sessions--refresh-if-visible) #'ignore))
            (with-temp-buffer
              (setq default-directory ,dir)
+             (setq-local rsr/agent-session-id rsr/agent-jump-test--cursor-id)
              (rsr/agent-jump-new-terminal))
            ,@body)
        (kill-buffer term))))
@@ -902,35 +906,34 @@ shown; `filed' is (REPO-ROOT FOLDER-ID) when it joined a folder."
   (rsr/agent-jump-test--with-db
     (rsr/agent-jump-test--with-dirs (w)
       (let* ((w (rsr/agent-jump-test--checkout w))
-             (f (plist-get (rsr/agent-sessions--folder-create "F" (rsr/agent-workspace--for-home w)) :id)))
+             (workspace (rsr/agent-workspace--for-home w))
+             (f (plist-get (rsr/agent-sessions--folder-create "F" workspace) :id))
+             (rsr/agent-jump-test--cursor-id "s1"))
         (make-directory (expand-file-name "sub" w))
-        (rsr/agent-jump-test--closed "s1" w f)
-        (rsr/agent-jump-test--register "s1" "code" w)
+        (rsr/agent-workspace--member-set "s1" workspace f)
         (cl-letf (((symbol-function 'completing-read) (lambda (&rest _) (ert-fail "asked"))))
           (rsr/agent-jump-test--new-terminal (expand-file-name "sub/" w)
             (should (equal w created))
             (should silent)
             (should (equal (list term '(display-buffer-in-direction)) shown))
-            (should (equal (list w f) filed))))))))
+            (should (= workspace (plist-get filed :workspace-id)))
+            (should (= f (plist-get filed :folder-id)))))))))
 
-(ert-deftest rsr/agent-jump-new-terminal-asks-between-folders ()
+(ert-deftest rsr/agent-jump-new-terminal-from-file-uses-current-without-asking ()
   (rsr/agent-jump-test--with-db
     (rsr/agent-jump-test--with-dirs (w)
       (let* ((w (rsr/agent-jump-test--checkout w))
              (f (plist-get (rsr/agent-sessions--folder-create "F" (rsr/agent-workspace--for-home w)) :id))
              (g (plist-get (rsr/agent-sessions--folder-create "G" (rsr/agent-workspace--for-home w)) :id))
-             offered)
+             (current (rsr/agent-workspace--create "Unrelated current")))
         (rsr/agent-jump-test--closed "s1" w f)
         (rsr/agent-jump-test--closed "s2" w g)
         (rsr/agent-jump-test--register "s1" "code" w)
         (rsr/agent-jump-test--register "s2" "code" w)
-        (cl-letf (((symbol-function 'completing-read)
-                   (lambda (_prompt names &rest _)
-                     (setq offered (sort (mapcar #'car names) #'string<))
-                     "G")))
+        (rsr/agent-workspace--set-current current)
+        (cl-letf (((symbol-function 'completing-read) (lambda (&rest _) (ert-fail "asked"))))
           (rsr/agent-jump-test--new-terminal w
-            (should (equal '("F" "G") offered))
-            (should (equal (list w g) filed))))))))
+            (should (equal (list :workspace-id current) filed))))))))
 
 (ert-deftest rsr/agent-jump-new-terminal-with-no-folder ()
   "A checkout no session registered, and a directory outside git: no folder."

@@ -16,6 +16,7 @@
           (rsr/agent-workspace--state-before nil)
           (rsr/agent-workspace--state-frame nil)
           (rsr/agent-workspace--state-workspace nil)
+          (rsr/agent-workspace--arrival-selection nil)
           (rsr/agent-workspace--screen-timer nil))
      (unwind-protect (progn ,@body)
        (when rsr/agent-workspace--screen-timer
@@ -231,6 +232,34 @@
                   (should (equal "Other repo" (plist-get (rsr/agent-workspace--get other-id) :name)))
                   (should (equal (list other root) opened))))))
         (mapc #'kill-buffer buffers)))))
+
+(ert-deftest rsr/agent-workspace-landing-window-change-saves-old-screen ()
+  (rsr/agent-workspace-test--with-db
+    (let ((a (rsr/agent-workspace--create "First"))
+          (b (rsr/agent-workspace--create "Second"))
+          (shell (generate-new-buffer " *landing-shell*"))
+          (note (generate-new-buffer " *landing-note*")))
+      (unwind-protect
+          (save-window-excursion
+            (delete-other-windows)
+            (with-current-buffer shell (setq-local rsr/agent-session-id "landing-test"))
+            (rsr/agent-workspace--member-set "landing-test" b)
+            (set-window-buffer (selected-window) note)
+            (rsr/agent-workspace--set-current a)
+            (rsr/agent-workspace--track)
+            (let ((saved (rsr/agent-workspace--screen-capture)))
+              (set-window-buffer (selected-window) shell)
+              (rsr/agent-workspace--on-window-change (selected-frame))
+              (should (eql b rsr/agent-workspace-current))
+              (should (equal saved (rsr/agent-workspace--screen a)))
+              (should (eq shell (window-buffer)))
+              (set-window-buffer (selected-window) note)
+              (rsr/agent-workspace--on-window-change (selected-frame))
+              (should (eql b rsr/agent-workspace-current))
+              (rsr/agent-workspace--switch-to a)
+              (should (eq note (window-buffer)))))
+        (kill-buffer shell)
+        (kill-buffer note)))))
 
 ;;;; The schema and the changeover from schema 3
 

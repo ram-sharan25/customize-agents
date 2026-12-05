@@ -63,6 +63,9 @@
 (defvar rsr/agent-sessions-db-file)
 (defvar rsr/agent-sessions--db)
 (defvar rsr/agent-sessions--open-options)
+(declare-function rsr/agent-workspace--register-terminal "agent-workspace")
+(defvar rsr/agent-workspace--resume-key nil)
+(declare-function rsr/agent-workspace--before-jump "agent-workspace")
 (defvar rsr/agent-sessions--restore-prompt)
 (defvar server-socket-dir)
 (defvar server-name)
@@ -583,9 +586,16 @@ the owner has none for it, the shell starts fresh.  Returns the pane."
     (unless buf
       (user-error "keel: the owner at %s is not reachable" rsr/agent-keel-socket))
     (rsr/agent-keel--register buf id)
+    (when (fboundp 'rsr/agent-workspace--register-terminal)
+      (when (and rsr/agent-keel--seed (not rsr/agent-workspace--resume-key))
+        (rsr/agent-sessions--rekey-session
+         (rsr/agent-keel--owner-key rsr/agent-keel--seed) (rsr/agent-keel--owner-key id)))
+      (rsr/agent-workspace--register-terminal buf))
     (rsr/agent-sessions--log-open buf)
     (rsr/agent-keel--record buf)
     (unless (plist-get rsr/agent-sessions--open-options :silent)
+      (when (fboundp 'rsr/agent-workspace--before-jump)
+        (rsr/agent-workspace--before-jump))
       (rsr/agent-keel-show buf))
     (rsr/agent-sessions--refresh-if-visible)
     buf))
@@ -669,7 +679,7 @@ pane's durable key; a pane's is its owner's id, which a reattach keeps."
       (puthash previous-id buf rsr/agent-session-id->buffer)
       (when rsr/agent-keel--id
         (rsr/agent-sessions--rekey-session
-         previous-id (concat "keel:" rsr/agent-keel--id))))
+         previous-id (rsr/agent-keel--owner-key rsr/agent-keel--id))))
     (add-hook 'kill-buffer-hook #'rsr/agent-session--cleanup nil t)
     (add-hook 'kill-buffer-hook #'rsr/agent-keel--on-kill nil t)))
 
@@ -854,6 +864,8 @@ to it."
               (rsr/agent-sessions--log-update buf (plist-get row :agent-type) agent-sid)
               (rsr/agent-sessions--folder-hydrate buf agent-sid)
               (rsr/agent-orchestration--hydrate id))
+            (when (fboundp 'rsr/agent-workspace--register-terminal)
+              (rsr/agent-workspace--register-terminal buf))
             (rsr/agent-keel--supersede-own-rows (plist-get row :emacs-sid) buf)
             (rsr/agent-keel--record buf info)
             (push buf made)))))

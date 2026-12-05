@@ -140,6 +140,8 @@ the keel adoption at startup, and starting the Emacs server
   (rsr/agent-workspace--load-current)
   (add-to-list 'global-mode-string '(:eval (rsr/agent-workspace-mode-line)) t)
   (add-hook 'window-configuration-change-hook #'rsr/agent-workspace--track)
+  (add-hook 'window-selection-change-functions #'rsr/agent-workspace--on-window-change)
+  (add-hook 'window-buffer-change-functions #'rsr/agent-workspace--on-window-change)
   (add-hook 'kill-emacs-hook #'rsr/agent-workspace--flush-screen)
   ;; Record that sessions still running at exit were *not* closed by the user.
   ;; This is the half of the close-detection scheme that runs when Emacs goes

@@ -1239,6 +1239,15 @@ from SQLite and installs one mode-line entry; redisplay reads a cached name.
 and shell. `rsr/agent-workspace-from-repo` resolves a linked worktree to its
 main checkout and reuses a live workspace with that home.
 
+**Placement is decided before showing a new terminal.** User keys use the
+member or folder at point, else current. A worker takes its parent's workspace
+and folder; a launcher without a parent uses its opener, then current. A
+background start does not change the selected window. A terminal discovered
+by a hook joins current, or the first workspace named after its directory.
+Selecting another workspace's terminal lands there without restoring its
+layout. Selecting a file never lands. Keel's group label comes from the
+terminal's workspace, not its current checkout.
+
 **A workspace screen includes the whole selected frame.** The workspace
 model tracks the current and previous window states and saves the current
 one after a short delay, on a package jump, and at shutdown. A workspace
@@ -1260,9 +1269,9 @@ reports its id, keel reattaches a pane, `R` restarts a lost row),
 `--session-folder-paths`, `--detach-*`, `--set-*visited`, the `--shared-*-table`
 caches and `--folder-for-session` keep their signatures and return shapes
 over the new store, and the dashboard still groups by repository, a folder's
-`:repo` being its workspace's home. Until a new session lands by the
-workspace rules, the first thing written for one makes it a member of its
-repository's workspace (`rsr/agent-workspace--ensure-member`, `--for-home`).
+`:repo` being its workspace's home. Historical records without a terminal
+can still reach the repository adapter (`rsr/agent-workspace--ensure-member`,
+`--for-home`); starting a live terminal uses the placement rules above.
 The caches the dashboard draws from are dropped by every write to the store
 (`rsr/agent-attachments--changed`), so the render path still never queries.
 

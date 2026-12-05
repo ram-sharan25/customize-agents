@@ -563,8 +563,16 @@ is `rsr/agent-sessions-terminal'.  File the terminal using the bound workspace
 placement, or the background rule; this constructor never uses point."
   (let* ((base (or name (file-name-nondirectory (directory-file-name dir))))
          (bufname (format "%s-%s" base rsr/agent-sessions-terminal))
-         (buf (rsr/agent-sessions--terminal-open dir bufname)))
-    (when (buffer-live-p buf)
+         (silent (plist-get rsr/agent-sessions--open-options :silent))
+         (rsr/agent-workspace--restoring (or rsr/agent-workspace--restoring silent))
+         (buf (if (and silent (not (eq rsr/agent-sessions-terminal 'keel)))
+                  (save-window-excursion (rsr/agent-sessions--terminal-open dir bufname))
+                (unless (or silent (eq rsr/agent-sessions-terminal 'keel))
+                  (rsr/agent-workspace--before-jump))
+                (rsr/agent-sessions--terminal-open dir bufname))))
+    ;; Keel registers before showing or persisting the pane.  Other backends
+    ;; return the newly opened buffer here.
+    (when (and (buffer-live-p buf) (not (rsr/agent-keel-pane-p buf)))
       (let ((default-directory (file-name-as-directory (expand-file-name dir))))
         (rsr/agent-workspace--register-terminal buf)))
     buf))
@@ -629,10 +637,8 @@ The terminal joins the folder of the row or folder heading at point;
 on a repo heading it asks which folder.  The worktree is the row's; on a
 folder heading, the one its sessions share, asked for only when they span
 several or ASK is non-nil; on a repo heading, asked for when it has several."
-  (let* ((row (rsr/agent-sessions--enclosing-section 'rsr/agent-session-row))
-         (row-session (and row (rsr/agent-sessions--session-for-id
-                                (oref row value))))
-         (row-buf (plist-get row-session :buffer))
+  (let* ((placement (rsr/agent-workspace--landing-interactive))
+         (row (rsr/agent-sessions--enclosing-section 'rsr/agent-session-row))
          (ctx (rsr/agent-sessions--context-at-point))
          (folder-section (rsr/agent-sessions--enclosing-section
                           'rsr/agent-session-folder))
@@ -640,8 +646,10 @@ several or ASK is non-nil; on a repo heading, asked for when it has several."
                         'rsr/agent-session-repo))
          (repo (and repo-section (oref repo-section value)))
          (repo-root (plist-get repo :root))
-         (worktrees (and (not row) repo-root
-                         (rsr/agent-sessions--all-worktrees repo-root)))
+         (workspace (and placement (rsr/agent-workspace--get (plist-get placement :workspace-id))))
+         (worktrees (and (not row) (or repo-root (plist-get workspace :home))
+                         (rsr/agent-sessions--all-worktrees
+                          (or repo-root (plist-get workspace :home)))))
          (folder-worktrees (and folder-section worktrees (not ask)
                                 (rsr/agent-sessions--section-worktrees
                                  folder-section worktrees)))
@@ -657,43 +665,27 @@ several or ASK is non-nil; on a repo heading, asked for when it has several."
                               (seq-find (lambda (wt)
                                           (equal choice (plist-get wt :label)))
                                         worktrees)))))
-         (dir (or (plist-get selected :path) (plist-get ctx :path)))
+         (dir (or (plist-get selected :path) (plist-get ctx :path)
+                  (and workspace (or (plist-get workspace :home) "~/"))))
          (name (or (plist-get selected :label) (plist-get ctx :name))))
     (if (or (null dir) (not (file-directory-p dir)))
         (progn (message "No worktree at point.") nil)
-      (let* ((folder-id
-              (cond (row-session
-                     ;; Judged against the heading's repo: an agent outside
-                     ;; git listed under it carries its own directory.
-                     (rsr/agent-sessions--folder-for-session
-                      (plist-put (copy-sequence row-session)
-                                 :repo-root repo-root)))
-                    (folder-section (oref folder-section value))
-                    (repo-root
-                     (plist-get (rsr/agent-sessions--read-folder
-                                 (rsr/agent-sessions--canonical-path repo-root)
-                                 "Folder for the new agent: ")
-                                :id))))
-             (buf (rsr/agent-sessions--create-terminal dir name)))
-        (when folder-id
-          (rsr/agent-sessions--folder-set
-           (list :buffer buf :repo-root repo-root) folder-id)
-          (rsr/agent-sessions--refresh-if-visible))
-        buf))))
-
-(defun rsr/agent-sessions--ask-folder-for (buf)
-  "Ask which folder of BUF's repo the new terminal BUF joins, and file it.
-For a terminal opened outside the dashboard, where there is no point to read
-the folder from.  The repo is the one the dashboard lists BUF under."
-  (let* ((session (rsr/agent-sessions--terminal-session buf))
-         (repo (rsr/agent-sessions--canonical-path
-                (rsr/agent-sessions--session-repo session))))
-    (when repo
-      (when-let ((folder (rsr/agent-sessions--read-folder
-                          repo "Folder for the new agent: ")))
-        (rsr/agent-sessions--folder-set (list :buffer buf :repo-root repo)
-                                        (plist-get folder :id))
-        (rsr/agent-sessions--refresh-if-visible)))))
+      (let* (;; The old repository heading still offers its folder picker.
+             ;; Workspace headings use their own unfiled level directly.
+             (folder (and repo-root (not row) (not folder-section)
+                          (rsr/agent-sessions--read-folder repo-root "Folder for the new agent: ")))
+             (rsr/agent-workspace--landing-override
+              (if (plist-get folder :id)
+                  (list :workspace-id (plist-get folder :workspace-id) :folder-id (plist-get folder :id))
+                placement))
+             (target (plist-get rsr/agent-workspace--landing-override :workspace-id))
+             ;; Opening from another workspace's row must not select its shell.
+             (rsr/agent-sessions--open-options
+              (if (and target rsr/agent-workspace-current
+                       (not (eql target rsr/agent-workspace-current)))
+                  (plist-put (copy-sequence rsr/agent-sessions--open-options) :silent t)
+                rsr/agent-sessions--open-options)))
+        (rsr/agent-sessions--create-terminal dir name)))))
 
 ;;;###autoload
 (defun rsr/agent-session-switch-or-new ()
@@ -703,7 +695,8 @@ worktree; choosing nothing (empty input) opens a new vterm in the project
 root, like `+' in the dashboard.  With no sessions at all, goes straight to
 creating one."
   (interactive)
-  (let* ((root (or (ignore-errors (project-root (project-current)))
+  (let* ((rsr/agent-workspace--landing-override (rsr/agent-workspace--landing-interactive))
+         (root (or (ignore-errors (project-root (project-current)))
                    default-directory))
          (sessions
           (seq-filter
@@ -786,9 +779,10 @@ buffer."
 AGENT-TYPE is a symbol such as `claude' or `codex'.  This is the target of
 the `elisp:' links produced by `org-store-link' on a session row.  When
 INITIAL-PROMPT is non-nil, submit it as the resumed session's first prompt."
-  (let ((buf (rsr/agent-session--spawn
-              worktree-path agent-type session-id
-              rsr/agent-session-resume-commands nil initial-prompt)))
+  (let* ((rsr/agent-workspace--resume-key session-id)
+         (buf (rsr/agent-session--spawn
+               worktree-path agent-type session-id
+               rsr/agent-session-resume-commands nil initial-prompt)))
     (when (buffer-live-p buf)
       (with-current-buffer buf
         (setq-local rsr/agent-session--resuming-session-id session-id)))

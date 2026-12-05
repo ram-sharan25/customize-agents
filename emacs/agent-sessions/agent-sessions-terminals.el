@@ -10,6 +10,19 @@
 
 (declare-function rsr/agent-sessions--set-visited "agent-sessions-shared")
 (declare-function rsr/agent-sessions--shared-path-p "agent-sessions-shared")
+(declare-function rsr/agent-workspace--register-terminal "agent-workspace")
+
+(defun rsr/agent-sessions--register-native-terminal (buf id)
+  "Give the native backend's new BUF its terminal ID and membership."
+  (puthash id buf rsr/agent-session-id->buffer)
+  (with-current-buffer buf
+    (setq-local rsr/agent-session-id id)
+    (setq-local rsr/agent-session--created-at (current-time))
+    (add-hook 'kill-buffer-hook #'rsr/agent-session--cleanup nil t))
+  (rsr/agent-sessions--log-open buf)
+  (when (fboundp 'rsr/agent-workspace--register-terminal)
+    (rsr/agent-workspace--register-terminal buf))
+  (rsr/agent-sessions--refresh-if-visible))
 
 (defun rsr/agent-session--cleanup ()
   ;; A keel pane detached on purpose keeps its log row open and its identity
@@ -30,14 +43,7 @@
          (vterm-environment (append (rsr/agent-sessions--terminal-environment id)
                                     vterm-environment))
          (buf (funcall orig-fun pop-to-buf-fun arg)))
-    (when (buffer-live-p buf)
-      (puthash id buf rsr/agent-session-id->buffer)
-      (with-current-buffer buf
-        (setq-local rsr/agent-session-id id)
-        (setq-local rsr/agent-session--created-at (current-time))
-        (add-hook 'kill-buffer-hook #'rsr/agent-session--cleanup nil t))
-      (rsr/agent-sessions--log-open buf)
-      (rsr/agent-sessions--refresh-if-visible))
+    (when (buffer-live-p buf) (rsr/agent-sessions--register-native-terminal buf id))
     buf))
 
 (defun rsr/agent-sessions--capture-title (title)
@@ -53,14 +59,7 @@ registers the resulting buffer."
           (append (rsr/agent-sessions--terminal-environment id)
                   process-environment))
          (buf (funcall orig-fun program arg display-fn)))
-    (when (buffer-live-p buf)
-      (puthash id buf rsr/agent-session-id->buffer)
-      (with-current-buffer buf
-        (setq-local rsr/agent-session-id id)
-        (setq-local rsr/agent-session--created-at (current-time))
-        (add-hook 'kill-buffer-hook #'rsr/agent-session--cleanup nil t))
-      (rsr/agent-sessions--log-open buf)
-      (rsr/agent-sessions--refresh-if-visible))
+    (when (buffer-live-p buf) (rsr/agent-sessions--register-native-terminal buf id))
     buf))
 
 ;; eat's default title handler is `ignore', so instead capture the title by
@@ -79,14 +78,7 @@ environment at spawn, so binding it here reaches the shell the same way
          (ghostel-environment (append (rsr/agent-sessions--terminal-environment id)
                                       ghostel-environment))
          (buf (apply orig-fun args)))
-    (when (buffer-live-p buf)
-      (puthash id buf rsr/agent-session-id->buffer)
-      (with-current-buffer buf
-        (setq-local rsr/agent-session-id id)
-        (setq-local rsr/agent-session--created-at (current-time))
-        (add-hook 'kill-buffer-hook #'rsr/agent-session--cleanup nil t))
-      (rsr/agent-sessions--log-open buf)
-      (rsr/agent-sessions--refresh-if-visible))
+    (when (buffer-live-p buf) (rsr/agent-sessions--register-native-terminal buf id))
     buf))
 
 (defun rsr/agent-session--clear-attention-on-focus ()

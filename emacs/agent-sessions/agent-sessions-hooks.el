@@ -304,18 +304,13 @@ to the terminal that actually owns the event."
                        :worktree-path (plist-get info :worktree-path)
                        :branched-from branched-from)
                  rsr/agent-sessions)
-        ;; A fork starts in its parent's folder.  Only on the first event, the
-        ;; same moment parentage is decided, so it stays a default rather than
-        ;; a rule the user's later choice has to fight.
-        (unless existing
-          (rsr/agent-sessions--folder-inherit
-           buf branched-from
-           (rsr/agent-sessions--canonical-path (plist-get info :repo-root))))
-        (rsr/agent-sessions--folder-hydrate buf agent-session-id)
         (when (and agent-session-id
-                   (not (and existing (plist-get existing :agent-session-id))))
-          (rsr/agent-sessions--adopt-agent-id
-           (gethash session-id rsr/agent-sessions)))
+                   (not (equal agent-session-id (plist-get existing :agent-session-id))))
+          (rsr/agent-sessions--adopt-agent-id (gethash session-id rsr/agent-sessions)))
+        ;; A hook never reads point.  Reuse the terminal's stored placement,
+        ;; or file one started outside our launchers by the background rule.
+        (let ((rsr/agent-workspace--landing-override nil))
+          (rsr/agent-workspace--register-terminal buf))
         ;; Keep the restore log in step.  `SessionEnd' is the agent telling us
         ;; it is going away while its terminal stays; every other event just
         ;; describes a session that is still running.  Note this deliberately

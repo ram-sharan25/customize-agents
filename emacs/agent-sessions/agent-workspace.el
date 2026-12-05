@@ -191,6 +191,11 @@
 (defvar rsr/agent-workspace--state-workspace nil)
 (defvar rsr/agent-workspace--screen-timer nil)
 (defvar rsr/agent-workspace--restoring nil)
+(defvar rsr/agent-workspace--arrival-selection nil
+  "The selected window and buffer after an explicit switch or restore.
+Deferred window hooks must not treat that selection as a direct landing.")
+(defvar rsr/agent-workspace--resume-key nil
+  "The agent identity that the terminal being opened will resume.")
 
 (defun rsr/agent-workspace--screen-capture (&optional frame)
   "Capture FRAME's writable screen, naming file buffers by path and panes by id."
@@ -229,6 +234,8 @@
   (setq rsr/agent-workspace--state-before nil
         rsr/agent-workspace--state-workspace id
         rsr/agent-workspace--state-frame (or frame (selected-frame))
+        rsr/agent-workspace--arrival-selection
+        (let ((win (frame-selected-window frame))) (cons win (window-buffer win)))
         rsr/agent-workspace--state-now (and id (rsr/agent-workspace--screen-capture frame))))
 
 (defun rsr/agent-workspace--flush-screen ()
@@ -263,8 +270,41 @@
 (defun rsr/agent-workspace--before-jump ()
   "Save the current workspace's screen before a jump changes the windows."
   (unless rsr/agent-workspace--restoring
+    (setq rsr/agent-workspace--arrival-selection nil)
     (rsr/agent-workspace--track)
     (rsr/agent-workspace--flush-screen)))
+
+(defun rsr/agent-workspace--land (id)
+  "Make ID current after a direct window change, without restoring its screen."
+  (unless (eql id rsr/agent-workspace-current)
+    (when (and rsr/agent-workspace-current rsr/agent-workspace--state-before
+               (eql rsr/agent-workspace-current rsr/agent-workspace--state-workspace))
+      (rsr/agent-workspace--screen-save rsr/agent-workspace-current
+                                         rsr/agent-workspace--state-before))
+    (rsr/agent-workspace--set-current id)
+    (rsr/agent-workspace--touch id)
+    ;; The tracking snapshot already shows the new selection.  It now belongs
+    ;; to ID, so a pending flush must never write it to the workspace we left.
+    (setq rsr/agent-workspace--state-workspace id
+          rsr/agent-workspace--state-before nil)
+    (rsr/agent-workspace--track)
+    (rsr/agent-sessions--refresh-if-visible)))
+
+(defun rsr/agent-workspace--on-window-change (frame)
+  "Land on the workspace of FRAME's selected terminal, not of its files."
+  (when (and (eq frame (selected-frame)) (not rsr/agent-workspace--restoring)
+             (not (window-minibuffer-p (frame-selected-window frame))))
+    (let* ((win (frame-selected-window frame))
+           (buf (window-buffer win)))
+      (unless (equal (cons win buf) rsr/agent-workspace--arrival-selection)
+        (setq rsr/agent-workspace--arrival-selection nil)
+        (when-let* ((member (rsr/agent-workspace--buffer-member buf))
+                    (id (plist-get member :workspace-id))
+                    ((not (eql id rsr/agent-workspace-current))))
+          ;; Window buffer/selection hooks can run before the configuration
+          ;; hook.  Capture now if needed; a second capture is a no-op.
+          (rsr/agent-workspace--track)
+          (rsr/agent-workspace--land id))))))
 
 (defun rsr/agent-workspace--current ()
   "Return the persisted current workspace id, or nil."
@@ -448,15 +488,31 @@ Return nil when neither gives a workspace; terminal creation will fall back."
               (rsr/agent-workspace--set-current id)))))
 
 (defun rsr/agent-workspace--register-terminal (buf)
-  "File live terminal BUF by its durable key, preserving existing membership."
-  (let* ((id (buffer-local-value 'rsr/agent-session-id buf))
-         (session (or (and id (rsr/agent-sessions--session-for-id id)) (list :buffer buf)))
-         (key (rsr/agent-workspace--session-key session)))
-    (unless (rsr/agent-workspace--member key)
-      (let ((placement (or rsr/agent-workspace--landing-override
-                           (rsr/agent-workspace--landing-background))))
-        (rsr/agent-workspace--member-set key (plist-get placement :workspace-id)
-                                        (plist-get placement :folder-id))))))
+  "File terminal BUF by its durable key and apply its placement to the pane.
+Keep existing membership during adoption, restart and later hook events."
+  (with-current-buffer buf
+    (when rsr/agent-workspace--resume-key
+      (setq-local rsr/agent-session--resuming-session-id rsr/agent-workspace--resume-key))
+    (let* ((session (or (and rsr/agent-session-id
+                             (rsr/agent-sessions--session-for-id rsr/agent-session-id))
+                        (list :buffer buf)))
+           (keys (rsr/agent-sessions--member-keys session))
+           (key (car keys))
+           (member nil))
+      (dolist (old (cdr keys))
+        (when (rsr/agent-workspace--member old)
+          (rsr/agent-sessions--rekey-session old key)))
+      (setq member (rsr/agent-workspace--member key))
+      (unless member
+        (setq member (or rsr/agent-workspace--landing-override
+                         (rsr/agent-workspace--landing-background)))
+        (rsr/agent-workspace--member-set key (plist-get member :workspace-id)
+                                        (plist-get member :folder-id)))
+      (setq-local rsr/agent-session--folder-id (plist-get member :folder-id))
+      (when (rsr/agent-keel-pane-p buf)
+        (setq rsr/agent-keel--group
+              (plist-get (rsr/agent-workspace--get (plist-get member :workspace-id)) :name)))
+      member)))
 
 (defun rsr/agent-workspace--history (name)
   "Return ended workspaces named NAME, most recently ended first."
@@ -485,13 +541,10 @@ terminal, \"keel:\" and the owner's id, which outlives a restart; else the
 terminal id or buffer name.  See `rsr/agent-sessions--member-keys'."
   (car (rsr/agent-sessions--member-keys session)))
 
-;;;; Until sessions land by the workspace rules
+;;;; Repository adapters
 
-;; The dashboard still groups by repository, and a session started now gets no
-;; member row of its own.  So the first thing written for a session (a folder,
-;; an attachment, a file sent to it) makes it a member of its repository's
-;; workspace, made when there is none: the workspace the changeover would have
-;; made for it.
+;; Legacy repository headings and historical session records still use these
+;; adapters.  Live terminals are filed by the placement rules at registration.
 
 (defun rsr/agent-workspace--for-home (home)
   "The id of the live workspace whose home is HOME, made when there is none.
@@ -521,6 +574,10 @@ workspace, else to one at the home directory."
     (dolist (old (cdr keys))
       (rsr/agent-sessions--rekey-session old (car keys)))
     (or (rsr/agent-workspace--member (car keys))
+        (let ((buf (plist-get session :buffer)))
+          (when (and (buffer-live-p buf) (buffer-local-value 'rsr/agent-session-id buf))
+            (rsr/agent-workspace--register-terminal buf)
+            (rsr/agent-workspace--member (car keys))))
         (let* ((repo (rsr/agent-sessions--session-repo session))
                (current (rsr/agent-workspace--current))
                (workspace (cond (repo (rsr/agent-workspace--for-home repo))

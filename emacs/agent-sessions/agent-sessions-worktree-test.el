@@ -18,6 +18,8 @@ Timers are queued in `timers', run by `rsr/agent-wt-test--run-timers'."
           (db-file (expand-file-name "test.db" tmp))
           (rsr/agent-sessions-db-file db-file)
           (rsr/agent-sessions--db nil)
+          (rsr/agent-workspace-current nil)
+          (rsr/agent-workspace--current-name nil)
           (rsr/agent-sessions--folders-loaded-p nil)
           (rsr/agent-sessions--folders nil)
           (rsr/agent-sessions--order nil)

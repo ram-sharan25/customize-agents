@@ -687,42 +687,19 @@ level with ALL.  One thing opens at once; several are listed to choose from."
 
 ;;;; A new terminal
 
-(defun rsr/agent-jump--new-terminal-folder (place repos)
-  "The id of the folder of PLACE a new terminal joins, or nil when none.
-Only folders of REPOS count, since a terminal can join only a folder of its
-own repository.  Several are asked between."
-  (let* ((folders (seq-filter (lambda (f) (member (plist-get f :repo) repos))
-                              (delq nil (mapcar #'rsr/agent-sessions--folder
-                                                (plist-get place :folders)))))
-         (names (mapcar (lambda (f) (cons (plist-get f :name) f)) folders)))
-    (plist-get (if (cdr folders)
-                   (cdr (assoc (completing-read "Folder for the new terminal: " names nil t)
-                               names))
-                 (car folders))
-               :id)))
-
 (defun rsr/agent-jump-new-terminal ()
-  "Open a new shell at the root of this checkout, in a window beside this one.
-It joins the dashboard folder of the place, asked for when there are
-several; outside a checkout it opens in this directory, in no folder."
+  "Open a shell beside this window, filed at point or in the current workspace.
+Start it at this checkout's root, or this directory outside a checkout."
   (interactive)
-  (let* ((checkout (rsr/agent-jump--checkout default-directory))
+  (let* ((rsr/agent-workspace--landing-override (rsr/agent-workspace--landing-interactive))
+         (checkout (rsr/agent-jump--checkout default-directory))
          (dir (or (car checkout) default-directory))
-         (folder (let ((rsr/agent-jump--registered (rsr/agent-jump--read-registrations)))
-                   (and checkout
-                        (rsr/agent-jump--new-terminal-folder
-                         (rsr/agent-jump--place)
-                         (delete-dups (list (cdr checkout) (car checkout)))))))
          (buf (let ((rsr/agent-sessions--open-options '(:silent t)))
                 (rsr/agent-sessions--create-terminal dir))))
-    (when folder
-      (rsr/agent-sessions--folder-set
-       (list :buffer buf :repo-root (plist-get (rsr/agent-sessions--folder folder) :repo))
-       folder)
-      (rsr/agent-sessions--refresh-if-visible))
-    (let ((display-buffer-overriding-action
-           '((display-buffer-in-direction) (direction . right))))
-      (rsr/agent-sessions--show-terminal buf))
+    (when (buffer-live-p buf)
+      (let ((display-buffer-overriding-action
+             '((display-buffer-in-direction) (direction . right))))
+        (rsr/agent-sessions--show-terminal buf)))
     buf))
 
 ;;;; Attaching and editing

@@ -134,6 +134,13 @@ A new named workspace starts with one plain shell in your home directory.
 that repository's main checkout, even if you select a linked worktree.
 Use =M-x rsr/agent-workspace-rename= to rename the current workspace.
 
+A terminal you open joins the workspace and folder at point, or the current
+workspace if point isn't on a terminal or folder. A worker starts beside
+its parent, even when you're looking at a different workspace, without
+changing your screen. Selecting a terminal makes its workspace current;
+visiting a file doesn't. Dashboard =+= on a folder of a different workspace
+starts its terminal without selecting it.
+
 * Workspace screens
 
 A workspace's screen is the selected frame's entire layout, not just its
