@@ -675,7 +675,10 @@ Return nil when neither gives a workspace; terminal creation will fall back."
 (defun rsr/agent-workspace--landing-background ()
   "Return current placement, or make a workspace from `default-directory'."
   (list :workspace-id
-        (or rsr/agent-workspace-current
+        (or (and rsr/agent-workspace-current
+                 (let ((row (rsr/agent-workspace--get rsr/agent-workspace-current)))
+                   (and row (not (plist-get row :ended-at))))
+                 rsr/agent-workspace-current)
             (rsr/agent-workspace--load-current)
             (let* ((home (nth 3 (rsr/agent-sessions--checkout default-directory)))
                    (id (if home (rsr/agent-workspace--for-home home)

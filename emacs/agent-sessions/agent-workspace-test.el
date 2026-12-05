@@ -765,6 +765,59 @@ and (EVENT SID NAME) sends the terminal's hook NAME for agent session SID."
           (should (equal (list (cons "near" dash)) gone)))
       (dolist (buf (list dash victim other)) (kill-buffer buf)))))
 
+(ert-deftest rsr/agent-workspace-killing-a-native-terminal-ends-its-member ()
+  (rsr/agent-workspace-test--with-db
+    (let* ((a (rsr/agent-workspace--create "A"))
+           (b (rsr/agent-workspace--create "B"))
+           (rsr/agent-sessions (make-hash-table :test 'equal))
+           (rsr/agent-session-id->buffer (make-hash-table :test 'equal))
+           (first (generate-new-buffer " *native-1*"))
+           (last (generate-new-buffer " *native-2*")))
+      (rsr/agent-workspace--set-current b)
+      (rsr/agent-workspace--member-set "native-1" a)
+      (rsr/agent-workspace--member-set "native-2" a)
+      (rsr/agent-attachments--attach (rsr/agent-attachments--owner 'session "native-1")
+                                     'file "file:/tmp/native" "findings")
+      (rsr/agent-workspace--member-set "other" b)
+      (dolist (pair (list (cons first "native-1") (cons last "native-2")))
+        (with-current-buffer (car pair)
+          (setq-local rsr/agent-session-id (cdr pair))
+          (add-hook 'kill-buffer-hook #'rsr/agent-session--cleanup nil t))
+        (puthash (cdr pair) (car pair) rsr/agent-session-id->buffer))
+      (kill-buffer first)
+      (should-not (rsr/agent-workspace--member "native-1"))
+      ;; A session with no title is named by its buffer.
+      
+      (should (= 1 (rsr/agent-workspace--member-count a)))
+      (should (equal '("from  *native-1*: findings")
+                     (mapcar (lambda (row) (plist-get row :label))
+                             (rsr/agent-attachments--rows
+                              (list (rsr/agent-attachments--owner 'workspace a))))))
+      (kill-buffer last)
+      (should-not (rsr/agent-workspace--member "native-2"))
+      (should (rsr/agent-workspace--history "A"))
+      (should (equal (list b) (mapcar (lambda (row) (plist-get row :id))
+                                      (rsr/agent-workspace--live)))))))
+
+(ert-deftest rsr/agent-workspace-background-landing-ignores-a-stale-current ()
+  "With no live workspace, a started terminal makes one named after its directory."
+  (rsr/agent-workspace-test--with-db
+    (let* ((stale (rsr/agent-workspace--create "Gone"))
+           (parent (make-temp-file "landing-" t))
+           (dir (file-name-as-directory (expand-file-name "fresh-repo" parent))))
+      (make-directory dir)
+      (unwind-protect
+          (let ((default-directory dir))
+            (rsr/agent-workspace--set-current stale)
+            (rsr/agent-workspace--end stale)
+            (let* ((placement (rsr/agent-workspace--landing-background))
+                   (id (plist-get placement :workspace-id)))
+              (should (/= id stale))
+              (should (equal "fresh-repo" (plist-get (rsr/agent-workspace--get id) :name)))
+              (should-not (plist-get (rsr/agent-workspace--get id) :ended-at))
+              (should (eql id rsr/agent-workspace-current))))
+        (delete-directory parent t)))))
+
 ;;;; The schema and the changeover from schema 3
 
 (ert-deftest rsr/agent-workspace-store-schema-is-version-4 ()
