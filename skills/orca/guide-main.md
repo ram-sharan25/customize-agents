@@ -189,7 +189,10 @@ was refused for quota, run, before the next spawn:
     agent-pick --block agy --for 2h19m20s     # or --until 2026-12-06T03:00:00Z
 
 with the family the worker ran on (`claude`, `pi`, `agy`; a family or quota
-name also works) and the reset time from its message. `agent-pick` then treats
+name also works) and the reset time from its message. `--for` takes the
+message's own form (`2h19m20s`, `90m`; spaces are fine). A worker refused
+before it could call `done` sends nothing: when you see a quota refusal in
+its terminal or log, block the family yourself. `agent-pick` then treats
 that family as empty until then, and the block lapses by itself;
 `agent-pick --unblock agy` forgets it. Never read or print a key to find out
 a limit. The rest of this section is for when you name the model yourself.

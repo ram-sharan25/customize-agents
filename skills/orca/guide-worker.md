@@ -18,7 +18,7 @@ is the guide for coordinating others.
 ```bash
 # REQUIRED when you finish — including when you fail or give up. Exactly once.
 emacs-agent done --summary "<three sentences: what you did, what you found, what is left>" \
-  [--files path/a,path/b] [--report path/to/notes.md]
+  [--files path/a,path/b] [--report path/to/notes.md] [--subject "<headline>"]
 
 # Blocked on a decision only the coordinator can make. Blocks until it answers.
 emacs-agent ask --question "<question>" [--timeout 600]
@@ -38,8 +38,9 @@ Rules:
   turn would hang until a human noticed. `emacs-agent ask` is how you ask.
 - Failure is still a `done`, with a subject that says so. Never exit silently.
 - Refused for quota ("quota reached", "resets in ...", HTTP 429)? Stop, and
-  `done` with a subject starting `quota refusal` and the reset time quoted
-  exactly, so your coordinator can record it with `agent-pick --block`.
+  `done --subject "quota refusal: resets in 2h19m20s" --summary "..."`, the
+  reset time quoted exactly as the message gave it, so your coordinator can
+  record it with `agent-pick --block`.
 - After `done`, end your turn and sit at your prompt. Do not poll for more work,
   do not start something unrelated. More work arrives as new input; reply with
   the `Reply:` command included in that mail, which sends an `answer` rather
