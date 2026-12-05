@@ -4710,16 +4710,22 @@ other shared file or dashboard row, behave exactly like
       (_ (rsr/agent-sessions-display)))))
 
 (defun rsr/agent-sessions-copy-attachment ()
-  "Copy the shared file path or external URL at point to the kill ring."
+  "Copy the shared file path, external URL or session link at point.
+On a session row the value is its `agent-session:' link, the one
+`org-store-link' would store, so it can be pasted into another terminal."
   (interactive)
   (let ((value (or (when-let ((link (rsr/agent-sessions--link-at-point)))
                      (plist-get (nth 2 link) :url))
-                   (nth 1 (rsr/agent-sessions--file-at-point)))))
+                   (nth 1 (rsr/agent-sessions--file-at-point))
+                   (let ((org-store-link-plist nil))
+                     (and (rsr/agent-sessions--store-link-for
+                           (rsr/agent-sessions--session-at-point))
+                          (plist-get org-store-link-plist :link))))))
     (if value
         (progn
           (kill-new value)
           (message "Copied %s" value))
-      (message "No shared file or link at point."))))
+      (message "No shared file, link or session at point."))))
 
 (defun rsr/agent-sessions--row-locations ()
   "Return (POSITION . ID) for each session row, in buffer order."
