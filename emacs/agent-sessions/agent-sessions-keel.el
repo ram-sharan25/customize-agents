@@ -71,6 +71,8 @@
 (defvar rsr/agent-workspace--resume-key nil)
 (defvar rsr/agent-workspace--replacing nil)
 (declare-function rsr/agent-workspace--before-jump "agent-workspace")
+(declare-function rsr/agent-workspace--startup-begin "agent-workspace")
+(declare-function rsr/agent-workspace--startup-restore "agent-workspace")
 (defvar rsr/agent-sessions--restore-prompt)
 (defvar server-socket-dir)
 (defvar server-name)
@@ -961,6 +963,7 @@ to it.  Nothing escapes: an unreachable owner is nil."
       ;; Not `rsr/agent-keel-list': an empty owner must not read as unreachable.
       (when-let* ((reply (rsr/agent-keel--call '((op . "list")))))
         (let ((before rsr/agent-keel--instance)
+              (starting rsr/agent-keel--reconcile-pending)
               (terminals (alist-get 'terminals reply))
               (ids nil))
           (setq rsr/agent-keel--instance (alist-get 'instance reply)
@@ -990,6 +993,7 @@ to it.  Nothing escapes: an unreachable owner is nil."
                 (push info orphans)))
             ;; Only `rsr/agent-keel-adopt-all' takes another live Emacs's.
             (rsr/agent-keel--take-up (nreverse orphans) t))
+          (when starting (rsr/agent-keel--finish-startup))
           (rsr/agent-sessions--refresh-if-visible)
           t))
     (error (message "keel: sync failed: %s" (error-message-string err))
@@ -1239,19 +1243,27 @@ record the owner does not list was lost with an earlier owner."
     (when first (rsr/agent-sessions--meta-set db "keel_records_v2" 1))
     (setq rsr/agent-keel--reconcile-pending nil)))
 
+(defun rsr/agent-keel--finish-startup ()
+  "Replay held events after adopting panes, then restore the workspace screen."
+  (when (fboundp 'rsr/agent-sessions-spool-replay)
+    (rsr/agent-sessions-spool-replay))
+  (when (fboundp 'rsr/agent-workspace--startup-restore)
+    (rsr/agent-workspace--startup-restore)))
+
 (defun rsr/agent-keel-startup ()
-  "Pick up the owner's terminals and keep the panes in line with them.
-The records the owner no longer lists are sorted into ended and lost."
+  "Adopt terminals and restore the saved workspace after replaying held events.
+If the owner is still starting, the first successful sync finishes startup."
+  (when (fboundp 'rsr/agent-workspace--startup-begin)
+    (rsr/agent-workspace--startup-begin))
   (rsr/agent-keel--db-ensure)
   (rsr/agent-keel-reattach)
   (if-let* ((reply (ignore-errors (rsr/agent-keel--call '((op . "list"))))))
-      (rsr/agent-keel--reconcile-at-startup
-       (mapcar (lambda (tm) (alist-get 'id tm)) (alist-get 'terminals reply)))
+      (progn
+        (rsr/agent-keel--reconcile-at-startup
+         (mapcar (lambda (tm) (alist-get 'id tm)) (alist-get 'terminals reply)))
+        (rsr/agent-keel--finish-startup))
     ;; An owner not up yet (launchd races Emacs at login): the sync does it.
     (setq rsr/agent-keel--reconcile-pending t))
-  (when (fboundp 'rsr/agent-sessions-spool-replay)
-    (rsr/agent-sessions-spool-replay))
-  ;; Nothing is put on screen: the panes are there for the user to open.
   (when (fboundp 'rsr/agent-keel--layout-changed)
     (add-hook 'window-configuration-change-hook #'rsr/agent-keel--layout-changed))
   (unless rsr/agent-keel--sync-timer

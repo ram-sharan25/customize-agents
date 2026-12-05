@@ -328,7 +328,9 @@ to the terminal that actually owns the event."
         (when (and rsr/agent-session-notify-on-attention
                    (rsr/agent-sessions--attention-p status)
                    (not (rsr/agent-sessions--attention-p
-                         (and existing (plist-get existing :status)))))
+                         (and existing (plist-get existing :status))))
+                   (rsr/agent-workspace--alerts-p
+                    (rsr/agent-workspace--session-key (gethash session-id rsr/agent-sessions))))
           (rsr/agent-session--notify-attention buf agent-type info status))
         ;; This event is where a session's durable identity becomes known, so
         ;; it is also where mail stored for it under that identity — by a

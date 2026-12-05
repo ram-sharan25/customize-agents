@@ -1713,6 +1713,7 @@ folder as its default, and is still not nested under it."
   "Run BODY, keeping `rsr/agent-keel-startup''s timer and hooks to itself."
   (declare (indent 0) (debug t))
   `(let ((rsr/agent-keel--sync-timer nil)
+         (rsr/agent-workspace--startup-state nil)
          (kill-emacs-hook kill-emacs-hook)
          (window-configuration-change-hook window-configuration-change-hook))
      (unwind-protect (progn ,@body)
@@ -1822,6 +1823,68 @@ folder as its default, and is still not nested under it."
           (should (equal (rsr/agent-sessions--meta-get (rsr/agent-keel--db-ensure)
                                                        "keel_records_v2")
                          "1")))))))
+
+(defvar rsr/agent-workspace--startup-state nil)
+
+(defun rsr/agent-keel-test--workspace-restart (late)
+  "Prove startup restores a saved file and pane; LATE delays the owner's reply."
+  (rsr/agent-keel-test--with-ghostel
+    (rsr/agent-keel-test--with-fake-owner
+      (rsr/agent-keel-test--startup-isolated
+        (let* ((pane (rsr/agent-keel-test--open (rsr/agent-keel-test--repo dir)))
+               (oid (buffer-local-value 'rsr/agent-keel--id pane))
+               (workspace rsr/agent-workspace-current)
+               (path (expand-file-name "note.txt" dir))
+               (scratch (get-buffer-create "*scratch*"))
+               (replay nil)
+               (rsr/agent-workspace--startup-state nil))
+          (write-region "saved" nil path)
+          (unwind-protect
+              (save-window-excursion
+                (rsr/agent-keel-test--shown-beside-scratch pane)
+                (set-window-buffer (next-window) (find-file-noselect path))
+                (rsr/agent-workspace--leave workspace)
+                (let ((rsr/agent-keel--detach-only t)
+                      (kill-buffer-query-functions nil))
+                  (kill-buffer pane))
+                (rsr/agent-keel-test--cancel-timers)
+                (kill-buffer (get-file-buffer path))
+                (delete-other-windows)
+                (set-window-buffer (selected-window) scratch)
+                (sqlite-close rsr/agent-sessions--db)
+                (setq rsr/agent-sessions--db nil rsr/agent-workspace-current nil)
+                (cl-letf (((symbol-function 'rsr/agent-sessions-spool-replay)
+                           (lambda ()
+                             (should (rsr/agent-keel--buffer-for-owner-id oid))
+                             (should (eq scratch (window-buffer)))
+                             (setq replay (1+ (or replay 0))))))
+                  (if late
+                      (let ((saved (rsr/agent-workspace--screen workspace)))
+                        (cl-letf (((symbol-function 'rsr/agent-keel--call) #'ignore))
+                          (rsr/agent-keel-startup))
+                        (should-not replay)
+                        (should (eq scratch (window-buffer)))
+                        (rsr/agent-workspace--track)
+                        (rsr/agent-workspace--flush-screen)
+                        (should (equal saved (rsr/agent-workspace--screen workspace)))
+                        (rsr/agent-keel--sync))
+                    (rsr/agent-keel-startup))
+                  (should (eq workspace rsr/agent-workspace-current))
+                  (should (get-buffer-window (rsr/agent-keel--buffer-for-owner-id oid)))
+                  (should (get-buffer-window (get-file-buffer path)))
+                  (should (= 1 replay))
+                  (delete-other-windows)
+                  (set-window-buffer (selected-window) scratch)
+                  (rsr/agent-keel--sync)
+                  (should (= 1 replay))
+                  (should (eq scratch (window-buffer)))))
+            (when-let ((buf (get-file-buffer path))) (kill-buffer buf))))))))
+
+(ert-deftest rsr/agent-workspace-startup-restores-the-screen ()
+  (rsr/agent-keel-test--workspace-restart nil))
+
+(ert-deftest rsr/agent-workspace-startup-waits-for-the-owner ()
+  (rsr/agent-keel-test--workspace-restart t))
 
 (ert-deftest rsr/agent-keel-startup-puts-nothing-on-screen ()
   (rsr/agent-keel-test--with-ghostel

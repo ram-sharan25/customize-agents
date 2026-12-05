@@ -136,24 +136,25 @@ the keel adoption at startup, and starting the Emacs server
   ;; window runs only the second hook.
   (add-hook 'window-buffer-change-functions #'rsr/agent-sessions--mark-on-screen-soon)
   (add-hook 'window-configuration-change-hook #'rsr/agent-sessions--mark-on-screen-soon)
-  ;; Establish the current workspace before tracking its layout.
-  (rsr/agent-workspace--load-current)
+  ;; Establish current before tracking.  Wait for terminal adoption before
+  ;; touching the saved screen; for other backends just wait for startup.
+  (when (rsr/agent-workspace--startup-begin)
+    (let ((start (if (eq rsr/agent-sessions-terminal 'keel)
+                     #'rsr/agent-keel-startup
+                   #'rsr/agent-workspace--startup-restore)))
+      (if after-init-time
+          (run-at-time 0 nil start)
+        (add-hook 'emacs-startup-hook start))))
   (add-to-list 'global-mode-string '(:eval (rsr/agent-workspace-mode-line)) t)
   (add-hook 'window-configuration-change-hook #'rsr/agent-workspace--track)
   (add-hook 'window-selection-change-functions #'rsr/agent-workspace--on-window-change)
   (add-hook 'window-buffer-change-functions #'rsr/agent-workspace--on-window-change)
-  (add-hook 'kill-emacs-hook #'rsr/agent-workspace--flush-screen)
+  (add-hook 'kill-emacs-hook #'rsr/agent-workspace--save-on-exit)
   ;; Record that sessions still running at exit were *not* closed by the user.
   ;; This is the half of the close-detection scheme that runs when Emacs goes
   ;; away in an orderly fashion; `kill-buffer-hook' covers the other half, and
   ;; the fact that Emacs runs one but not the other is what distinguishes them.
   (add-hook 'kill-emacs-hook #'rsr/agent-sessions--log-close-all)
-  ;; The other side of that: keel terminals outlive Emacs, so pick them back
-  ;; up and keep them in sync.
-  (when (eq rsr/agent-sessions-terminal 'keel)
-    (if after-init-time
-        (run-at-time 0 nil #'rsr/agent-keel-startup)
-      (add-hook 'emacs-startup-hook #'rsr/agent-keel-startup)))
   ;; A periodic heartbeat so a session lost to a *crash* can still be dated:
   ;; nothing runs at that point, so the last time we know Emacs was alive is
   ;; the best available answer.

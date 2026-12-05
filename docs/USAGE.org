@@ -20,7 +20,7 @@ A session row reads: status glyph, title, agent (=claude=, =pi=, …), then the 
 
 The row whose terminal is on screen carries a =▸= marker.  An error (=✖=) row is also highlighted and sorted above those needing you; looking at it does not clear it.  Unread attachments carry a leading =●=.
 
-A row needing you is highlighted and, by default, sorted to the top of its group; a desktop notification fires once when it starts needing you (=rsr/agent-session-notify-on-attention=).  Looking at the terminal clears it.
+A row needing you is highlighted and, by default, sorted to the top of its group. Only agents in the working view trigger a desktop notification (=rsr/agent-session-notify-on-attention=); agents outside it still show as needing attention in the full dashboard. Mail between agents is unaffected. Looking at the terminal clears its highlight.
 
 * Start an agent or a shell
 
@@ -167,7 +167,7 @@ still brings its split set.
 
 * Emacs restart, reboot, and =R=
 
-*Restarting Emacs* (checked in the harness, AC19): the terminals keep running under keel.  At startup Emacs gives each a hidden pane; nothing is put on screen.  =RET= on a row shows it, with its split set as it was.  Hook events and mail sent while Emacs was down were held in =~/.emacs.d/agent-sessions-spool/= and are replayed in order.  Mail addressed to a terminal's old id still arrives.
+*Restarting Emacs*: the terminals keep running under keel. Emacs reattaches their panes, replays held hook events and mail from =~/.emacs.d/agent-sessions-spool/=, then restores the current workspace's saved screen. If the keel owner starts late, the first successful sync does this; without a saved screen, the frame is left as it is. Other panes remain hidden until you open them. Mail addressed to a terminal's old id still arrives.
 
 *After a reboot, or when the keel owner restarts:* keel does not keep programs across its own restart; they end, and only their output is kept.  On the dashboard their rows turn to =◌= (not running); =RET= on one opens nothing.
 

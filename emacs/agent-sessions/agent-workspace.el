@@ -169,6 +169,11 @@
                     "DELETE FROM working_view WHERE workspace_id = ?")
                   (list id)))
 
+(defun rsr/agent-workspace--alerts-p (key)
+  "Whether member KEY may alert the user; unknown terminals are not gated."
+  (let ((id (plist-get (and key (rsr/agent-workspace--member key)) :workspace-id)))
+    (or (null id) (and (memq id (rsr/agent-workspace--working-view)) t))))
+
 (defun rsr/agent-workspace--screen (id)
   "Read the saved screen of workspace ID, or nil."
   (when-let ((state (caar (sqlite-select (rsr/agent-sessions--db)
@@ -197,6 +202,8 @@
 (defvar rsr/agent-workspace--state-workspace nil)
 (defvar rsr/agent-workspace--screen-timer nil)
 (defvar rsr/agent-workspace--restoring nil)
+(defvar rsr/agent-workspace--startup-state nil
+  "Nil before startup, `waiting' for restoration, or `done'.")
 (defvar rsr/agent-workspace--arrival-selection nil
   "The selected window and buffer after an explicit switch or restore.
 Deferred window hooks must not treat that selection as a direct landing.")
@@ -252,6 +259,7 @@ Deferred window hooks must not treat that selection as a direct landing.")
   "Persist the last tracked screen only if it still belongs to current."
   (when (and rsr/agent-workspace--state-now
              (not rsr/agent-workspace--restoring)
+             (not (eq rsr/agent-workspace--startup-state 'waiting))
              (eql rsr/agent-workspace--state-workspace rsr/agent-workspace-current))
     (rsr/agent-workspace--screen-save rsr/agent-workspace-current rsr/agent-workspace--state-now)))
 
@@ -262,7 +270,8 @@ Deferred window hooks must not treat that selection as a direct landing.")
 
 (defun rsr/agent-workspace--track ()
   "Track the selected frame's last two screens for the current workspace."
-  (when (and rsr/agent-workspace-current (not rsr/agent-workspace--restoring))
+  (when (and rsr/agent-workspace-current (not rsr/agent-workspace--restoring)
+             (not (eq rsr/agent-workspace--startup-state 'waiting)))
     (let ((frame (selected-frame)))
       (with-selected-frame frame
         (let ((state (rsr/agent-workspace--screen-capture frame)))
@@ -276,6 +285,11 @@ Deferred window hooks must not treat that selection as a direct landing.")
             (unless rsr/agent-workspace--screen-timer
               (setq rsr/agent-workspace--screen-timer
                     (run-at-time 1 nil #'rsr/agent-workspace--save-screen-soon)))))))))
+
+(defun rsr/agent-workspace--save-on-exit ()
+  "Save the last visible screen; leave an unrestored startup screen alone."
+  (rsr/agent-workspace--track)
+  (rsr/agent-workspace--flush-screen))
 
 (defun rsr/agent-workspace--before-jump ()
   "Save the current workspace's screen before a jump changes the windows."
@@ -303,6 +317,7 @@ Deferred window hooks must not treat that selection as a direct landing.")
 (defun rsr/agent-workspace--on-window-change (frame)
   "Land on the workspace of FRAME's selected terminal, not of its files."
   (when (and (eq frame (selected-frame)) (not rsr/agent-workspace--restoring)
+             (not (eq rsr/agent-workspace--startup-state 'waiting))
              (not (window-minibuffer-p (frame-selected-window frame))))
     (let* ((win (frame-selected-window frame))
            (buf (window-buffer win)))
@@ -343,6 +358,23 @@ Deferred window hooks must not treat that selection as a direct landing.")
       (rsr/agent-workspace--set-current (plist-get (car (rsr/agent-workspace--live)) :id))))
   rsr/agent-workspace-current)
 
+(defun rsr/agent-workspace--startup-begin ()
+  "Load current and stop tracking until the saved screen is restored.
+Return non-nil only the first time startup begins in this Emacs."
+  (unless rsr/agent-workspace--startup-state
+    (rsr/agent-workspace--load-current)
+    (setq rsr/agent-workspace--startup-state 'waiting)))
+
+(defun rsr/agent-workspace--startup-restore ()
+  "Restore the current workspace once, after terminal adoption and replay."
+  (when (eq rsr/agent-workspace--startup-state 'waiting)
+    (setq rsr/agent-workspace--startup-state 'done)
+    (condition-case err
+        (rsr/agent-workspace--arrive rsr/agent-workspace-current)
+      (error (display-warning 'agent-workspace
+                              (format "Could not restore the workspace screen: %s"
+                                      (error-message-string err)))))))
+
 (defun rsr/agent-workspace-mode-line ()
   "Name of the current workspace for the mode line."
   (format " [%s]" (or rsr/agent-workspace--current-name "no workspace")))
@@ -353,7 +385,11 @@ Deferred window hooks must not treat that selection as a direct landing.")
     (let ((row (and id (rsr/agent-workspace--get id))))
       (unless (and row (not (plist-get row :ended-at)))
         (user-error "No live workspace: %s" id)))
-    (rsr/agent-workspace--leave rsr/agent-workspace-current)
+    (if (eq rsr/agent-workspace--startup-state 'waiting)
+        ;; A user switch wins over delayed startup.  The unshown screen of
+        ;; the old current workspace must not be overwritten by this frame.
+        (setq rsr/agent-workspace--startup-state 'done)
+      (rsr/agent-workspace--leave rsr/agent-workspace-current))
     (rsr/agent-workspace--set-current id)
     (rsr/agent-workspace--touch id)
     (rsr/agent-workspace--arrive id)

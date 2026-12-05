@@ -262,7 +262,9 @@ open turn puts `running` back. That keeps the straggler rule: a late
 purpose, since it races the `PermissionRequest` of the same tool and would clear
 the attention before it was seen.
 
-**Notifications fire on the transition into attention, once.** A session that
+**Notifications fire on the transition into attention, once.** Only members
+of the working view trigger an alert; this does not gate attention state or
+agent mail. A session that
 sits waiting must not re-announce on every subsequent event. If you add states,
 preserve "edge-triggered, not level-triggered."
 
@@ -1260,7 +1262,10 @@ carries its items and can end an empty source without passing anything up.
 model tracks the current and previous window states and saves the current
 one after a short delay, on a package jump, and at shutdown. A workspace
 switch restores panes by keel owner id, reopens existing files by path, and
-skips missing buffers. Jumping to a terminal through `C-c s` shows just that
+skips missing buffers. At startup, restore the current workspace once after
+keel reattachment and spool replay. If the owner hasn't started, defer both
+replay and restoration until the first successful sync; don't save the
+interim frame over the stored screen. Jumping to a terminal through `C-c s` shows just that
 terminal; dashboard `RET` still brings its keel split set.
 
 **A member is keyed by the most durable identity a terminal has.** The
