@@ -185,6 +185,25 @@ blockbad "zero duration" --block agy --for 0s
 blockbad "bad time" --block agy --until tomorrow
 blockbad "past time" --block agy --until 2020-01-01T00:00:00Z
 blockbad "--for alone" --for 1h
+cat > "$tmp/many.json" <<'JSON'
+{ "effort_cost": { "high": 1 },
+  "models": [
+JSON
+for i in 1 2 3 4 5 6 7 8; do
+  sep=,; [ $i = 8 ] && sep=
+  printf '    { "agent": "fam%s", "family": "f%s", "quota": "q%s", "model": "m", "price": 1, "efforts": { "high": 3 } }%s\n' $i $i $i "$sep" >> "$tmp/many.json"
+done
+printf '  ] }\n' >> "$tmp/many.json"
+# Concurrent --block calls for different families all land: the read-modify-write
+# is serialised, and no temporary file is left behind.
+rm -f "$blocks"
+for i in 1 2 3 4 5 6 7 8; do
+  "$pick" --catalog "$tmp/many.json" --block "fam$i" --for 1h 2> /dev/null &
+done
+wait
+n=$(python3 -I -c 'import json,sys; print(len(json.load(open(sys.argv[1]))))' "$blocks")
+[ "$n" = 8 ] || fail "concurrent blocks: $n of 8 kept: $(cat "$blocks")"
+[ "$(ls "$tmp" | grep -c 'blocks.json.*tmp')" = 0 ] || fail "temporary block file left behind"
 # A damaged block file is an error, never silently no blocks.
 printf 'not json' > "$blocks"
 refuses 2 "damaged block file" --strength 1

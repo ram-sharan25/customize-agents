@@ -59,7 +59,9 @@ when that file is absent altogether is the repository's example used.
 """
 
 import argparse
+import contextlib
 import datetime as dt
+import fcntl
 import json
 import os
 import re
@@ -159,14 +161,29 @@ def end_time(until, span, now):
     return t
 
 
-def write_blocks(blocks):
+@contextlib.contextmanager
+def blocks_locked():
+    """Hold an exclusive lock from reading the block file to replacing it, so
+    two coordinators recording different families do not drop each other's."""
     path = blocks_path()
     os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
+    with open(f"{path}.lock", "w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        yield
+
+
+def write_blocks(blocks):
+    path = blocks_path()
     tmp = f"{path}.{os.getpid()}.tmp"
-    with open(tmp, "w") as f:
-        json.dump({fam: stamp(t) for fam, (t, _) in sorted(blocks.items())}, f, indent=1)
-        f.write("\n")
-    os.replace(tmp, path)
+    try:
+        with open(tmp, "w") as f:
+            json.dump({fam: stamp(t) for fam, (t, _) in sorted(blocks.items())}, f, indent=1)
+            f.write("\n")
+        os.replace(tmp, path)
+    except BaseException:
+        if os.path.exists(tmp):
+            os.unlink(tmp)
+        raise
 
 
 def catalog_path(arg):
@@ -310,6 +327,11 @@ def block_verb(a):
     fam = (a.block if a.block is not None else a.unblock).strip()
     if fam not in known:
         die(f"unknown family {fam!r} (known: {', '.join(sorted(known))})")
+    with blocks_locked():
+        return change_blocks(a, fam)
+
+
+def change_blocks(a, fam):
     now = dt.datetime.now(dt.timezone.utc)
     blocks = load_blocks(now)
     if a.unblock is not None:
