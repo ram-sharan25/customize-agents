@@ -432,6 +432,21 @@ Return (MAIN . WORKTREE), canonical directory names."
           (let ((got (rsr/agent-attachments--classify (car case))))
             (should (equal (list (cadr case) (nth 2 case))
                            (list (plist-get got :kind) (plist-get got :target))))))
+        ;; Orgit's default description is the directory with "(magit-status)":
+        ;; a checkout is labelled by its repository's name, as the pickers and
+        ;; the derived rows label it.  A description someone wrote stays.
+        (should (equal (rsr/agent-sessions--repo-name main)
+                       (plist-get (rsr/agent-attachments--classify
+                                   (format "[[orgit:%s][%s (magit-status)]]" main main))
+                                  :label)))
+        (should (equal (rsr/agent-attachments--worktree-label wt "feature")
+                       (plist-get (rsr/agent-attachments--classify
+                                   (format "[[orgit:%s][%s (magit-status)]]" wt wt))
+                                  :label)))
+        (should (equal "Mine"
+                       (plist-get (rsr/agent-attachments--classify
+                                   (format "[[orgit:%s][Mine]]" main))
+                                  :label)))
         ;; A bracketed Org link carries its description as the label.
         (should (equal "My plan"
                        (plist-get (rsr/agent-attachments--classify

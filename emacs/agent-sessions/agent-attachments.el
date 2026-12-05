@@ -651,7 +651,20 @@ An `orgit:' link to a checkout's root is that root's `file:' link."
                      (concat "file:" (rsr/agent-sessions--canonical-path
                                       (rsr/agent-attachments--link-path link)))
                    link)))
-    (list :kind kind :target (rsr/agent-attachments--canonical kind target) :label label)))
+    (list :kind kind :target (rsr/agent-attachments--canonical kind target)
+          :label (if (and (memq kind '(codebase worktree)) label
+                          (string-suffix-p " (magit-status)" label))
+                     (rsr/agent-attachments--checkout-label kind target)
+                   label))))
+
+(defun rsr/agent-attachments--checkout-label (kind target)
+  "The label of the checkout the `file:' TARGET names: its repository's name for
+a KIND `codebase', its folder and branch for a `worktree'."
+  (let ((dir (car (rsr/agent-attachments--file-parts target))))
+    (if (eq kind 'codebase)
+        (rsr/agent-sessions--repo-name dir)
+      (rsr/agent-attachments--worktree-label
+       dir (let ((b (rsr/agent-sessions--head-branch dir))) (and (stringp b) b))))))
 
 ;;;; What is at point
 
