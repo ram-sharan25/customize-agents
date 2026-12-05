@@ -2,10 +2,10 @@
 # Hand a file, an external work link, or a workflow state to the human through
 # agent-sessions.
 #
-#   emacs-share attach KIND TARGET [LABEL] [--to TERMINAL-ID]
+#   emacs-share attach KIND TARGET [LABEL] [--to RECEIVER]
 #   emacs-share history
-#   emacs-share file [--to TERMINAL-ID] FILE [DESCRIPTION]
-#   emacs-share link linear|pr URL [LABEL] [--to TERMINAL-ID]
+#   emacs-share file [--to RECEIVER] FILE [DESCRIPTION]
+#   emacs-share link linear|pr URL [LABEL] [--to RECEIVER]
 #   emacs-share state STATE|--clear
 #   emacs-share folder plans|code PATH
 #
@@ -43,10 +43,10 @@ usage() {
   if [ "$program" = "emacs-share-file" ]; then
     echo "Usage: emacs-share-file FILE [DESCRIPTION]"
   else
-    echo "Usage: emacs-share attach KIND TARGET [LABEL] [--to TERMINAL-ID]"
+    echo "Usage: emacs-share attach KIND TARGET [LABEL] [--to RECEIVER]"
     echo "       emacs-share history"
-    echo "       emacs-share file [--to TERMINAL-ID] FILE [DESCRIPTION]"
-    echo "       emacs-share link linear|pr URL [LABEL] [--to TERMINAL-ID]"
+    echo "       emacs-share file [--to RECEIVER] FILE [DESCRIPTION]"
+    echo "       emacs-share link linear|pr URL [LABEL] [--to RECEIVER]"
     echo "       emacs-share state STATE|--clear"
     echo "       emacs-share folder plans|code PATH"
   fi
@@ -107,7 +107,7 @@ take_label_and_to() {
     case "$1" in
       --to)
         to=${2:-}
-        [ -n "$to" ] || die "--to needs a terminal id"
+        [ -n "$to" ] || die "--to needs a receiver"
         shift 2 ;;
       *)
         [ -z "$label" ] || die "$message"
@@ -138,7 +138,7 @@ case "$mode" in
     to=""
     if [ "${1:-}" = "--to" ]; then
       to=${2:-}
-      [ -n "$to" ] || die "--to needs a terminal id"
+      [ -n "$to" ] || die "--to needs a receiver"
       shift 2
     fi
     [ $# -ge 1 ] || { usage >&2; exit 2; }
@@ -146,16 +146,19 @@ case "$mode" in
     file=$1
     label=${2:-}
     [ -e "$file" ] || die "no such file: $file"
-    # With --to, the target is another terminal, so this process's own durable
+    # With --to, the receiver is another session, so this process's own durable
     # id (Codex) must not redirect the attachment back to the sender.
-    target=${to:-${EMACS_AGENT_SESSION_ID:-}}
     [ -z "$to" ] || agent_session_id=""
 
     # The dashboard outlives the caller's working directory.
     absolute=$(absolute_path "$file") || exit 1
 
     need_session
-    output=$(call "(rsr/agent-sessions-share-file \"$(esc "$target")\" \"$(esc "$absolute")\" \"$(esc "$label")\" \"$(esc "$agent_session_id")\")")
+    # An Emacs still on the Lisp from before `--to' takes the five arguments
+    # only when asked for it.
+    to_arg=""
+    [ -z "$to" ] || to_arg=" \"$(esc "$to")\""
+    output=$(call "(rsr/agent-sessions-share-file \"$(esc "${EMACS_AGENT_SESSION_ID:-}")\" \"$(esc "$absolute")\" \"$(esc "$label")\" \"$(esc "$agent_session_id")\"$to_arg)")
     case "$output" in
       Shared*) printf '%s\n' "$output" ;;
       *) die "$output" ;;

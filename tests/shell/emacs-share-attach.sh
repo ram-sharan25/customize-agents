@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# emacs-share attach, link --to and history: argument checks and the Lisp they
+# emacs-share attach, file/link --to and history: argument checks and the Lisp they
 # send, with a fake emacsclient that records the expression (no running Emacs).
 source "$(dirname "$0")/../skills/lib.sh"
 share="$repo/emacs/agent-sessions/bin/emacs-share"
@@ -24,8 +24,8 @@ out=$(EMACS_AGENT_SESSION_ID=x "$share" attach file "$tmp" --to 2>&1); code=$?
 [[ $code -ne 0 && "$out" == *"--to needs"* ]] || fail "attach --to without an id: $out"
 
 help=$("$share" help)
-for verb in 'emacs-share attach KIND TARGET [LABEL] [--to TERMINAL-ID]' 'emacs-share history' \
-            'emacs-share link linear|pr URL [LABEL] [--to TERMINAL-ID]'; do
+for verb in 'emacs-share attach KIND TARGET [LABEL] [--to RECEIVER]' 'emacs-share history' \
+            'emacs-share link linear|pr URL [LABEL] [--to RECEIVER]'; do
   grep -qF -- "$verb" <<<"$help" || fail "help does not list: $verb"
 done
 
@@ -64,6 +64,19 @@ run '"Linked linear: https://linear.app/x/issue/A-1"' link linear https://linear
 sent '(rsr/agent-sessions-share-link "sender-1" "linear" "https://linear.app/x/issue/A-1" "A-1" "" "parent-9")' "link --to"
 run '"Linked pr: https://x/pull/2"' link pr https://x/pull/2
 sent '"https://x/pull/2" "" "" "")' "link without --to"
+
+# file --to sends the receiver as TO, whatever it is spelled as; without --to
+# the Lisp is the four-argument call an older Emacs understands.
+f="$tmp/summary.md"; echo hi > "$f"
+for receiver in old-1 thread-2 keel:owner-7 'agent-session:claude::thread-2::/tmp/'; do
+  run '"Shared x"' file --to "$receiver" "$f" "the summary"
+  [[ $code -eq 0 ]] || fail "file --to $receiver: exit $code: $out"
+  sent '(rsr/agent-sessions-share-file "sender-1" "'"$f"'" "the summary" "" "'"$receiver"'")' "file --to $receiver"
+done
+run '"Shared x"' file "$f" "why"
+sent '(rsr/agent-sessions-share-file "sender-1" "'"$f"'" "why" "")' "file without --to"
+run '"No Emacs terminal registered for session id nobody"' file --to nobody "$f"
+[[ $code -ne 0 && "$out" == *"nobody"* ]] || fail "file --to refused: exit $code: $out"
 
 # Quotes, backslashes and apostrophes reach Lisp escaped, never as syntax.
 run '"Attached other: x"' attach other 'org:"a\b' "it's \"odd\""

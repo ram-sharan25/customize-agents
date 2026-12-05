@@ -316,21 +316,50 @@ caller prints.  This is what the CLI, the launcher and the workflow share."
       (rsr/agent-sessions--attach-to session kind target label category))
     (list kind target)))
 
+(declare-function rsr/agent-orchestration--resolve-recipient "agent-sessions-orchestration" (address))
+(declare-function rsr/agent-keel--buffer-for-owner-id "agent-sessions-keel" (owner-id))
+(declare-function rsr/agent-sessions--parse-session-link "agent-sessions-commands" (link))
+
+(defun rsr/agent-sessions--session-for-address (address)
+  "The live session ADDRESS names, or nil; `user-error' when it must be revived.
+ADDRESS is whatever `emacs-agent send --to' takes: a terminal id, a durable
+agent id, an `agent-session:' link, or an id an Emacs restart replaced (it
+resolves to the session's current terminal through the session log), and
+besides a shell's durable key `keel:OWNER-ID' (also as an `agent-terminal:'
+link).  A session only `emacs-agent send' could resume is not one: a thing
+sent to it would sit in a row nobody runs."
+  (or (rsr/agent-sessions--session-for-id address)
+      (rsr/agent-sessions--session-for-agent-id address)
+      (let ((key (if (string-prefix-p "agent-terminal:" address)
+                     (substring address (length "agent-terminal:"))
+                   address)))
+        (when-let* (((string-prefix-p "keel:" key))
+                    (pane (rsr/agent-keel--buffer-for-owner-id (substring key 5)))
+                    ((buffer-live-p pane)))
+          (rsr/agent-sessions--session-for-id
+           (buffer-local-value 'rsr/agent-session-id pane))))
+      (when-let ((link (and (string-prefix-p "agent-session:" address)
+                            (rsr/agent-sessions--parse-session-link address))))
+        (rsr/agent-sessions--session-for-agent-id (nth 1 link)))
+      (pcase (rsr/agent-orchestration--resolve-recipient address)
+        (`(,_ ,session nil) session)
+        (`(,_ ,_ ,_) (user-error "Session %s is not running" address)))))
+
 (defun rsr/agent-sessions--share-attach (terminal-id kind target label agent-sid to category)
   "Attach TARGET of KIND, as `emacs-share' names them, to a session; return (KIND TARGET).
-The session is the one in terminal TO (or with agent id TO) when given, else
-the caller's: TERMINAL-ID and AGENT-SID resolve as in
-`rsr/agent-sessions--session-for-share', which prefers the agent id.  CATEGORY
-is `attachment' or `inbox'; by default an `inbox' row (unread) when TO names
-another session, else a plain attachment of the caller.  A file sent as inbox
-has its versions saved (`rsr/agent-sessions--share-file'); an unmodified
-buffer visiting it is refreshed from disk.  Signal `user-error' with the
-message the caller prints."
+The session is the one TO names when given, as `emacs-agent send --to' reads
+it (`rsr/agent-sessions--session-for-address'), else the caller's: TERMINAL-ID
+and AGENT-SID resolve as in `rsr/agent-sessions--session-for-share', which
+prefers the agent id.  With TO, AGENT-SID is ignored: it is the sender's.
+CATEGORY is `attachment' or `inbox'; by default an `inbox' row (unread) when
+TO names another session, else a plain attachment of the caller.  A file sent
+as inbox has its versions saved (`rsr/agent-sessions--share-file'); an
+unmodified buffer visiting it is refreshed from disk.  Signal `user-error'
+with the message the caller prints."
   (let* ((to (and to (not (string-empty-p to)) to))
          (agent-sid (and agent-sid (not (string-empty-p agent-sid)) agent-sid))
          (session (if to
-                      (or (rsr/agent-sessions--session-for-id to)
-                          (rsr/agent-sessions--session-for-agent-id to))
+                      (rsr/agent-sessions--session-for-address to)
                     (rsr/agent-sessions--session-for-share terminal-id agent-sid))))
     (unless session
       (user-error (if (and agent-sid (not to))
@@ -349,8 +378,8 @@ The `emacs-share attach' entry point, over emacsclient.  KIND is a name of
 older verbs spell them; TARGET is a path (a file, a directory, or a
 `::*Heading' link into one) or a URL; LABEL is optional.  AGENT-SESSION-ID,
 when supplied, is the agent's durable thread identity and takes precedence
-over TERMINAL-ID.  TO names another session, by terminal id or agent id: the
-thing is then an unread inbox item of that session, and a file has its
+over TERMINAL-ID.  TO names another session, as `emacs-agent send --to' does
+\(`rsr/agent-sessions--session-for-address'): the thing is then an unread inbox item of that session, and a file has its
 versions saved; with none it is a plain attachment of the caller.  CATEGORY
 \(`attachment' or `inbox') overrides that default.
 Returns a string for the caller to print: \"Attached KIND: TARGET\", or the
@@ -366,15 +395,16 @@ reported in the value, not signalled."
 
 ;;;###autoload
 (defun rsr/agent-sessions-share-file (session-id path &optional label
-                                                agent-session-id)
+                                                agent-session-id to)
   "Send PATH to the agent session running in terminal SESSION-ID, unread.
 The `emacs-share file' entry point calls over emacsclient, so SESSION-ID is
-the terminal's EMACS_AGENT_SESSION_ID — the id the shell has (with `--to',
-the receiver's).  When AGENT-SESSION-ID is supplied, it is the agent's
-durable thread identity and takes precedence because a shared daemon can
-retain another terminal's id.  It is `rsr/agent-sessions-share-attach' of
-kind `file', as an inbox item: the hand-over verb stays inbox with or
-without a receiver.
+the terminal's EMACS_AGENT_SESSION_ID.  When AGENT-SESSION-ID is supplied,
+it is the agent's durable thread identity and takes precedence because a
+shared daemon can retain another terminal's id.  TO, when given, is the
+receiver instead, read as `emacs-agent send --to' reads it, and the
+sender's ids are not used.  It is `rsr/agent-sessions-share-attach' of kind
+`file', as an inbox item: the hand-over verb stays inbox with or without a
+receiver.
 If an unmodified buffer already visits PATH, refresh it from disk; modified
 buffers are left alone so sharing can never discard unsaved work.
 Returns a string for the caller to print: emacsclient is the agent's only
@@ -382,7 +412,7 @@ channel back, so a failure has to be reported in the value, not signalled."
   (condition-case err
       (progn
         (rsr/agent-sessions--share-attach session-id "file" path label
-                                          agent-session-id nil 'inbox)
+                                          agent-session-id to 'inbox)
         (rsr/agent-sessions--refresh-if-visible)
         (format "Shared %s" (abbreviate-file-name (expand-file-name path))))
     (user-error (error-message-string err))))

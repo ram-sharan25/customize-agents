@@ -921,11 +921,16 @@ again keeps the label it has. A new URL adds a new row.
 **`emacs-share attach KIND TARGET [LABEL] [--to ID]` is the one verb; `file`,
 `link` and `folder` are spellings of it.** All of them end in
 `rsr/agent-sessions-share-attach`, which resolves the session (the receiver
-`--to` names, by terminal id or agent id, else the caller by the durable agent
-id before the terminal id, never falling back from an unknown agent id to the
-terminal's session), checks the kind against the registry and the target
+`--to` names, else the caller by the durable agent id before the terminal id,
+never falling back from an unknown agent id to the terminal's session), checks the kind against the registry and the target
 against the disk or as a URL, and writes one attachment through the store.
-The rule that decides unread: *what an agent records is an attachment, what it
+`--to` reads its receiver the way `emacs-agent send --to` does
+(`rsr/agent-sessions--session-for-address`): a terminal id, a durable agent id,
+an `agent-session:` link, an id an Emacs restart replaced (so a child's
+`$EMACS_AGENT_PARENT` still finds its parent) and a shell's `keel:OWNER-ID`
+key, for `file` as for `attach` and `link`; a receiver only `emacs-agent send`
+could resume is refused, since a thing sent there would sit in a row nobody
+runs. The rule that decides unread: *what an agent records is an attachment, what it
 sends is inbox*. So `attach` and `link` without `--to` are plain attachments of
 the caller, never unread; with `--to` they are unread inbox items of the
 receiver, and a file sent that way has its versions saved. `file` is the

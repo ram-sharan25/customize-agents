@@ -3044,6 +3044,87 @@ unread; `emacs-share file F' (the wrapper) stays an unread inbox row."
         ;; A stale sender id never redirects to the terminal id's session.
         (should-not (rsr/agent-sessions-test--attachments "thread-1"))))))
 
+;;;; `--to' accepts what `emacs-agent send --to' accepts
+
+(defun rsr/agent-sessions-test--receiver-sessions ()
+  "A sender and a receiver whose agent id is receiver-thread, terminal t2."
+  (list (cons "sender" (list :agent-session-id "sender-thread"))
+        (cons "t2" (list :agent-session-id "receiver-thread" :agent-type "claude"
+                         :worktree-path "/tmp/r/"))))
+
+(ert-deftest rsr/agent-sessions-share-attach-to-follows-a-stale-terminal-id ()
+  "A child opened before an Emacs restart has the parent's old terminal id in
+$EMACS_AGENT_PARENT; `--to' follows it to the session's current id as
+`emacs-agent send --to' does, for `attach', `link' and `file'."
+  (rsr/agent-sessions-test--with-temp-db
+    (let ((sessions (rsr/agent-sessions-test--receiver-sessions))
+          (source (file-truename (make-temp-file "share-stale-" nil ".md"))))
+      (unwind-protect
+          (rsr/agent-sessions-test--with-share-sessions sessions
+            (cl-letf (((symbol-function 'rsr/agent-orchestration--resolve-recipient)
+                       (lambda (address)
+                         (and (equal address "old-1")
+                              (list "t2" (cdr (assoc "t2" sessions)) nil)))))
+              (should (string-prefix-p "Attached pr:"
+                                       (rsr/agent-sessions-share-attach
+                                        "sender" "pr" "https://x/pull/1" "" "" "old-1")))
+              (should (string-prefix-p "Linked pr:"
+                                       (rsr/agent-sessions-share-link
+                                        "sender" "pr" "https://x/pull/2" "" "" "old-1")))
+              (should (string-prefix-p "Shared "
+                                       (rsr/agent-sessions-share-file
+                                        "sender" source "" "" "old-1"))))
+            (should-not (rsr/agent-sessions-test--attachments "sender-thread"))
+            (should (equal '("inbox" "inbox" "inbox")
+                           (mapcar (lambda (row) (nth 3 row)) (rsr/agent-sessions-test--attachments
+                                            "receiver-thread")))))
+        (delete-file source)))))
+
+(ert-deftest rsr/agent-sessions-share-attach-to-takes-an-agent-session-link ()
+  (rsr/agent-sessions-test--with-temp-db
+    (let ((sessions (rsr/agent-sessions-test--receiver-sessions)))
+      (rsr/agent-sessions-test--with-share-sessions sessions
+        (should (string-prefix-p
+                 "Attached pr:"
+                 (rsr/agent-sessions-share-attach
+                  "sender" "pr" "https://x/pull/1" "" ""
+                  "agent-session:claude::receiver-thread::/tmp/r/")))
+        (should (equal '(("pr" "https://x/pull/1" nil "inbox" nil))
+                       (rsr/agent-sessions-test--attachments "receiver-thread")))))))
+
+(ert-deftest rsr/agent-sessions-share-attach-to-takes-a-shells-durable-key ()
+  "`keel:OWNER' names the shell the keel owner has under that id."
+  (rsr/agent-sessions-test--with-temp-db
+    (let ((sessions (rsr/agent-sessions-test--receiver-sessions)))
+      (rsr/agent-sessions-test--with-share-sessions sessions
+        (with-temp-buffer
+          (setq-local rsr/agent-session-id "t2")
+          (let ((pane (current-buffer)))
+            (cl-letf (((symbol-function 'rsr/agent-keel--buffer-for-owner-id)
+                       (lambda (owner) (and (equal owner "owner-7") pane))))
+              (should (string-prefix-p
+                       "Attached pr:"
+                       (rsr/agent-sessions-share-attach
+                        "sender" "pr" "https://x/pull/1" "" "" "keel:owner-7")))
+              (should (equal "No Emacs terminal registered for session id keel:owner-8"
+                             (rsr/agent-sessions-share-attach
+                              "sender" "pr" "https://x/pull/1" "" "" "keel:owner-8"))))))
+        (should (equal '(("pr" "https://x/pull/1" nil "inbox" nil))
+                       (rsr/agent-sessions-test--attachments "receiver-thread")))))))
+
+(ert-deftest rsr/agent-sessions-share-attach-to-refuses-a-session-that-would-revive ()
+  "A receiver `emacs-agent send' would have to resume gets nothing from
+`emacs-share': the thing would sit in a row nobody runs."
+  (rsr/agent-sessions-test--with-temp-db
+    (let ((sessions (rsr/agent-sessions-test--receiver-sessions)))
+      (rsr/agent-sessions-test--with-share-sessions sessions
+        (cl-letf (((symbol-function 'rsr/agent-orchestration--resolve-recipient)
+                   (lambda (address) (list address (list :agent-session-id "gone") t))))
+          (should (equal "Session gone-1 is not running"
+                         (rsr/agent-sessions-share-attach
+                          "sender" "pr" "https://x/pull/1" "" "" "gone-1"))))
+        (should-not (rsr/agent-sessions-test--attachments "gone"))))))
+
 (provide 'agent-sessions-test)
 ;;; agent-sessions-test.el ends here
 
