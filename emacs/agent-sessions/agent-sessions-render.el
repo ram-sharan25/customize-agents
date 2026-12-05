@@ -677,10 +677,10 @@ folder (sessions in no folder) gets no heading and is skipped when empty."
                                       nodes)
                         nodes)))
         (cond
-         ((and working-p (null visible))
-          (insert "No workspace in the working view; W on a workspace adds it\n"))
-         ((null visible)
+         ((null nodes)
           (insert "No active sessions.\n"))
+         ((null visible)
+          (insert "No workspace in the working view; W on a workspace adds it\n"))
          (t
           (dolist (node visible)
             (rsr/agent-sessions--insert-workspace node))))))

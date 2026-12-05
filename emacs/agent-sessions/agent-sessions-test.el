@@ -3054,6 +3054,21 @@ Each payload is camelCase with no event name, as agy sends it."
                                                    #'string<)))))))
         (mapc #'kill-buffer (list buf full working))))))
 
+(ert-deftest rsr/agent-sessions-working-view-says-no-sessions-without-workspaces ()
+  "With no live workspace the working view does not tell you to press W on one."
+  (rsr/agent-sessions-test--with-temp-db
+    (let ((rsr/agent-sessions-display-side nil)
+          (rsr/agent-sessions (make-hash-table :test 'equal)))
+      (unwind-protect
+          (cl-letf (((symbol-function 'pop-to-buffer) #'ignore)
+                    ((symbol-function 'rsr/agent-sessions--live-entries) #'ignore))
+            (rsr/agent-sessions-working-view)
+            (with-current-buffer rsr/agent-sessions-working-view-buffer-name
+              (should (string-match-p "No active sessions" (buffer-string)))
+              (should-not (string-match-p "W on a workspace" (buffer-string)))))
+        (when-let ((buf (get-buffer rsr/agent-sessions-working-view-buffer-name)))
+          (kill-buffer buf))))))
+
 (ert-deftest rsr/agent-sessions-working-view-k-removes-in-both-buffers ()
   "Killing a row with `k' in the working view removes it from both dashboard buffers."
   (rsr/agent-sessions-test--with-temp-db
