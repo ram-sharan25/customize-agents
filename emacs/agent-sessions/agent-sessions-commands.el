@@ -155,6 +155,7 @@ A not-running row is forgotten: its record ends and its row goes."
       (when (buffer-live-p dashboard)
         (with-current-buffer dashboard
           (rsr/agent-sessions--refresh)
+          (rsr/agent-sessions--refresh-if-visible dashboard)
           (when nearby-id
             (rsr/agent-sessions--goto-session-id nearby-id)))))
      ((not (buffer-live-p buf))
@@ -171,6 +172,7 @@ A not-running row is forgotten: its record ends and its row goes."
         (when (buffer-live-p dashboard)
           (with-current-buffer dashboard
             (rsr/agent-sessions--refresh)
+            (rsr/agent-sessions--refresh-if-visible dashboard)
             (when nearby-id
               (rsr/agent-sessions--goto-session-id nearby-id)))))))))
 
