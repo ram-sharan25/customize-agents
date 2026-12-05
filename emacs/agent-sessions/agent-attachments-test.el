@@ -631,6 +631,38 @@ Return (MAIN . WORKTREE), canonical directory names."
               (remhash "t5" rsr/agent-session-id->buffer)
               (kill-buffer shell))))))))
 
+(ert-deftest rsr/agent-attachments-kind-open-agent-shows-only-that-pane ()
+  "A live agent opens its one pane, never its keel split set (R5)."
+  (rsr/agent-attachments-test--with-db
+    (let ((pane (generate-new-buffer " *att-pane*"))
+          calls)
+      (dolist (sid '("s1" "gone"))
+        (sqlite-execute (rsr/agent-sessions--db)
+                        "INSERT INTO sessions (emacs_sid, agent_type, agent_sid, worktree, opened_at)
+                         VALUES ('e', 'claude', ?, '/tmp', 1)" (list sid)))
+      (unwind-protect
+          (cl-letf (((symbol-function 'rsr/agent-workspace--before-jump) #'ignore)
+                    ((symbol-function 'rsr/agent-sessions--buffer-for-agent-session)
+                     (lambda (sid) (and (equal sid "s1") pane)))
+                    ((symbol-function 'rsr/agent-keel-pane-p) (lambda (&optional _) t))
+                    ((symbol-function 'rsr/agent-keel--show-here)
+                     (lambda (&rest _) (push 'show-here calls)))
+                    ((symbol-function 'rsr/agent-keel-show)
+                     (lambda (&rest _) (push 'keel-show-brings-set calls)))
+                    ((symbol-function 'rsr/agent-session--clear-attention) #'ignore)
+                    ((symbol-function 'rsr/agent-sessions--mark-on-screen-soon) #'ignore)
+                    ((symbol-function 'rsr/agent-session-start)
+                     (lambda (&rest _) (push 'resumed calls))))
+            (rsr/agent-attachments--open
+             (list :kind 'agent :target "agent-session:claude::s1::/tmp/"))
+            (should (equal '(show-here) calls))
+            ;; An agent with no live buffer is resumed as before.
+            (setq calls nil)
+            (rsr/agent-attachments--open
+             (list :kind 'agent :target "agent-session:claude::gone::/tmp/"))
+            (should (equal '(resumed) calls)))
+        (kill-buffer pane)))))
+
 (ert-deftest rsr/agent-attachments-kind-missing-opens-nothing ()
   (rsr/agent-attachments-test--with-db
     (let ((id (plist-get (rsr/agent-attachments--attach s 'file "file:/nonexistent/zzz.txt") :id)))

@@ -18,6 +18,7 @@
 (declare-function rsr/agent-sessions--refresh-if-visible "agent-sessions-base" (&optional skip))
 (declare-function rsr/agent-sessions--session-for-agent-id "agent-sessions-base" (id))
 (declare-function rsr/agent-sessions--parse-session-link "agent-sessions-commands" (link))
+(declare-function rsr/agent-sessions--buffer-for-agent-session "agent-sessions-commands" (session-id))
 (declare-function rsr/agent-sessions--folder "agent-sessions-store" (id))
 (declare-function rsr/agent-sessions--live-entries "agent-sessions-terminals" ())
 (declare-function rsr/agent-keel--workspace-member-key "agent-sessions-keel" (owner-id &optional agent-sid))
@@ -783,7 +784,14 @@ Return nil when TARGET is not a directory."
 (defalias 'rsr/agent-attachments--open-worktree #'rsr/agent-attachments--open-codebase)
 
 (defun rsr/agent-attachments--open-agent (row)
-  (rsr/agent-sessions--org-follow-link (plist-get row :target)))
+  "Show the one live terminal of ROW's agent, never its keel split set (R5);
+resume the agent when it has no live terminal."
+  (let* ((target (plist-get row :target))
+         (sid (nth 1 (rsr/agent-sessions--parse-session-link target)))
+         (buf (and sid (rsr/agent-sessions--buffer-for-agent-session sid))))
+    (if (buffer-live-p buf)
+        (rsr/agent-sessions--show-terminal buf nil t)
+      (rsr/agent-sessions--org-follow-link target))))
 
 (defun rsr/agent-attachments--open-terminal (row)
   (let ((buf (rsr/agent-attachments--terminal-buffer
