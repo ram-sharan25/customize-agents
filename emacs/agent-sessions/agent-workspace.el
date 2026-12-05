@@ -139,13 +139,21 @@
     (remhash key rsr/agent-sessions--workspace-assignments)))
 
 (defun rsr/agent-workspace--member-rekey (old new)
-  "Move the OLD member to NEW, keeping NEW's placement if already known."
+  "Move the OLD member to NEW, keeping NEW's placement if already known.
+When NEW already had a row, OLD's is dropped; a workspace that leaves
+without a row ends then, as when its last row is removed."
   (unless (equal old new)
-    (let ((db (rsr/agent-sessions--db)))
+    (let* ((db (rsr/agent-sessions--db))
+           (source (plist-get (rsr/agent-workspace--member old) :workspace-id))
+           ended)
       (with-sqlite-transaction db
         (sqlite-execute db "UPDATE OR IGNORE members SET key = ? WHERE key = ?" (list new old))
-        (sqlite-execute db "DELETE FROM members WHERE key = ?" (list old))))
-    (rsr/agent-sessions--folders-invalidate)))
+        (sqlite-execute db "DELETE FROM members WHERE key = ?" (list old))
+        (when (and source (zerop (rsr/agent-workspace--member-count source)))
+          (rsr/agent-workspace--end-in-db db source)
+          (setq ended t)))
+      (rsr/agent-sessions--folders-invalidate)
+      (when ended (rsr/agent-workspace--after-end source)))))
 
 (defun rsr/agent-workspace--members (workspace-id)
   "Return the membership rows of WORKSPACE-ID."

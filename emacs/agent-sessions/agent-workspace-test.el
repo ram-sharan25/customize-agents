@@ -468,6 +468,35 @@ and (EVENT SID NAME) sends the terminal's hook NAME for agent session SID."
                                         (list (rsr/agent-attachments--owner 'session "resumed"))))))))
           (kill-buffer fresh))))))
 
+(ert-deftest rsr/agent-workspace-rekey-onto-a-known-session-ends-the-emptied-workspace ()
+  "A shell that turns out to be a known agent leaves no live workspace without rows."
+  (rsr/agent-workspace-test--with-db
+    (let* ((v (rsr/agent-workspace--create "V"))
+           (w (rsr/agent-workspace--create "W"))
+           (shell (rsr/agent-attachments--owner 'session "keel:O"))
+           (agent (rsr/agent-attachments--owner 'session "A")))
+      (rsr/agent-workspace--member-set "keel:O" v)
+      (rsr/agent-workspace--member-set "A" w)
+      (rsr/agent-workspace--working-view-set v t)
+      (rsr/agent-workspace--set-current v)
+      (rsr/agent-attachments--attach shell 'file "file:/tmp/shell-note" "shell note")
+      (rsr/agent-sessions--rekey-session "keel:O" "A")
+      (should-not (rsr/agent-workspace--member "keel:O"))
+      (should (eql w (plist-get (rsr/agent-workspace--member "A") :workspace-id)))
+      (should (equal (list w) (mapcar (lambda (row) (plist-get row :id))
+                                      (rsr/agent-workspace--live))))
+      (should (eql w rsr/agent-workspace-current))
+      (should (rsr/agent-workspace--history "V"))
+      (should-not (memq v (rsr/agent-workspace--working-view)))
+      (should (equal '("shell note")
+                     (mapcar (lambda (row) (plist-get row :label))
+                             (rsr/agent-attachments--rows (list agent)))))
+      ;; Merging within one workspace ends nothing.
+      (rsr/agent-workspace--member-set "extra" w)
+      (rsr/agent-workspace--member-rekey "extra" "A")
+      (should (equal (list w) (mapcar (lambda (row) (plist-get row :id))
+                                      (rsr/agent-workspace--live)))))))
+
 ;;;; The schema and the changeover from schema 3
 
 (ert-deftest rsr/agent-workspace-store-schema-is-version-4 ()
