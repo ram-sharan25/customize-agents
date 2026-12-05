@@ -133,6 +133,37 @@
                          (mapcar (lambda (key) (plist-get row key))
                                  '(:snapshot-kind :snapshot-key :snapshot-path)))))))))
 
+(ert-deftest rsr/agent-attachments-store-merge-keeps-every-saved-version ()
+  "A merge keeps the staying row's versions as its own; the incoming row's,
+and any it carried from an earlier merge, stay reachable from it."
+  (rsr/agent-attachments-test--with-db
+    (rsr/agent-workspace--member-set "sid2" w)
+    (let* ((f (rsr/agent-attachments-test--folder w))
+           (s2 (rsr/agent-attachments--owner 'session "sid2"))
+           (owner (rsr/agent-attachments--owner 'workspace w))
+           (a (plist-get (rsr/agent-attachments--attach s 'file "file:report" nil 'inbox) :id))
+           (b (plist-get (rsr/agent-attachments--attach s2 'file "file:report" nil 'inbox) :id))
+           (c (plist-get (rsr/agent-attachments--attach owner 'file "file:report" nil 'inbox) :id))
+           (db (rsr/agent-sessions--db)))
+      (rsr/agent-attachments--set-snapshot a "session" "sid" "/report")
+      (rsr/agent-attachments--set-snapshot b "session" "sid2" "/report")
+      (rsr/agent-attachments--set-snapshot c "session" "sid3" "/report")
+      (rsr/agent-attachments--pass-up "sid" f "One")
+      (rsr/agent-attachments--pass-up "sid2" f "Two")
+      (should-not (rsr/agent-attachments--row b))
+      (should (equal "sid" (plist-get (rsr/agent-attachments--row a) :snapshot-key)))
+      (should (equal '(("session" "sid2" "/report")) (rsr/agent-attachments--snapshots a)))
+      ;; The merged row merges again, into a row with versions of its own.
+      (rsr/agent-attachments--move a owner)
+      (should-not (rsr/agent-attachments--row a))
+      (should (equal "sid3" (plist-get (rsr/agent-attachments--row c) :snapshot-key)))
+      (should (equal '(("session" "sid" "/report") ("session" "sid2" "/report"))
+                     (sort (rsr/agent-attachments--snapshots c)
+                           (lambda (x y) (string< (cadr x) (cadr y))))))
+      ;; Removing the row forgets its histories, not the versions themselves.
+      (rsr/agent-attachments--dismiss c)
+      (should (equal '((0)) (sqlite-select db "SELECT COUNT(*) FROM attachment_snapshots"))))))
+
 (ert-deftest rsr/agent-attachments-store-generated-label-yields-to-user-label ()
   (rsr/agent-attachments-test--with-db
     (let* ((f (rsr/agent-attachments-test--folder w))

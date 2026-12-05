@@ -113,6 +113,18 @@
        snapshot_path   TEXT,
        label_generated INTEGER NOT NULL DEFAULT 0,
        UNIQUE (owner_kind, owner_key, target, category))"
+    ;; The other saved-version histories of an inbox row that several sent
+    ;; rows merged into (the changeover, a pass-up, a move): its own
+    ;; `snapshot_*' names the newest, where new versions go; these keep the
+    ;; older ones reachable.  They go with the row.
+    "CREATE TABLE IF NOT EXISTS attachment_snapshots (
+       attachment_id INTEGER NOT NULL,
+       kind          TEXT NOT NULL,
+       key           TEXT NOT NULL,
+       path          TEXT NOT NULL,
+       PRIMARY KEY (attachment_id, kind, key, path))"
+    "CREATE TRIGGER IF NOT EXISTS attachments_forget_snapshots AFTER DELETE ON attachments
+       BEGIN DELETE FROM attachment_snapshots WHERE attachment_id = old.id; END"
 
     "CREATE TABLE IF NOT EXISTS notes (
        kind       TEXT NOT NULL,
@@ -683,10 +695,12 @@ every repository of the log, of a member, of a folder and of CANDIDATES."
 (defun rsr/agent-sessions--cv-merge (group)
   "One attachment from the candidates of GROUP, newest first.
 The newest label stays (a label beats none); an inbox item is unread when any
-of them was; first attached, last updated and visited."
+of them was; first attached, last updated and visited.  The newest saved
+versions are its own (:snapshot), and every other history is kept with it
+\(:snapshots), so no sent version becomes unreachable."
   (let* ((newest (car group))
          (labelled (seq-find (lambda (c) (plist-get c :label)) group))
-         (snapshot (seq-find (lambda (c) (plist-get c :snapshot)) group))
+         (snapshots (delete-dups (delq nil (mapcar (lambda (c) (plist-get c :snapshot)) group))))
          (inbox (equal (plist-get newest :category) "inbox"))
          (reads (mapcar (lambda (c) (plist-get c :read)) group)))
     (list :kind (plist-get newest :kind)
@@ -698,11 +712,14 @@ of them was; first attached, last updated and visited."
           :updated (apply #'max (mapcar (lambda (c) (or (plist-get c :updated) 0)) group))
           :visited (let ((v (delq nil (mapcar (lambda (c) (plist-get c :visited)) group))))
                      (and v (apply #'max v)))
-          :snapshot (plist-get snapshot :snapshot))))
+          :snapshot (car snapshots)
+          :snapshots (cdr snapshots))))
 
 (defun rsr/agent-sessions--changeover-insert (db owner target category row)
   "Write attachment ROW of OWNER (KIND KEY WORKSPACE) at TARGET in CATEGORY; return its id.
-An identical row already there (left by the additive schema) is kept."
+An identical row already there (left by the additive schema) is kept, and
+every saved-version history of ROW that is not its own becomes one of its
+others."
   (pcase-let ((`(,kind ,key ,ws) owner)
               (`(,snap-kind ,snap-key ,snap-path) (plist-get row :snapshot)))
     (sqlite-execute db "INSERT INTO attachments
@@ -715,9 +732,16 @@ An identical row already there (left by the additive schema) is kept."
                           (plist-get row :from) (plist-get row :read) (plist-get row :attached)
                           (plist-get row :updated) (plist-get row :visited)
                           snap-kind snap-key snap-path (plist-get row :generated)))
-    (caar (sqlite-select db "SELECT id FROM attachments WHERE owner_kind = ? AND owner_key = ?
-                                                         AND target = ? AND category = ?"
-                         (list kind key target category)))))
+    (pcase-let ((`(,id ,own-kind ,own-key ,own-path)
+                 (car (sqlite-select db "SELECT id, snapshot_kind, snapshot_key, snapshot_path
+                                           FROM attachments WHERE owner_kind = ? AND owner_key = ?
+                                            AND target = ? AND category = ?"
+                                     (list kind key target category)))))
+      (dolist (snapshot (cons (plist-get row :snapshot) (plist-get row :snapshots)))
+        (when (and snapshot (not (equal snapshot (list own-kind own-key own-path))))
+          (sqlite-execute db "INSERT OR IGNORE INTO attachment_snapshots VALUES (?, ?, ?, ?)"
+                          (cons id snapshot))))
+      id)))
 
 (defun rsr/agent-sessions--cv-attachments (cv candidates)
   "Write CANDIDATES as attachments, merging those that are one thing on one owner."
@@ -754,6 +778,21 @@ An identical row already there (left by the additive schema) is kept."
                        (car (sqlite-select db "SELECT owner_kind, owner_key FROM attachments
                                                 WHERE id = ?" (list id))))
           (error "Changeover: row %s of %s did not reach %s %s" source table kind key))))
+    ;; Every saved-version history a sent file had is reachable from the
+    ;; attachment it became: as its own, or as one of its others.
+    (pcase-dolist (`(,kind ,key ,path)
+                   (sqlite-select db "SELECT s.kind, s.key, s.path FROM shared_file_snapshots s
+                                        JOIN shared_files f USING (kind, key, path)"))
+      (unless (sqlite-select db "SELECT 1 FROM attachments
+                                  WHERE snapshot_kind = ?1 AND snapshot_key = ?2
+                                    AND snapshot_path = ?3
+                                 UNION ALL
+                                 SELECT 1 FROM attachment_snapshots x
+                                   JOIN attachments a ON a.id = x.attachment_id
+                                  WHERE x.kind = ?1 AND x.key = ?2 AND x.path = ?3"
+                             (list kind key path))
+        (error "Changeover: the saved versions of %s sent to %s %s would be unreachable"
+               path kind key)))
     (pcase-dolist (`(,old folder ,new) (gethash "folders" ledger))
       (unless (sqlite-select db "SELECT 1 FROM folders_v4 WHERE id = ?" (list new))
         (error "Changeover: folder %s did not reach folder %s" old new)))

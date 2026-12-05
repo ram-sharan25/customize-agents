@@ -630,8 +630,48 @@ Git repository or has no committed history, leave its unread state unchanged."
          (rsr/agent-sessions--refresh-if-visible))))
     (_ (message "No shared file at point."))))
 
+(defun rsr/agent-sessions--file-other-histories (file key path)
+  "The saved-version histories of FILE besides its own (KEY at PATH).
+Rows merged into FILE's inbox row left them (`rsr/agent-attachments--snapshots');
+each is a `rsr/agent-sessions--file-snapshot-row' plist."
+  (when-let ((id (plist-get file :id)))
+    (delq nil (mapcar (pcase-lambda (`(,kind ,other-key ,other-path))
+                        (unless (equal (list kind other-key other-path)
+                                       (append key (list path)))
+                          (rsr/agent-sessions--file-snapshot-row
+                           (list (list kind other-key)) other-path)))
+                      (rsr/agent-attachments--snapshots id)))))
+
+(defun rsr/agent-sessions--submitted-versions (histories)
+  "The saved copies of HISTORIES, oldest first: each history's previous copy
+then its current one, the histories in the order they were last saved."
+  (cl-mapcan (lambda (history)
+               (delq nil (list (plist-get history :previous-path)
+                               (plist-get history :current-path))))
+             (sort (copy-sequence histories)
+                   (lambda (a b) (< (or (plist-get a :updated-at) 0)
+                                    (or (plist-get b :updated-at) 0))))))
+
+(defun rsr/agent-sessions--diff-versions (versions buffer)
+  "Fill BUFFER with the diff of each of VERSIONS against the one after it,
+newest first; return BUFFER."
+  (let ((parts (cl-loop for (new old) on (reverse versions) while old
+                        collect (with-temp-buffer
+                                  (diff-no-select old new "-u" t (current-buffer))
+                                  (buffer-string)))))
+    (with-current-buffer buffer
+      (let ((inhibit-read-only t))
+        (erase-buffer)
+        (apply #'insert parts))
+      (diff-mode)
+      (setq buffer-read-only t)
+      (goto-char (point-min)))
+    buffer))
+
 (defun rsr/agent-sessions-show-file-submission-diff ()
   "Show the diff between the latest two submissions of the file at point.
+A file sent by several sessions that merged into one inbox item keeps each
+one's versions: then every version is diffed against the next, newest first.
 Unlike `rsr/agent-sessions-show-file-diff', this compares cached copies made at
 share time and therefore works without Git and across uncommitted edits.  If
 the file predates snapshot support, save its current contents as the first
@@ -658,16 +698,21 @@ produced."
                (rsr/agent-attachments--set-snapshot (plist-get file :id) (car (car keys))
                                                     (cadr (car keys)) snapshot-path))
              (message "Saved current file as its first submitted snapshot"))
-         (let ((previous (plist-get snapshot :previous-path))
-               (current (plist-get snapshot :current-path)))
-           (unless previous
+         (let* ((histories (cons snapshot
+                                 (rsr/agent-sessions--file-other-histories
+                                  file (plist-get snapshot :key) snapshot-path)))
+                (versions (rsr/agent-sessions--submitted-versions histories)))
+           (unless (cdr versions)
              (user-error "File has only one submitted version"))
-           (unless (and (file-exists-p previous) (file-exists-p current))
+           (unless (seq-every-p #'file-exists-p versions)
              (user-error "Submitted-version cache is incomplete"))
            (let* ((name (file-name-nondirectory path))
                   (buffer-name (format "*Agent submission diff: %s*" name))
-                  (buffer (diff-no-select previous current "-u" t
-                                          (get-buffer-create buffer-name))))
+                  (buffer (if (cdr histories)
+                              (rsr/agent-sessions--diff-versions
+                               versions (get-buffer-create buffer-name))
+                            (diff-no-select (car versions) (cadr versions) "-u" t
+                                            (get-buffer-create buffer-name)))))
              (with-current-buffer buffer
                (setq-local header-line-format
                            (format "Submitted versions of %s"

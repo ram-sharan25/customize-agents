@@ -1226,7 +1226,12 @@ row per thing on a workspace, folder or session; category `inbox` is what an
 agent sent). `shared_links`, `registered_folders`, `shared_files` and
 `session_folders` are gone; `shared_file_snapshots` stays, and an inbox row
 names its saved versions in its `snapshot_*` columns, so a row that moves
-keeps them.
+keeps them. When rows that each had versions merge into one (two agents of a
+folder sent the same file and both passed up, or the changeover merged two
+spellings), the newest history stays the row's own, the one a new send adds
+to, and every other is kept in `attachment_snapshots` beside it, so no sent
+version becomes unreachable; a trigger drops them with the row. `D` then
+diffs every saved version against the next, newest first.
 
 **The current workspace is shown in the mode line.** Setup loads the id
 from SQLite and installs one mode-line entry; redisplay reads a cached name.
@@ -1290,8 +1295,9 @@ not `VACUUM` inside a transaction, so the copy comes first; without one,
 nothing runs and a warning says why. The change itself adds no transaction:
 it is part of the one the schema runs in, and it uses only that handle, so
 an error anywhere leaves the file as it was (with a warning). Before the old
-tables go, every one of their rows is checked against where it went; one
-unaccounted for undoes the lot. What becomes what:
+tables go, every one of their rows is checked against where it went, and
+every saved-version history a sent file had must be reachable from an
+attachment; one unaccounted for undoes the lot. What becomes what:
 
 - Each terminal the dashboard showed (a keel terminal not ended, stopped or
   not; an open session of an Emacs still running) is a member, in its

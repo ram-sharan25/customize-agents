@@ -4,6 +4,7 @@
 (require 'ert)
 (require 'agent-workspace)
 (require 'agent-attachments)
+(require 'agent-sessions-shared)
 
 (defmacro rsr/agent-workspace-test--with-db (&rest body)
   "Run BODY with a fresh on-disk database, removed afterwards."
@@ -384,7 +385,7 @@
       (should (equal "4" (rsr/agent-sessions--meta-get db "schema_version")))
       (should (equal "folders" rsr/agent-workspace--folders-table))
       (dolist (table '("workspaces" "members" "working_view" "screens" "attachments"
-                       "folders" "shared_file_snapshots"))
+                       "attachment_snapshots" "folders" "shared_file_snapshots"))
         (should (member table tables)))
       (dolist (table '("shared_links" "shared_files" "registered_folders" "session_folders"
                        "folders_v4"))
@@ -680,6 +681,99 @@ INSERT INTO keel_terminals (owner_id, id, group_name, cwd, updated_at, ended)
           (should (equal elsewhere (plist-get ended :home)))
           (should (equal "elsewhere" (plist-get ended :name)))
           (should (plist-get ended :ended-at)))))))
+
+(defconst rsr/agent-workspace-test--unreachable-snapshots
+  "SELECT count(*) FROM old.shared_file_snapshots s
+     JOIN old.shared_files f USING (kind, key, path)
+    WHERE NOT EXISTS (SELECT 1 FROM main.attachments a
+                       WHERE a.snapshot_kind = s.kind AND a.snapshot_key = s.key
+                         AND a.snapshot_path = s.path)
+      AND NOT EXISTS (SELECT 1 FROM main.attachment_snapshots x
+                        JOIN main.attachments a ON a.id = x.attachment_id
+                       WHERE x.kind = s.kind AND x.key = s.key AND x.path = s.path)"
+  "How many saved-version histories a sent file of the old database had that
+no attachment reaches: the reviewer's check, with a merged item's other
+histories.  Run with the old database attached as `old'.")
+
+(defun rsr/agent-workspace-test--unreachable (db backup)
+  "Run `rsr/agent-workspace-test--unreachable-snapshots' on DB against BACKUP."
+  (sqlite-execute db "ATTACH DATABASE ? AS old" (list backup))
+  (unwind-protect (caar (sqlite-select db rsr/agent-workspace-test--unreachable-snapshots))
+    (sqlite-execute db "DETACH DATABASE old")))
+
+(ert-deftest rsr/agent-workspace-changeover-keeps-every-saved-version ()
+  "Two closed agents of one folder sent the same file, each with versions of
+its own: the one inbox item they merge into reaches all of them, and its
+submission diff shows them."
+  (rsr/agent-workspace-test--with-v3
+      "INSERT INTO sessions (emacs_sid, agent_type, agent_sid, worktree, repo, label, title,
+                      opened_at, closed_at, close_reason) VALUES
+  ('old-1', 'claude', 'sid-g1', '@ROOT@', '@ROOT@', 'main (main)', 'Gone one', 60, 65, 'killed'),
+  ('old-2', 'claude', 'sid-g2', '@ROOT@', '@ROOT@', 'main (main)', 'Gone two', 62, 66, 'killed');
+INSERT INTO session_folders VALUES ('sid-g1', 1), ('sid-g2', 1);
+INSERT INTO shared_files VALUES
+  ('session', 'sid-g1', '@FILE@', 'first', 61, 63, 64),
+  ('session', 'sid-g2', '@FILE@', 'second', 62, 64, NULL);
+INSERT INTO shared_file_snapshots VALUES
+  ('session', 'sid-g1', '@FILE@', '@SNAP1@', '@SNAP2@', 63),
+  ('session', 'sid-g2', '@FILE@', NULL, '@ELSEWHERE@g2-current.md', 64);
+"
+    (write-region "v3" nil (expand-file-name "g2-current.md"
+                                             (rsr/agent-workspace-test--place "@ELSEWHERE@" places)))
+    (let* ((db (rsr/agent-sessions--db))
+           (file (rsr/agent-workspace-test--place "@FILE@" places))
+           (backup (car (rsr/agent-workspace-test--backups rsr/agent-sessions-db-file)))
+           (items (sqlite-select db "SELECT id, snapshot_key FROM attachments
+                                      WHERE owner_kind = 'folder' AND category = 'inbox'")))
+      (should (equal "4" (rsr/agent-sessions--meta-get db "schema_version")))
+      ;; One item; the newest history is the one new versions go to.
+      (should (equal 1 (length items)))
+      (should (equal "sid-g2" (cadr (car items))))
+      (should (equal (list (list "session" "sid-g1" file))
+                     (rsr/agent-attachments--snapshots (caar items))))
+      (should (eql 0 (rsr/agent-workspace-test--unreachable db backup)))
+      ;; Its submission diff goes through every version, newest first.
+      (let (shown)
+        (cl-letf (((symbol-function 'rsr/agent-sessions--file-at-point)
+                   (lambda ()
+                     (list (list :agent-session-id "sid-a1") file
+                           (list :id (caar items) :path file
+                                 :snapshot-key '("session" "sid-g2") :snapshot-path file))))
+                  ((symbol-function 'rsr/agent-sessions--set-visited) #'ignore)
+                  ((symbol-function 'pop-to-buffer)
+                   (lambda (buffer &rest _) (setq shown buffer))))
+          (rsr/agent-sessions-show-file-submission-diff))
+        (unwind-protect
+            (with-current-buffer shown
+              (goto-char (point-min))
+              (should (re-search-forward "^-v2" nil t))
+              (should (re-search-forward "^\\+v3" nil t))
+              (should (re-search-forward "^-v1" nil t))
+              (should (re-search-forward "^\\+v2" nil t)))
+          (kill-buffer shown))))))
+
+(ert-deftest rsr/agent-workspace-changeover-stops-before-losing-a-version ()
+  "A changeover that would leave a sent file's saved versions unreachable is
+undone: the old tables stay."
+  (rsr/agent-workspace-test--with-v3
+      "INSERT INTO shared_files VALUES ('session', '@PID@-2', '@FILE@', 'early', 61, 61, NULL);
+INSERT INTO shared_file_snapshots VALUES
+  ('session', '@PID@-2', '@FILE@', NULL, '@SNAP1@', 61);
+"
+    (let (warnings)
+      (cl-letf* ((merge (symbol-function 'rsr/agent-sessions--cv-merge))
+                 ((symbol-function 'rsr/agent-sessions--cv-merge)
+                  (lambda (group) (plist-put (funcall merge group) :snapshots nil)))
+                 ((symbol-function 'display-warning)
+                  (lambda (_type text &rest _) (push text warnings))))
+        (ignore-errors (rsr/agent-sessions--db)))
+      (should (string-match-p "would be unreachable" (car warnings)))
+      (let ((db (rsr/agent-workspace-test--open-read-only rsr/agent-sessions-db-file)))
+        (unwind-protect
+            (progn
+              (should (equal "3" (rsr/agent-sessions--meta-get db "schema_version")))
+              (should (equal '((2)) (sqlite-select db "SELECT COUNT(*) FROM shared_files"))))
+          (sqlite-close db))))))
 
 (ert-deftest rsr/agent-workspace-changeover-backup-holds-what-is-only-in-the-log ()
   (rsr/agent-workspace-test--with-db

@@ -168,6 +168,39 @@ When DB is supplied, the surrounding transaction will invalidate caches."
                          (list kind key path id))
     (rsr/agent-attachments--changed)))
 
+(defun rsr/agent-attachments--snapshots (id)
+  "The other saved-version histories of attachment ID, as (KIND KEY PATH) lists.
+Its own `snapshot_*' columns name the newest; these are what rows merged into
+it brought."
+  (sqlite-select (rsr/agent-sessions--db)
+                 "SELECT kind, key, path FROM attachment_snapshots
+                   WHERE attachment_id = ? ORDER BY rowid"
+                 (list id)))
+
+(defun rsr/agent-attachments--keep-snapshots (db from to)
+  "Give attachment TO in DB every saved-version history of FROM, which is going.
+Call it after TO's own pointer is written and before FROM is deleted: FROM's
+pointer, unless it is TO's, and FROM's other histories become TO's others."
+  (sqlite-execute db "INSERT OR IGNORE INTO attachment_snapshots
+                        SELECT ?2, f.snapshot_kind, f.snapshot_key, f.snapshot_path
+                          FROM attachments f, attachments t
+                         WHERE f.id = ?1 AND t.id = ?2 AND f.snapshot_key IS NOT NULL
+                           AND NOT (f.snapshot_kind IS t.snapshot_kind
+                                    AND f.snapshot_key IS t.snapshot_key
+                                    AND f.snapshot_path IS t.snapshot_path)"
+                  (list from to))
+  (sqlite-execute db "INSERT OR IGNORE INTO attachment_snapshots
+                        SELECT ?2, kind, key, path FROM attachment_snapshots
+                         WHERE attachment_id = ?1"
+                  (list from to))
+  (sqlite-execute db "DELETE FROM attachment_snapshots
+                       WHERE attachment_id = ?1 AND EXISTS (
+                         SELECT 1 FROM attachments t WHERE t.id = ?1
+                            AND t.snapshot_kind = attachment_snapshots.kind
+                            AND t.snapshot_key = attachment_snapshots.key
+                            AND t.snapshot_path = attachment_snapshots.path)"
+                  (list to)))
+
 (defun rsr/agent-attachments--rows (owners &optional kinds category)
   "Return attachment plists of OWNERS, optionally filtered by KINDS and CATEGORY."
   (when owners
@@ -239,7 +272,9 @@ has its destination category."
                                     '(:from-key :read-at :updated-at :visited-at
                                       :snapshot-kind :snapshot-key :snapshot-path))
                             (list result-id)))
-    (when merged (sqlite-execute db "DELETE FROM attachments WHERE id = ?" (list id)))
+    (when merged
+      (rsr/agent-attachments--keep-snapshots db id result-id)
+      (sqlite-execute db "DELETE FROM attachments WHERE id = ?" (list id)))
     result-id))
 
 (defun rsr/agent-attachments--move (id owner)
