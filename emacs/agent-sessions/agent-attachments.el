@@ -15,6 +15,7 @@
 (declare-function rsr/agent-sessions--org-follow-link "agent-sessions-commands" (link &optional arg))
 (declare-function rsr/agent-sessions--show-terminal "agent-sessions-display" (buf &optional display single))
 (declare-function rsr/agent-sessions--session-title "agent-sessions-terminals" (session))
+(declare-function rsr/agent-sessions--refresh-if-visible "agent-sessions-base" (&optional skip))
 (declare-function rsr/agent-sessions--session-for-agent-id "agent-sessions-base" (id))
 (declare-function rsr/agent-sessions--parse-session-link "agent-sessions-commands" (link))
 (declare-function rsr/agent-sessions--folder "agent-sessions-store" (id))
