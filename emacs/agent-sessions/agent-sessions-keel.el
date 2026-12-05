@@ -89,8 +89,7 @@
   "Seconds between a sent command's text and its Enter in a keel pane.
 The owner writes input to the terminal as it comes, so text and Enter sent
 together are one read for the program, and a TUI such as Claude takes that
-as a paste: Enter becomes a newline.  tmux's two `send-keys' calls arrive
-apart; this keeps them apart too."
+as a paste: Enter becomes a newline.  This delay makes them two reads."
   :type 'number)
 
 (define-error 'rsr/agent-keel-error "keel")
@@ -271,10 +270,9 @@ the pane's own variables are kept."
 
 (defun rsr/agent-keel--send-input (bytes)
   "Send BYTES, which ghostel wrote for the current pane, as an input frame.
-A focus report (mode 1004) is dropped, as tmux drops it with `focus-events'
-off: the program always believes it is focused, as under tmux.  Otherwise
-an agent the user looked at and left is told it is unfocused, and how it
-then takes typed or delivered input differs from tmux."
+A focus report (mode 1004) is dropped: the program always believes it is
+focused.  Otherwise an agent the user looked at and left is told it is
+unfocused, and it then takes typed or delivered input differently."
   (unless (member bytes '("\e[I" "\e[O"))
     (rsr/agent-keel--frame rsr/agent-keel--proc ?i bytes)))
 
