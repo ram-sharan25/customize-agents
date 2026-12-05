@@ -30,6 +30,8 @@
 (declare-function rsr/agent-workspace--before-jump "agent-workspace")
 (declare-function rsr/agent-workspace--landing-interactive "agent-workspace")
 (defvar rsr/agent-workspace--landing-override)
+(defvar rsr/agent-workspace-current nil)
+(defvar rsr/agent-workspace--replace-key nil)
 (declare-function ghostel "ghostel")
 (declare-function ghostel-send-key "ghostel")
 (declare-function magit-list-repos "magit-repos")
@@ -297,6 +299,9 @@ JOB is (agent ROW OLD) or (shell (:owner-id :cwd :group))."
             (`(shell ,shell)
              (setq old (plist-get shell :owner-id))
              (let ((rsr/agent-keel--seed old)
+                   (rsr/agent-workspace--replace-key
+                    (rsr/agent-keel--workspace-member-key
+                     old (plist-get (rsr/agent-keel--log-row-for old) :agent-sid)))
                    (rsr/agent-keel--group-override (plist-get shell :group)))
                (when-let* ((buf (rsr/agent-sessions--create-terminal (plist-get shell :cwd))))
                  (buffer-local-value 'rsr/agent-keel--id buf)))))))
@@ -504,15 +509,19 @@ on screen to take its place; a pane alone keeps its window."
   (unless (rsr/agent-keel-pane-p)
     (user-error "Not a keel pane"))
   (let ((buf (current-buffer))
-        (win (selected-window)))
+        (win (selected-window))
+        (workspace rsr/agent-workspace-current))
     (when (y-or-n-p (format "End %s and its program? " (buffer-name buf)))
-      (with-current-buffer buf
-        (setq-local rsr/agent-keel--detach-only nil)
-        ;; This command asked; the pane's own question must not follow.
-        (setq-local kill-buffer-query-functions nil))
-      (let ((kill-buffer-query-functions nil))
-        (kill-buffer buf))
-      (when (and (window-live-p win)
+      (if-let* ((lost (rsr/agent-keel--lost-for-owner rsr/agent-keel--id)))
+          (rsr/agent-keel-forget-lost lost)
+        (with-current-buffer buf
+          (setq-local rsr/agent-keel--detach-only nil)
+          ;; This command asked; the pane's own question must not follow.
+          (setq-local kill-buffer-query-functions nil))
+        (let ((kill-buffer-query-functions nil))
+          (kill-buffer buf)))
+      (when (and (eql workspace rsr/agent-workspace-current)
+                 (window-live-p win)
                  (seq-some (lambda (w)
                              (and (not (eq w win))
                                   (rsr/agent-keel-pane-p (window-buffer w))))

@@ -10,6 +10,10 @@
 
 (declare-function rsr/agent-sessions--create-terminal "agent-sessions-commands")
 (declare-function rsr/agent-sessions--session-for-id "agent-sessions-terminals")
+(declare-function rsr/agent-attachments--owner "agent-attachments")
+(declare-function rsr/agent-attachments--pass-up "agent-attachments")
+(declare-function rsr/agent-attachments--move-with-session "agent-attachments")
+(declare-function rsr/agent-attachments--changed "agent-attachments")
 
 (defconst rsr/agent-workspace--folders-table "folders"
   "The table of folders, each in one workspace (schema 4).")
@@ -90,13 +94,15 @@
 (defun rsr/agent-workspace--end (id)
   "End workspace ID, retaining its folders and attachments as history."
   (let ((db (rsr/agent-sessions--db)))
-    (with-sqlite-transaction db
-      (sqlite-execute db "UPDATE workspaces SET ended_at = ? WHERE id = ? AND ended_at IS NULL"
-                      (list (rsr/agent-sessions--now) id))
-      (dolist (table '("working_view" "screens" "members"))
-        (sqlite-execute db (format "DELETE FROM %s WHERE workspace_id = ?" table) (list id))))
-    ;; Its folders and members leave the dashboard's cache with it.
+    (with-sqlite-transaction db (rsr/agent-workspace--end-in-db db id))
     (rsr/agent-sessions--folders-invalidate)))
+
+(defun rsr/agent-workspace--end-in-db (db id)
+  "End workspace ID within DB's transaction, preserving history."
+  (sqlite-execute db "UPDATE workspaces SET ended_at = ? WHERE id = ? AND ended_at IS NULL"
+                  (list (rsr/agent-sessions--now) id))
+  (dolist (table '("working_view" "screens" "members"))
+    (sqlite-execute db (format "DELETE FROM %s WHERE workspace_id = ?" table) (list id))))
 
 (defun rsr/agent-workspace--member-row (row)
   "Turn a SQL member ROW into a member plist, or nil."
@@ -196,6 +202,10 @@
 Deferred window hooks must not treat that selection as a direct landing.")
 (defvar rsr/agent-workspace--resume-key nil
   "The agent identity that the terminal being opened will resume.")
+(defvar rsr/agent-workspace--replacing nil
+  "Non-nil when temporarily closing a terminal for relocation, not removal.")
+(defvar rsr/agent-workspace--replace-key nil
+  "Durable identity of a terminal this new buffer replaces.")
 
 (defun rsr/agent-workspace--screen-capture (&optional frame)
   "Capture FRAME's writable screen, naming file buffers by path and panes by id."
@@ -499,7 +509,7 @@ Keep existing membership during adoption, restart and later hook events."
            (keys (rsr/agent-sessions--member-keys session))
            (key (car keys))
            (member nil))
-      (dolist (old (cdr keys))
+      (dolist (old (delete-dups (delq nil (cons rsr/agent-workspace--replace-key (cdr keys)))))
         (when (rsr/agent-workspace--member old)
           (rsr/agent-sessions--rekey-session old key)))
       (setq member (rsr/agent-workspace--member key))
@@ -513,6 +523,76 @@ Keep existing membership during adoption, restart and later hook events."
         (setq rsr/agent-keel--group
               (plist-get (rsr/agent-workspace--get (plist-get member :workspace-id)) :name)))
       member)))
+
+(defun rsr/agent-workspace--after-end (id)
+  "Handle focus and refresh after ending workspace ID in the store."
+  (rsr/agent-sessions--folders-invalidate)
+  (when (eql id rsr/agent-workspace-current)
+    (let ((next (plist-get (car (rsr/agent-workspace--live)) :id)))
+      (rsr/agent-workspace--set-current next)
+      (if next
+          (progn
+            (rsr/agent-workspace--touch next)
+            (rsr/agent-workspace--arrive next))
+        (setq rsr/agent-workspace--state-workspace nil
+              rsr/agent-workspace--state-now nil
+              rsr/agent-workspace--state-before nil
+              rsr/agent-workspace--arrival-selection nil))))
+  (rsr/agent-sessions--refresh-if-visible)
+  (message "Workspace %s ended" (plist-get (rsr/agent-workspace--get id) :name)))
+
+(defun rsr/agent-workspace--member-ended (key title)
+  "Remove terminal KEY after it ends, passing its items up under TITLE.
+End its workspace if no other members remain; otherwise leave it live."
+  (require 'agent-attachments)
+  (when-let* ((member (and key (rsr/agent-workspace--member key))))
+    (let* ((db (rsr/agent-sessions--db))
+           (id (plist-get member :workspace-id))
+           (folder (plist-get member :folder-id))
+           (owner (if folder (rsr/agent-attachments--owner 'folder folder)
+                    (rsr/agent-attachments--owner 'workspace id)))
+           (ended nil))
+      (with-sqlite-transaction db
+        (rsr/agent-attachments--pass-up key owner title db)
+        (if (= 1 (rsr/agent-workspace--member-count id))
+            (progn (rsr/agent-workspace--end-in-db db id) (setq ended t))
+          (rsr/agent-workspace--member-remove key)))
+      (rsr/agent-attachments--changed)
+      (if ended (rsr/agent-workspace--after-end id)
+        (rsr/agent-sessions--refresh-if-visible)))))
+
+(defun rsr/agent-workspace-move (key workspace-id &optional folder-id)
+  "Move session KEY and its attachments to WORKSPACE-ID and optional FOLDER-ID.
+An empty source workspace ends.  No attachments pass up during a move."
+  (require 'agent-attachments)
+  (let* ((member (or (rsr/agent-workspace--member key) (user-error "No such member: %s" key)))
+         (source (plist-get member :workspace-id))
+         (dest (rsr/agent-workspace--get workspace-id))
+         (folder (and folder-id (rsr/agent-sessions--folder folder-id)))
+         (db (rsr/agent-sessions--db))
+         ended)
+    (unless (and dest (not (plist-get dest :ended-at)))
+      (user-error "No live workspace: %s" workspace-id))
+    (when (and folder-id (not (eql workspace-id (plist-get folder :workspace-id))))
+      (user-error "Folder is not in workspace %s" (plist-get dest :name)))
+    (unwind-protect
+        (with-sqlite-transaction db
+          (rsr/agent-workspace--member-set key workspace-id folder-id)
+          (unless (eql source workspace-id)
+            (rsr/agent-attachments--move-with-session db key workspace-id)
+            (when (zerop (rsr/agent-workspace--member-count source))
+              (rsr/agent-workspace--end-in-db db source)
+              (setq ended t))))
+      (rsr/agent-sessions--folders-invalidate))
+    (rsr/agent-attachments--changed)
+    (dolist (buf (buffer-list))
+      (when (equal key (plist-get (rsr/agent-workspace--buffer-member buf) :key))
+        (with-current-buffer buf
+          (setq-local rsr/agent-session--folder-id folder-id)
+          (when (rsr/agent-keel-pane-p buf)
+            (setq rsr/agent-keel--group (plist-get dest :name))))))
+    (if ended (rsr/agent-workspace--after-end source)
+      (rsr/agent-sessions--refresh-if-visible))))
 
 (defun rsr/agent-workspace--history (name)
   "Return ended workspaces named NAME, most recently ended first."

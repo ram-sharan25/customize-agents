@@ -1248,6 +1248,14 @@ Selecting another workspace's terminal lands there without restoring its
 layout. Selecting a file never lands. Keel's group label comes from the
 terminal's workspace, not its current checkout.
 
+**Removing a terminal is different from detaching a pane.** Only a confirmed
+end removes membership. Exited or lost terminals remain rows until removed;
+`C-x k` with `n` just detaches. The model passes the removed member's things
+up to its folder or workspace and keeps unread inbox items unread. The last
+row ends the workspace; its folders and items remain in history, and Emacs
+returns to the most recently used live workspace. Moving a terminal instead
+carries its items and can end an empty source without passing anything up.
+
 **A workspace screen includes the whole selected frame.** The workspace
 model tracks the current and previous window states and saves the current
 one after a short delay, on a package jump, and at shutdown. A workspace

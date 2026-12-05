@@ -133,10 +133,13 @@ CATEGORY defaults to `attachment'.  Re-sending an inbox row makes it unread."
                                 (symbol-name kind) target label (symbol-name category) from-key now now))
           (list :id (caar (sqlite-select db "SELECT last_insert_rowid()")) :result 'added))))))
 
-(defun rsr/agent-attachments--detach (id)
-  "Delete attachment ID without touching its target or snapshot files."
-  (prog1 (sqlite-execute (rsr/agent-sessions--db) "DELETE FROM attachments WHERE id = ?" (list id))
-    (rsr/agent-attachments--changed)))
+(defun rsr/agent-attachments--detach (id &optional db)
+  "Delete attachment ID without touching its target or snapshot files.
+When DB is supplied, the surrounding transaction will invalidate caches."
+  (let ((count (sqlite-execute (or db (rsr/agent-sessions--db))
+                               "DELETE FROM attachments WHERE id = ?" (list id))))
+    (unless db (rsr/agent-attachments--changed))
+    count))
 
 (defun rsr/agent-attachments--dismiss (id)
   "Delete inbox item ID, leaving the item on disk."
@@ -247,18 +250,29 @@ has its destination category."
         (rsr/agent-attachments--relocate db row owner (rsr/agent-attachments--require-workspace owner))))
     (rsr/agent-attachments--changed)))
 
-(defun rsr/agent-attachments--pass-up (session-key owner title)
-  "Pass all of SESSION-KEY's rows up to OWNER, identified as coming from TITLE."
-  (let ((db (rsr/agent-sessions--db)))
-    (with-sqlite-transaction db
+(defun rsr/agent-attachments--pass-up (session-key owner title &optional db)
+  "Pass SESSION-KEY's rows up to OWNER, identified as coming from TITLE.
+Use the caller's transaction if DB is supplied; otherwise open our own."
+  (if db
       (let ((workspace (rsr/agent-attachments--require-workspace owner)))
-        (dolist (row (rsr/agent-attachments--rows (list (rsr/agent-attachments--owner 'session session-key))))
+        (dolist (row (rsr/agent-attachments--rows
+                      (list (rsr/agent-attachments--owner 'session session-key))))
           (let ((label (plist-get row :label)))
             (plist-put row :from-key session-key)
             (plist-put row :label (if label (format "from %s: %s" title label) (format "from %s" title)))
             (unless label (plist-put row :label-generated t)))
-          (rsr/agent-attachments--relocate db row owner workspace))))
+          (rsr/agent-attachments--relocate db row owner workspace)))
+    (let ((db (rsr/agent-sessions--db)))
+      (with-sqlite-transaction db
+        (rsr/agent-attachments--pass-up session-key owner title db)))
     (rsr/agent-attachments--changed)))
+
+(defun rsr/agent-attachments--move-with-session (db session-key workspace)
+  "Move SESSION-KEY's own attachments to WORKSPACE in DB's transaction.
+Their owner and identity do not change."
+  (sqlite-execute db "UPDATE attachments SET workspace_id = ?
+                      WHERE owner_kind = 'session' AND owner_key = ?"
+                  (list workspace session-key)))
 
 (defun rsr/agent-attachments--history (name)
   "Return rows of ended workspaces named NAME, newest workspace first."

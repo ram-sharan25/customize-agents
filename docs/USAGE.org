@@ -141,6 +141,15 @@ changing your screen. Selecting a terminal makes its workspace current;
 visiting a file doesn't. Dashboard =+= on a folder of a different workspace
 starts its terminal without selecting it.
 
+* Closing a workspace's terminals
+
+Closing a terminal passes its attachments and inbox up to its folder, or to
+its workspace if it has no folder. Unread items stay unread. Detaching a
+keel pane with =C-x k= then =n= does not close the terminal. A stopped
+terminal counts until you remove its row with =k=. When the last row is
+removed, the workspace goes to history and Emacs returns to the most
+recently used live workspace, if any. Nothing on disk is deleted.
+
 * Workspace screens
 
 A workspace's screen is the selected frame's entire layout, not just its

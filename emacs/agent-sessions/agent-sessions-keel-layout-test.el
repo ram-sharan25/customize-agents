@@ -502,6 +502,8 @@
             (rsr/agent-keel-kill-pane)))
         (should (= 1 asked))
         (should-not (buffer-live-p a))
+        (should-not (rsr/agent-workspace--member "keel:ta"))
+        (should (rsr/agent-workspace--member "keel:tb"))
         (let ((kills (rsr/agent-keel-test--kills)))
           (should (= 1 (length kills)))
           (should (equal "ta" (alist-get 'id (car kills))))

@@ -64,7 +64,12 @@
 (defvar rsr/agent-sessions--db)
 (defvar rsr/agent-sessions--open-options)
 (declare-function rsr/agent-workspace--register-terminal "agent-workspace")
+(declare-function rsr/agent-workspace--member-ended "agent-workspace")
+(declare-function rsr/agent-workspace--member "agent-workspace")
+(declare-function rsr/agent-workspace--buffer-member "agent-workspace")
+(declare-function rsr/agent-sessions--session-title "agent-sessions-terminals")
 (defvar rsr/agent-workspace--resume-key nil)
+(defvar rsr/agent-workspace--replacing nil)
 (declare-function rsr/agent-workspace--before-jump "agent-workspace")
 (defvar rsr/agent-sessions--restore-prompt)
 (defvar server-socket-dir)
@@ -617,11 +622,34 @@ global hook, not a buffer-local one, so that such a binding silences it."
 ;; Global on purpose: see the docstring.
 (add-hook 'kill-buffer-query-functions #'rsr/agent-keel--query-kill)
 
+(defun rsr/agent-keel--workspace-member-key (owner-id &optional agent-sid)
+  "Return OWNER-ID's existing membership key, trying durable AGENT-SID first."
+  (when (fboundp 'rsr/agent-workspace--member)
+    (let ((shell-key (rsr/agent-keel--owner-key owner-id)))
+      (cond ((and agent-sid (rsr/agent-workspace--member agent-sid)) agent-sid)
+            ((rsr/agent-workspace--member shell-key) shell-key)))))
+
 (defun rsr/agent-keel-kill-terminal (owner-id)
-  "End the owner's terminal OWNER-ID and forget it.
-The record is marked ended first: an unreachable owner changes nothing there."
-  (ignore-errors (rsr/agent-keel--mark-ended owner-id))
-  (rsr/agent-keel--call `((op . "kill") (id . ,owner-id) (forget . t))))
+  "End the owner's terminal OWNER-ID and forget its row on confirmation.
+When the owner cannot answer, retain membership for the next reconciliation."
+  (let* ((buf (rsr/agent-keel--buffer-for-owner-id owner-id))
+         (row (rsr/agent-keel--log-row-for owner-id))
+         (key (unless rsr/agent-workspace--replacing
+                (or (and buf (fboundp 'rsr/agent-workspace--buffer-member)
+                         (plist-get (rsr/agent-workspace--buffer-member buf) :key))
+                    (rsr/agent-keel--workspace-member-key owner-id (plist-get row :agent-sid)))))
+         (title (or (and buf (fboundp 'rsr/agent-sessions--session-title)
+                         (rsr/agent-sessions--session-title (list :buffer buf)))
+                    (plist-get row :title) (and buf (buffer-name buf)) owner-id))
+         (ended (condition-case err
+                    (rsr/agent-keel--call `((op . "kill") (id . ,owner-id) (forget . t)))
+                  (rsr/agent-keel-error
+                   (if (equal (cadr err) "no such terminal") t
+                     (signal (car err) (cdr err)))))))
+    (when ended
+      (rsr/agent-keel--mark-ended owner-id)
+      (when key (rsr/agent-workspace--member-ended key title)))
+    ended))
 
 (defun rsr/agent-keel--on-kill ()
   "End or detach the terminal of the pane being killed, from `kill-buffer-hook'.
@@ -629,8 +657,12 @@ Runs before `rsr/agent-session--cleanup'.  An unreachable owner is ignored.
 A pane whose terminal went with the owner only detaches: there is nothing
 to end, and its record stays lost, so its row stays until `k'."
   (rsr/agent-keel--on-detach)
-  (if (or rsr/agent-keel--detach-only (eq rsr/agent-keel--exit 'gone))
-      (progn
+  (unless (or (eq rsr/agent-keel--exit 'gone)
+              rsr/agent-keel--detach-only
+              (ignore-errors (rsr/agent-keel-kill-terminal rsr/agent-keel--id)))
+    (setq rsr/agent-keel--detach-only t))
+  (when (or rsr/agent-keel--detach-only (eq rsr/agent-keel--exit 'gone))
+    (progn
         (ignore-errors (rsr/agent-keel--record (current-buffer)))
         (let ((buf (current-buffer)))
           ;; Its own id and every alias: none may resolve to a dead buffer.
@@ -641,9 +673,7 @@ to end, and its record stays lost, so its row stays until `k'."
         (when rsr/agent-session-id
           (remhash rsr/agent-session-id rsr/agent-sessions)
           (rsr/agent-sessions--refresh-if-visible))
-        (rsr/agent-keel--adopt-later rsr/agent-keel--id))
-    ;; Ended or still running, the terminal goes with its pane.
-    (ignore-errors (rsr/agent-keel-kill-terminal rsr/agent-keel--id))))
+        (rsr/agent-keel--adopt-later rsr/agent-keel--id))))
 
 (defun rsr/agent-keel--adopt-later (owner-id)
   "Give the owner's terminal OWNER-ID a hidden pane as soon as this command ends.
@@ -1001,25 +1031,34 @@ or `shell'.")
                   'shell))))
 
 (defun rsr/agent-keel--reconcile-records (listed-ids first-start)
-  "Sort the records not ended whose terminals the owner does not list.
-LISTED-IDS are the owner ids it lists.  At FIRST-START, or under the owner
-instance running now, the terminal ended: its record is marked so.  One
-another running Emacs holds is left to it.  The rest are lost, and
-become `rsr/agent-keel--lost'."
+  "Sort the records whose terminals the owner no longer lists.
+LISTED-IDS are owner ids.  A workspace member stays lost until removed,
+even when the terminal ended.  For legacy records with no member, mark them
+ended at FIRST-START or when the owner's instance has not changed.  Leave
+terminals held by another running Emacs to that Emacs."
   (let (lost)
     (dolist (owner-id (mapcar #'car (sqlite-select
                                      (rsr/agent-keel--db-ensure)
-                                     "SELECT owner_id FROM keel_terminals
-                                       WHERE ended = 0
-                                       ORDER BY updated_at DESC, rowid DESC")))
+                                     "SELECT k.owner_id FROM keel_terminals k
+                                       WHERE k.ended = 0 OR EXISTS (
+                                         SELECT 1 FROM members m
+                                          WHERE m.key = (? || k.owner_id)
+                                             OR m.key IN (SELECT s.agent_sid FROM sessions s
+                                                           WHERE s.emacs_sid IN (k.id, k.owner_id)
+                                                             AND s.id = (SELECT MAX(latest.id) FROM sessions latest
+                                                                          WHERE latest.agent_sid = s.agent_sid)))
+                                       ORDER BY k.updated_at DESC, k.rowid DESC"
+                                     (list (rsr/agent-keel--owner-key "")))))
       (unless (member owner-id listed-ids)
         (let* ((rec (rsr/agent-keel--recorded owner-id))
                (row (rsr/agent-keel--log-row-for owner-id))
                (emacs-sid (plist-get row :emacs-sid)))
-          (cond ((or first-start
+          (cond ((and emacs-sid (rsr/agent-keel--other-emacs-p emacs-sid)))
+                ((rsr/agent-keel--workspace-member-key owner-id (plist-get row :agent-sid))
+                 (push (rsr/agent-keel--lost-entry rec row) lost))
+                ((or first-start
                      (equal (plist-get rec :instance) rsr/agent-keel--instance))
                  (rsr/agent-keel--mark-ended owner-id))
-                ((and emacs-sid (rsr/agent-keel--other-emacs-p emacs-sid)))
                 (t (push (rsr/agent-keel--lost-entry rec row) lost))))))
     (setq rsr/agent-keel--lost (nreverse lost))))
 
@@ -1073,13 +1112,15 @@ Its session has no buffer and the status `not-running'."
 (defun rsr/agent-keel-forget-lost (lost)
   "Forget the lost terminal LOST: its record ends and its dead pane goes.
 Nothing is sent to the owner, which no longer has the terminal."
-  (let ((owner-id (plist-get lost :owner-id)))
+  (let* ((owner-id (plist-get lost :owner-id))
+         (key (rsr/agent-keel--workspace-member-key owner-id (plist-get lost :agent-sid))))
     (rsr/agent-keel--mark-ended owner-id)
     (setq rsr/agent-keel--lost
           (seq-remove (lambda (l) (equal (plist-get l :owner-id) owner-id))
                       rsr/agent-keel--lost))
     (when-let* ((buf (rsr/agent-keel--buffer-for-owner-id owner-id)))
       (rsr/agent-keel--kill-dead-pane buf))
+    (when key (rsr/agent-workspace--member-ended key (or (plist-get lost :title) owner-id)))
     (rsr/agent-sessions--refresh-if-visible)))
 
 (defun rsr/agent-keel--kill-dead-pane (buf)

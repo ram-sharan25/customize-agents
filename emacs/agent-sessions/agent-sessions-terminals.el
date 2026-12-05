@@ -11,6 +11,9 @@
 (declare-function rsr/agent-sessions--set-visited "agent-sessions-shared")
 (declare-function rsr/agent-sessions--shared-path-p "agent-sessions-shared")
 (declare-function rsr/agent-workspace--register-terminal "agent-workspace")
+(declare-function rsr/agent-workspace--member-ended "agent-workspace")
+(declare-function rsr/agent-workspace--session-key "agent-workspace")
+(defvar rsr/agent-workspace--replacing nil)
 
 (defun rsr/agent-sessions--register-native-terminal (buf id)
   "Give the native backend's new BUF its terminal ID and membership."
@@ -28,15 +31,23 @@
   ;; A keel pane detached on purpose keeps its log row open and its identity
   ;; for the next adoption.
   (when (and rsr/agent-session-id (not (bound-and-true-p rsr/agent-keel--detach-only)))
-    (when (eq rsr/agent-sessions--last-focused-buffer (current-buffer))
-      (setq rsr/agent-sessions--last-focused-buffer nil))
-    (rsr/agent-sessions--log-close-buffer)
-    (remhash rsr/agent-session-id rsr/agent-session-id->buffer)
-    (when rsr/agent-session--previous-id
-      (remhash rsr/agent-session--previous-id rsr/agent-session-id->buffer))
-    (remhash rsr/agent-session-id rsr/agent-sessions)
-    (remhash rsr/agent-session-id rsr/agent-orchestration--mail)
-    (rsr/agent-sessions--refresh-if-visible)))
+    (let* ((session (or (gethash rsr/agent-session-id rsr/agent-sessions)
+                        (list :buffer (current-buffer))))
+           (key (and (not rsr/agent-workspace--replacing)
+                     (not (rsr/agent-keel-pane-p))
+                     (fboundp 'rsr/agent-workspace--member-ended)
+                     (rsr/agent-workspace--session-key session)))
+           (title (or (rsr/agent-sessions--session-title session) (buffer-name))))
+      (when (eq rsr/agent-sessions--last-focused-buffer (current-buffer))
+        (setq rsr/agent-sessions--last-focused-buffer nil))
+      (rsr/agent-sessions--log-close-buffer)
+      (remhash rsr/agent-session-id rsr/agent-session-id->buffer)
+      (when rsr/agent-session--previous-id
+        (remhash rsr/agent-session--previous-id rsr/agent-session-id->buffer))
+      (remhash rsr/agent-session-id rsr/agent-sessions)
+      (remhash rsr/agent-session-id rsr/agent-orchestration--mail)
+      (when key (rsr/agent-workspace--member-ended key title))
+      (rsr/agent-sessions--refresh-if-visible))))
 
 (defun rsr/agent-sessions--vterm-advice (orig-fun pop-to-buf-fun &optional arg)
   (let* ((id (format "%d-%d" (emacs-pid) (cl-incf rsr/agent-session-counter)))

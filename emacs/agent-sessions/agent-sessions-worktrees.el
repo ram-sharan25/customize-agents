@@ -129,6 +129,7 @@ Every terminal whose directory is under ROOT, with what reopening it needs:
                        :backend (rsr/agent-sessions--terminal-backend buf)
                        :dir dir
                        :name (buffer-name buf)
+                       :member-key (plist-get (rsr/agent-workspace--buffer-member buf) :key)
                        :folder (rsr/agent-sessions--folder-for-session
                                 (or session (list :buffer buf :repo-root root)))
                        :agent-type (plist-get session :agent-type)
@@ -145,7 +146,8 @@ Every terminal whose directory is under ROOT, with what reopening it needs:
         ;; Bound in the buffer, where a close prompt may be a buffer-local
         ;; member; the migration has already asked.
         (with-current-buffer buf
-          (let ((kill-buffer-query-functions nil))
+          (let ((kill-buffer-query-functions nil)
+                (rsr/agent-workspace--replacing t))
             (kill-buffer buf)))))))
 
 (defun rsr/agent-sessions--migration-reopen-quietly (terminal old new)
@@ -154,8 +156,10 @@ Run from a timer: by then `Z' has shown the new worktree's agent, and a
 terminal shown now would land in whatever window is selected, the dashboard
 included."
   (condition-case err
-      (save-window-excursion
-        (rsr/agent-sessions--migration-reopen terminal old new))
+      (let ((rsr/agent-sessions--open-options '(:silent t))
+            (rsr/agent-workspace--restoring t))
+        (save-window-excursion
+          (rsr/agent-sessions--migration-reopen terminal old new)))
     (error (message "agent-sessions: %s" (error-message-string err)))))
 
 (defun rsr/agent-sessions--migration-reopen (terminal old new)
@@ -167,6 +171,7 @@ terminal, start afresh."
          (type (plist-get terminal :agent-type))
          (sid (plist-get terminal :agent-sid))
          (rsr/agent-sessions-terminal (plist-get terminal :backend))
+         (rsr/agent-workspace--replace-key (plist-get terminal :member-key))
          (buf (if (and type sid
                        (not (rsr/agent-sessions--never-saved-p
                              (list :agent-type type :agent-sid sid))))

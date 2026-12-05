@@ -17,6 +17,9 @@
 (declare-function rsr/agent-workspace--member-rekey "agent-workspace" (old new))
 (declare-function rsr/agent-attachments--rekey "agent-attachments" (old new))
 (declare-function rsr/agent-attachments--changed "agent-attachments" ())
+(declare-function rsr/agent-attachments--rows "agent-attachments")
+(declare-function rsr/agent-attachments--owner "agent-attachments")
+(declare-function rsr/agent-attachments--detach "agent-attachments")
 
 (defun rsr/agent-sessions--sessions-scope (repo-key worktree-key)
   (list "sessions" repo-key worktree-key))
@@ -159,8 +162,9 @@ point `rsr/agent-sessions--adopt-agent-id' moves it to the id key."
                    (buffer-local-value 'rsr/agent-session-id buf)))
          ;; A keel terminal's owner id outlives Emacs, where its terminal id
          ;; is new after every restart, so a shell is known by it.
-         (owner (and (buffer-live-p buf)
-                     (buffer-local-value 'rsr/agent-keel--id buf)))
+         (owner (or (and (buffer-live-p buf)
+                         (buffer-local-value 'rsr/agent-keel--id buf))
+                    (plist-get session :owner-id)))
          (name (rsr/agent-sessions--session-buffer-name session)))
     (delq nil (list (and sid (list "session" sid))
                     (and owner (list "session" (rsr/agent-keel--owner-key owner)))
@@ -401,11 +405,10 @@ folder is not put back."
   (let ((id (plist-get folder :id))
         (db (rsr/agent-sessions--db)))
     (with-sqlite-transaction db
+      (dolist (row (rsr/agent-attachments--rows (list (rsr/agent-attachments--owner 'folder id))))
+        (rsr/agent-attachments--detach (plist-get row :id) db))
       (sqlite-execute db "UPDATE members SET folder_id = NULL WHERE folder_id = ?" (list id))
-      (sqlite-execute db "DELETE FROM folders WHERE id = ?" (list id))
-      ;; The id can be reused, so a new folder must not inherit these.
-      (sqlite-execute db "DELETE FROM attachments WHERE owner_kind = 'folder' AND owner_key = ?"
-                      (list (number-to-string id))))
+      (sqlite-execute db "DELETE FROM folders WHERE id = ?" (list id)))
     (rsr/agent-attachments--changed)
     (let (removed)
       (maphash (lambda (key folder-id)

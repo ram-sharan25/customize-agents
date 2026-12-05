@@ -1056,7 +1056,20 @@ fake's terminal, \"t1\" by default."
             (should (= 1 (length kills)))
             (should (equal (alist-get 'id (car kills)) id))
             (should (eq (alist-get 'forget (car kills)) t)))
-          (should (equal (cadr (rsr/agent-keel-test--closed id)) "killed")))))))
+          (should (equal (cadr (rsr/agent-keel-test--closed id)) "killed"))
+          (should-not (rsr/agent-workspace--member (rsr/agent-keel--owner-key id)))
+          (should-not rsr/agent-workspace-current))))))
+
+(ert-deftest rsr/agent-workspace-lifecycle-cancel-close-keeps-member ()
+  (rsr/agent-keel-test--with-ghostel
+    (rsr/agent-keel-test--with-fake-owner
+      (let* ((buf (rsr/agent-keel-test--open (rsr/agent-keel-test--repo dir)))
+             (member (rsr/agent-workspace--buffer-member buf)))
+        (cl-letf (((symbol-function 'y-or-n-p) (lambda (&rest _) (signal 'quit nil))))
+          (should (eq 'cancelled (condition-case nil (kill-buffer buf) (quit 'cancelled)))))
+        (should (buffer-live-p buf))
+        (should (equal member (rsr/agent-workspace--buffer-member buf)))
+        (should-not (rsr/agent-keel-test--kills))))))
 
 (ert-deftest rsr/agent-keel-detach-keeps-terminal-and-identity ()
   (rsr/agent-keel-test--with-ghostel
@@ -1070,6 +1083,7 @@ fake's terminal, \"t1\" by default."
           (should-not (buffer-live-p buf))
           (should (null (rsr/agent-keel-test--kills)))
           (should (null (car (rsr/agent-keel-test--closed id))))
+          (should (rsr/agent-workspace--member (rsr/agent-keel--owner-key id)))
           (should-not (gethash id rsr/agent-sessions))
           (should-not (eq (gethash id rsr/agent-session-id->buffer) buf))
           ;; The terminal is taken up again at once, as a hidden pane.
@@ -1634,9 +1648,13 @@ folder as its default, and is still not nested under it."
           (should (rsr/agent-keel-test--wait
                    (lambda () (buffer-local-value 'rsr/agent-keel--exit buf))))
           (should (eql (plist-get (rsr/agent-keel--recorded oid) :ended) 1))
-          ;; A later record of the same pane keeps it ended.
+          ;; A later record of the same pane keeps the process ended, but
+          ;; reconciling an owner without that terminal still keeps the row.
           (rsr/agent-keel--record buf)
-          (should (eql (plist-get (rsr/agent-keel--recorded oid) :ended) 1)))))))
+          (should (eql (plist-get (rsr/agent-keel--recorded oid) :ended) 1))
+          (should (rsr/agent-workspace--member (rsr/agent-keel--owner-key oid)))
+          (rsr/agent-keel--reconcile-records nil t)
+          (should (rsr/agent-keel--lost-for-owner oid)))))))
 
 (ert-deftest rsr/agent-keel-mark-ended-runs-the-ended-hook ()
   (rsr/agent-keel-test--with-fake-owner
@@ -1854,7 +1872,9 @@ folder as its default, and is still not nested under it."
           (rsr/agent-keel-test--shown-beside-scratch buf)
           (rsr/agent-keel-test--restart-owner)
           (should rsr/agent-keel--lost)
+          (should (rsr/agent-workspace--member (rsr/agent-keel--owner-key oid)))
           (rsr/agent-keel-forget-lost (car rsr/agent-keel--lost))
+          (should-not (rsr/agent-workspace--member (rsr/agent-keel--owner-key oid)))
           (should-not rsr/agent-keel--lost)
           (should (eql (plist-get (rsr/agent-keel--recorded oid) :ended) 1))
           (should-not (buffer-live-p buf))
