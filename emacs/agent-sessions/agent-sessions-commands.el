@@ -79,7 +79,7 @@ note by hand is tedious, since \\[kill-line] only kills the line point is on."
                       (format "Note for %s (C-j for newline): " label)
                       existing rsr/agent-sessions-note-minibuffer-map)))))
        (rsr/agent-sessions--note-set keys note)
-       (rsr/agent-sessions--refresh)
+       (rsr/agent-sessions--refresh-all)
        (message (if (string-empty-p note)
                     "Note cleared for %s."
                   "Note saved for %s.")
@@ -154,8 +154,7 @@ A not-running row is forgotten: its record ends and its row goes."
       (rsr/agent-keel-forget-lost lost)
       (when (buffer-live-p dashboard)
         (with-current-buffer dashboard
-          (rsr/agent-sessions--refresh)
-          (rsr/agent-sessions--refresh-if-visible dashboard)
+          (rsr/agent-sessions--refresh-all)
           (when nearby-id
             (rsr/agent-sessions--goto-session-id nearby-id)))))
      ((not (buffer-live-p buf))
@@ -171,8 +170,7 @@ A not-running row is forgotten: its record ends and its row goes."
         ;; dashboard, or the render would erase that one.
         (when (buffer-live-p dashboard)
           (with-current-buffer dashboard
-            (rsr/agent-sessions--refresh)
-            (rsr/agent-sessions--refresh-if-visible dashboard)
+            (rsr/agent-sessions--refresh-all)
             (when nearby-id
               (rsr/agent-sessions--goto-session-id nearby-id)))))))))
 
@@ -193,7 +191,7 @@ same session if there is one.  UNMARK always clears."
            (url (plist-get link :url)))
        (rsr/agent-sessions--set-link-visited
         (lambda (candidate) (equal (plist-get candidate :url) url)) visited)
-       (rsr/agent-sessions--refresh)
+       (rsr/agent-sessions--refresh-all)
        (message (if visited "Marked as read." "Marked as unread."))))
     (_
      (pcase (rsr/agent-sessions--file-at-point)
@@ -204,7 +202,7 @@ same session if there is one.  UNMARK always clears."
           (let ((changed (rsr/agent-sessions--set-visited
                           (lambda (f) (equal (plist-get f :path) path))
                           visited)))
-            (rsr/agent-sessions--refresh)
+            (rsr/agent-sessions--refresh-all)
             (when (and changed visited next-ident)
               (rsr/agent-sessions--goto-ident next-ident)))
           (message (if visited "Marked as read." "Marked as unread."))))
@@ -218,7 +216,7 @@ same session if there is one.  UNMARK always clears."
         (message "No session at point.")
       (with-current-buffer buf
         (setq-local rsr/agent-session--marked-unread (not unmark)))
-      (rsr/agent-sessions--refresh)
+      (rsr/agent-sessions--refresh-all)
       (message (if unmark "Unread mark cleared." "Marked as needing attention.")))))
 
 (defun rsr/agent-sessions-branch ()
@@ -289,7 +287,7 @@ or `codex fork' by hand)."
                 (setq-local rsr/agent-session--branched-from bf)))
             (when real
               (puthash id (plist-put real :branched-from bf) rsr/agent-sessions))
-            (rsr/agent-sessions--refresh)
+            (rsr/agent-sessions--refresh-all)
             (message "Marked as branched from %s" (cdr bf)))))))))
 
 (defun rsr/agent-sessions-detach-parent ()
@@ -312,7 +310,7 @@ or `codex fork' by hand)."
       (when real
         (puthash id (plist-put (copy-sequence real) :branched-from nil)
                  rsr/agent-sessions))
-      (rsr/agent-sessions--refresh)
+      (rsr/agent-sessions--refresh-all)
       (message "Detached from %s." (cdr parent))))))
 
 (defun rsr/agent-sessions-submission-diff-or-detach-parent ()
@@ -342,7 +340,7 @@ Clearing it (entering an empty string) restores the agent's live title."
           (setq-local rsr/agent-session-title-override
                       (unless (string-empty-p new) new)))
         (rsr/agent-sessions--log-title buf)
-        (rsr/agent-sessions--refresh)
+        (rsr/agent-sessions--refresh-all)
         (message (if (string-empty-p new)
                      "Title override cleared."
                    (format "Title set to %s" new)))))))
@@ -365,7 +363,7 @@ them, a cycle is a poor way to reach a particular one."
                         (and (not (string-empty-p choice)) choice))
                     (rsr/agent-sessions--next-state current))))
         (rsr/agent-sessions--state-set keys new)
-        (rsr/agent-sessions--refresh)
+        (rsr/agent-sessions--refresh-all)
         (message (if new
                      (format "State: %s" new)
                    "State cleared."))))))
@@ -503,7 +501,7 @@ it.  On a workspace heading, renames the workspace."
                          ((buffer-live-p buf)))
                 (with-current-buffer buf
                   (setq-local rsr/agent-session--folder-id dest-folder))))
-            (rsr/agent-sessions--refresh)
+            (rsr/agent-sessions--refresh-all)
             (or (and nearby (rsr/agent-sessions--goto-session-id nearby))
                 (rsr/agent-sessions--goto-session-id row-id)))))
        (folder
@@ -513,17 +511,17 @@ it.  On a workspace heading, renames the workspace."
           ("Rename folder"
            (rsr/agent-sessions--folder-rename
             folder (read-string "Folder name: " (plist-get folder :name)))
-           (rsr/agent-sessions--refresh))
+           (rsr/agent-sessions--refresh-all))
           ("Delete folder"
            (when (rsr/agent-sessions--folder-confirm-delete folder)
-             (rsr/agent-sessions--refresh)))))
+             (rsr/agent-sessions--refresh-all)))))
        (ws-section
         (let* ((id (plist-get (oref ws-section value) :id))
                (ws (rsr/agent-workspace--get id))
                (cur (or (plist-get ws :name)
                         (plist-get (oref ws-section value) :name))))
           (rsr/agent-workspace-rename id (read-string "Workspace name: " cur))
-          (rsr/agent-sessions--refresh)))
+          (rsr/agent-sessions--refresh-all)))
        (t
         (user-error "Select a row, folder, or workspace"))))))
 
@@ -535,8 +533,7 @@ it.  On a workspace heading, renames the workspace."
     (unless id (user-error "Select a workspace"))
     (let ((in-view (memq id (rsr/agent-workspace--working-view))))
       (rsr/agent-workspace--working-view-set id (not in-view))
-      (rsr/agent-sessions--refresh)
-      (rsr/agent-sessions--refresh-if-visible (current-buffer))
+      (rsr/agent-sessions--refresh-all)
       (message "%s %s the working view"
                (or (plist-get (oref ws value) :name) "Workspace")
                (if in-view "removed from" "added to")))))

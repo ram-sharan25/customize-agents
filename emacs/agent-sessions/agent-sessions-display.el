@@ -434,7 +434,7 @@ trade places constantly; the stable order is the default for that reason."
   (interactive)
   (setq rsr/agent-sessions-sort-by-activity
         (not rsr/agent-sessions-sort-by-activity))
-  (rsr/agent-sessions--refresh)
+  (rsr/agent-sessions--refresh-all)
   (message "Sorting by %s"
            (if rsr/agent-sessions-sort-by-activity
                "most recent activity"
@@ -448,7 +448,7 @@ Off, rows stay in creation order whatever their status."
   (interactive)
   (setq rsr/agent-sessions-sort-by-attention
         (not rsr/agent-sessions-sort-by-attention))
-  (rsr/agent-sessions--refresh)
+  (rsr/agent-sessions--refresh-all)
   (message (if rsr/agent-sessions-sort-by-attention
                "Rows needing attention move to the top"
              "Rows keep a fixed order")))
@@ -587,7 +587,7 @@ already at the end it is being moved towards."
       (pcase (rsr/agent-sessions--group-at-point)
         (`(,scope ,keys ,key)
          (when (rsr/agent-sessions--persist-move scope keys key delta)
-           (rsr/agent-sessions--refresh)))
+           (rsr/agent-sessions--refresh-all)))
         (_ (message "Nothing to reorder at point.")))))
 
 (defun rsr/agent-sessions-move-down ()
@@ -616,13 +616,13 @@ item's group; with a prefix argument, clears every group."
       (if current-prefix-arg
           (progn (clrhash table)
                  (rsr/agent-sessions--order-delete-all)
-                 (rsr/agent-sessions--refresh)
+                 (rsr/agent-sessions--refresh-all)
                  (message "Manual order cleared everywhere."))
         (pcase (rsr/agent-sessions--group-at-point)
           (`(,scope ,_ ,_)
            (remhash scope table)
            (rsr/agent-sessions--order-delete-group scope)
-           (rsr/agent-sessions--refresh)
+           (rsr/agent-sessions--refresh-all)
            (message "Manual order cleared for this group."))
           (_ (message "Point is not in a reorderable group."))))))
 

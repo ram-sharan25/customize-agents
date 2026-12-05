@@ -2968,6 +2968,44 @@ Each payload is camelCase with no event name, as agy sends it."
                            (get-buffer "*agent-sessions: working*")))
           (when (buffer-live-p buf) (kill-buffer buf)))))))
 
+(ert-deftest rsr/agent-sessions-commands-refresh-both-dashboard-buffers ()
+  "A command run in one dashboard buffer re-renders the other one too."
+  (rsr/agent-sessions-test--with-temp-db
+    (let* ((buf (generate-new-buffer " *both-refresh-term*"))
+           (session (list :buffer buf :agent-session-id "sid-both" :agent-type "claude"
+                          :status 'stopped))
+           (full (get-buffer-create rsr/agent-sessions-buffer-name))
+           (working (get-buffer-create rsr/agent-sessions-working-view-buffer-name))
+           (rsr/agent-sessions-sort-by-activity nil)
+           (rsr/agent-sessions-sort-by-attention t)
+           (refreshed nil))
+      (dolist (b (list full working))
+        (with-current-buffer b (rsr/agent-sessions-mode)))
+      (unwind-protect
+          (cl-letf (((symbol-function 'rsr/agent-sessions--refresh)
+                     (lambda () (push (buffer-name) refreshed)))
+                    ((symbol-function 'rsr/agent-sessions--session-at-point)
+                     (lambda () session))
+                    ((symbol-function 'read-string) (lambda (&rest _) "New title"))
+                    ((symbol-function 'rsr/agent-sessions--log-title) #'ignore)
+                    ((symbol-function 'message) #'ignore))
+            (dolist (command '(rsr/agent-sessions-toggle-sort
+                               rsr/agent-sessions-toggle-attention-sort
+                               rsr/agent-sessions-edit-title
+                               rsr/agent-sessions-cycle-state
+                               rsr/agent-sessions-mark-unread
+                               rsr/agent-sessions-clear-manual-order))
+              (dolist (start (list full working))
+                (setq refreshed nil)
+                (with-current-buffer start
+                  (let ((current-prefix-arg (eq command 'rsr/agent-sessions-clear-manual-order)))
+                    (call-interactively command)))
+                (should (equal (list command (sort (copy-sequence refreshed) #'string<))
+                               (list command (sort (list rsr/agent-sessions-buffer-name
+                                                         rsr/agent-sessions-working-view-buffer-name)
+                                                   #'string<)))))))
+        (mapc #'kill-buffer (list buf full working))))))
+
 (ert-deftest rsr/agent-sessions-working-view-k-removes-in-both-buffers ()
   "Killing a row with `k' in the working view removes it from both dashboard buffers."
   (rsr/agent-sessions-test--with-temp-db

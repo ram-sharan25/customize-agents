@@ -945,6 +945,12 @@ nil, or an app that is not installed, opens them with `browse-url'."
         (with-current-buffer buf
           (rsr/agent-sessions--refresh))))))
 
+(defun rsr/agent-sessions--refresh-all ()
+  "Refresh the current dashboard buffer and every other open one.
+For a command that changes what both dashboard buffers show."
+  (rsr/agent-sessions--refresh)
+  (rsr/agent-sessions--refresh-if-visible (current-buffer)))
+
 (defvar rsr/agent-sessions--on-screen-timer nil
   "The pending `rsr/agent-sessions--mark-on-screen-soon' update, if any.")
 
