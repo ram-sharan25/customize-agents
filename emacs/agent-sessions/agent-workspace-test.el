@@ -5,6 +5,7 @@
 (require 'agent-workspace)
 (require 'agent-attachments)
 (require 'agent-sessions-shared)
+(require 'agent-sessions-restore)
 
 (defmacro rsr/agent-workspace-test--with-db (&rest body)
   "Run BODY with a fresh on-disk database, removed afterwards."
@@ -905,6 +906,55 @@ ALTER TABLE files_old RENAME TO shared_files;
         (unwind-protect
             (should (equal "3" (rsr/agent-sessions--meta-get db "schema_version")))
           (sqlite-close db))))))
+
+(ert-deftest rsr/agent-workspace-changeover-quit-agent-leaves-a-shell ()
+  "An agent that quit left its keel terminal a shell: the shell is the member,
+the agent's things pass up, and restarting the shell keeps what is its own."
+  (rsr/agent-workspace-test--with-v3
+      "INSERT INTO sessions (emacs_sid, agent_type, agent_sid, worktree, repo, label, title,
+                      opened_at, closed_at, close_reason)
+  VALUES ('@PID@-6', 'claude', 'sid-q', '@ROOT@', '@ROOT@', 'main (main)', 'Quitter',
+          140, 150, 'agent-exit');
+INSERT INTO keel_terminals (owner_id, id, group_name, cwd, updated_at, ended)
+  VALUES ('own-q', '@PID@-6', 'repo', '@ROOT@', 150, 0);
+INSERT INTO session_folders VALUES ('sid-q', 1);
+INSERT INTO shared_links VALUES
+  ('session', 'sid-q', 'pr', 'https://github.com/o/r/pull/9', 'PR nine', 141, 141, NULL),
+  ('session', '@PID@-6', 'other', 'https://example.com/shell', 'shell link', 151, 151, NULL);
+"
+    (let* ((db (rsr/agent-sessions--db))
+           (root (rsr/agent-workspace-test--place "@ROOT@" places))
+           (w (plist-get (rsr/agent-workspace--by-home root) :id))
+           (owner-of (lambda (target)
+                       (car (sqlite-select db "SELECT owner_kind, owner_key, label FROM attachments
+                                                WHERE target = ?" (list target))))))
+      (should (equal (list :key "keel:own-q" :workspace-id w :folder-id nil)
+                     (rsr/agent-workspace--member "keel:own-q")))
+      (should-not (rsr/agent-workspace--member "sid-q"))
+      (should (equal '("folder" "1" "from Quitter: PR nine")
+                     (funcall owner-of "https://github.com/o/r/pull/9")))
+      (should (equal '("session" "keel:own-q" "shell link")
+                     (funcall owner-of "https://example.com/shell")))
+      ;; `R' restarts the shell under a new owner and dashboard id.
+      (let ((buf (generate-new-buffer " *restarted-shell*"))
+            (rsr/agent-sessions (make-hash-table :test 'equal))
+            (rsr/agent-keel-socket "/nonexistent-keel-dir/none.sock"))
+        (unwind-protect
+            (progn
+              (with-current-buffer buf
+                (setq-local rsr/agent-keel--id "own-q2")
+                (setq-local rsr/agent-session-id "e-7"))
+              (cl-letf (((symbol-function 'rsr/agent-sessions--refresh-if-visible) #'ignore))
+                (rsr/agent-sessions--take-lost-place
+                 buf (list :owner-id "own-q" :id (format "%d-6" (emacs-pid)) :title "shell")))
+              (should-not (rsr/agent-workspace--member "keel:own-q"))
+              (should (equal (list :key "keel:own-q2" :workspace-id w :folder-id nil)
+                             (rsr/agent-workspace--member "keel:own-q2")))
+              (should (equal '("session" "keel:own-q2" "shell link")
+                             (funcall owner-of "https://example.com/shell"))))
+          ;; A keel pane's kill asks whether to end the terminal.
+          (let ((kill-buffer-query-functions nil))
+            (kill-buffer buf)))))))
 
 (ert-deftest rsr/agent-workspace-changeover-counts-each-old-row ()
   "Two ledger entries for one old row do not hide another row's loss."

@@ -285,9 +285,10 @@ The steps to schema 3 always run.  The changeover to schema 4
 ;;
 ;;   - Each terminal the dashboard shows (a keel terminal not ended, or an
 ;;     open session of an Emacs still running) is a member, keyed by its
-;;     durable key: the agent's session id when its log row has one, else
-;;     "keel:<owner id>" (else, for a terminal of another backend, its
-;;     terminal id).  It is in the workspace of its folder when
+;;     durable key: the agent's session id while its log row says the agent
+;;     is there (`rsr/agent-keel--log-kind'), else "keel:<owner id>" (else,
+;;     for a terminal of another backend, its terminal id).  An agent that
+;;     quit is a closed agent: its things pass up.  It is in the workspace of its folder when
 ;;     `session_folders' gives it one, else of its repository.
 ;;   - A workspace with a member is live.  Every other repository of the log,
 ;;     of a folder or of an old row is an ended workspace, so what it left is
@@ -390,12 +391,17 @@ open log rows of a running Emacs that keel does not own."
       (pcase-dolist (`(,owner ,id ,cwd ,updated)
                      (sqlite-select db "SELECT owner_id, id, cwd, updated_at FROM keel_terminals
                                          WHERE ended = 0 ORDER BY owner_id"))
-        (pcase-let* ((`(,sid ,repo ,worktree ,opened)
-                      (car (sqlite-select db "SELECT agent_sid, repo, worktree, opened_at
+        (pcase-let* ((`(,sid ,repo ,worktree ,opened ,reason)
+                      (car (sqlite-select db "SELECT agent_sid, repo, worktree, opened_at,
+                                                     close_reason
                                                 FROM sessions WHERE emacs_sid = ?
                                                ORDER BY id DESC LIMIT 1"
                                           (list id))))
-                     (key (or sid (rsr/agent-keel--owner-key owner)))
+                     ;; An agent that quit left a shell, known by its owner;
+                     ;; the agent's things pass up as a closed agent's.
+                     (key (if (eq 'agent (rsr/agent-keel--log-kind sid reason))
+                              sid
+                            (rsr/agent-keel--owner-key owner)))
                      (checkout (and cwd (rsr/agent-sessions--checkout cwd))))
           (rsr/agent-sessions--cv-add-member
            cv key

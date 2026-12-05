@@ -1017,6 +1017,15 @@ Each is a plist (:owner-id :id :group :cwd :title :instance :agent-type
 :agent-sid :worktree :repo :label :close-reason :kind); :kind is `agent'
 or `shell'.")
 
+(defun rsr/agent-keel--log-kind (agent-sid close-reason)
+  "What a terminal whose last log row names AGENT-SID and CLOSE-REASON holds.
+`agent' while that agent runs, or was cut off with it (a crash, Emacs
+exiting) and is to resume; `shell' when the agent quit, was replaced or
+never started, leaving the shell.  The changeover to schema 4 asks the same."
+  (if (and agent-sid (member close-reason '(nil "crash" "emacs-exit")))
+      'agent
+    'shell))
+
 (defun rsr/agent-keel--lost-entry (rec row)
   "The lost entry of record REC, whose last log row is ROW."
   (let ((reason (plist-get row :close-reason))
@@ -1034,11 +1043,7 @@ or `shell'.")
           :repo (plist-get row :repo)
           :label (plist-get row :label)
           :close-reason reason
-          ;; An agent that quit left a shell; one cut off is still to resume.
-          :kind (if (and (plist-get row :agent-sid)
-                         (member reason '(nil "crash" "emacs-exit")))
-                    'agent
-                  'shell))))
+          :kind (rsr/agent-keel--log-kind (plist-get row :agent-sid) reason))))
 
 (defun rsr/agent-keel--reconcile-records (listed-ids first-start)
   "Sort the records whose terminals the owner no longer lists.
