@@ -93,7 +93,7 @@ Outside the dashboard: =C-c i l= shows the agent you viewed before this one (aga
 
 * Panes and the =C-b= keys
 
-Every keel terminal is shown in a buffer called a pane.  A pane is a real terminal: type into it as usual.  Inside a pane, =C-b= is a prefix, as in tmux (all nine checked in the harness, AC22):
+Every keel terminal is shown in a buffer called a pane.  A pane is a real terminal: type into it as usual.  Inside a pane, =C-b= is a prefix (all nine checked in the harness, AC22):
 
 | Key       | Does                                                                            |
 |-----------+---------------------------------------------------------------------------------|

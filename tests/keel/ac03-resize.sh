@@ -15,7 +15,7 @@ if [ -n "${KEEL_TEST_GUI:-}" ]; then
   wait_for '[ "$(keel_cols "$id")" != "$before" ]' 10 \
     || fail AC3 "the owner's size did not change from $before columns: $(keel list)"
 else
-  scrub tmux -L "$KEEL_TMUX_SOCKET" resize-window -t e -x 100 -y 30 || fail AC3 "resize-window failed"
+  screen resize e 100 30 || fail AC3 "resizing the test Emacs's terminal failed"
   # the owner's size follows the pane's window
   wait_for '[ "$(keel_cols "$id")" -lt 100 ] && [ "$(keel_cols "$id")" -gt 50 ]' 10 \
     || fail AC3 "the owner's size did not change: $(keel list)"

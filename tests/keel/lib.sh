@@ -1,8 +1,9 @@
 # Shared by the keel acceptance scripts: source it.  Everything it starts runs
 # through `scrub`, with its own socket and state directory; it never addresses
-# the user's Emacs, the user's tmux server or the owner that holds their terminals.
-# The test Emacs runs in a terminal inside a private tmux server
-# (test-emacs.sh): tmux is the harness's screen there, not a backend.
+# the user's Emacs or the owner that holds their terminals.
+# The test Emacs runs in a terminal of a second private owner, the screen
+# owner (test-emacs.sh): it is the harness's screen, apart from the owner
+# under test, which the checks stop, restart and count the terminals of.
 
 KEEL_TESTS=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 KEEL_WORKTREE=$(cd "$KEEL_TESTS/../.." && pwd)
@@ -30,13 +31,13 @@ esac
 # reused, there is one.  Sockets, state directories and spools stay per run.
 KEEL_PROJECT=${KEEL_PROJECT:-$HOME/.cache/keel-test/project}
 
-# keel_names DIR: name this run's test Emacs server and private tmux server
+# keel_names DIR: name this run's test Emacs server and screen owner's socket
 # after its scratch directory, so two runs (a review beside an implementer,
 # two worktrees) never reach, or stop, each other's.
 keel_names() {
   KEEL_RUN=$(basename "${1%/}")
   KEEL_EMACS_SERVER=keel-test-$KEEL_RUN
-  KEEL_TMUX_SOCKET=keel-test-tmux-$KEEL_RUN
+  KEEL_SCREEN_SOCKET=${1%/}/scr
 }
 [ -z "${KEEL_TEST_DIR:-}" ] || keel_names "$KEEL_TEST_DIR"
 
@@ -70,6 +71,9 @@ keel_dir() {
 
 # keel ARGS: the owner's CLI against the test owner.
 keel() { KEEL_SOCKET=$keel_dir/sock scrub "$KEEL_BIN" "$@"; }
+# screen ARGS: the owner's CLI against the screen owner, whose one terminal,
+# "e", is the test Emacs's.
+screen() { KEEL_SOCKET=$KEEL_SCREEN_SOCKET scrub "$KEEL_BIN" "$@"; }
 # `keel list` prints "instance X", then one line per terminal:
 #   ID alive|exit N COLSxROWS viewers=N pid=N CWD -- CMD...
 keel_ids()   { keel list | awk 'NR>1{print $1}'; }

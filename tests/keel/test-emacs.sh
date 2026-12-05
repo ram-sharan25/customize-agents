@@ -1,6 +1,6 @@
 #!/bin/bash
-# A separate Emacs for the keel checks, in a terminal inside a private tmux
-# server (socket keel-test-tmux-<run>), so the user's Emacs and tmux are never
+# A separate Emacs for the keel checks, in the one terminal ("e") of a private
+# screen owner (socket DIR/scr), so the user's Emacs and owner are never
 # touched.  Its server is keel-test-<run>; <run> is DIR's last component.
 #   test-emacs.sh start [--gui] [DIR] | stop [DIR] | crash [DIR] | eval EXPR [DIR]
 set -u
@@ -18,7 +18,6 @@ DIR=${args[0]:-${KEEL_TEST_DIR:-}}
 [ -n "$DIR" ] || { echo "test-emacs.sh: no DIR (give one or set KEEL_TEST_DIR)" >&2; exit 2; }
 DIR=${DIR%/}
 keel_names "$DIR"
-T=(tmux -L "$KEEL_TMUX_SOCKET" -f /dev/null)
 
 case $cmd in
   start)
@@ -32,7 +31,7 @@ case $cmd in
           AGENT_SESSIONS_TEST_DB="$DIR/agent-sessions.db"
           AGENT_SESSIONS_WORKTREE="$KEEL_WORKTREE"
           EMACS_PACKAGE_DIR="$EMACS_PACKAGE_DIR"
-          KEEL_EMACS_SERVER="$KEEL_EMACS_SERVER" KEEL_TMUX_SOCKET="$KEEL_TMUX_SOCKET"
+          KEEL_EMACS_SERVER="$KEEL_EMACS_SERVER"
           KEEL_TEST_DIR="$DIR")
     if [ $gui = 1 ]; then
       # A separate graphical Emacs on the user's screen: `open -g' leaves it in
@@ -45,14 +44,33 @@ case $cmd in
       open -g -n -a "$EMACS_APP_BUNDLE" "${genv[@]}" \
         --stdout "$DIR/emacs.log" --stderr "$DIR/emacs.log" \
         --args --init-directory "$DIR/emacs" -l "$KEEL_WORKTREE/tests/keel/init.el" || exit 1
-      # A private tmux server a script makes goes at `stop' too.
-      touch "$DIR/tmux-started-here"
     else
-      scrub tmux -L "$KEEL_TMUX_SOCKET" -f /dev/null new-session -d -s e -x 160 -y 50 \
-        -c "$KEEL_WORKTREE" \
-        "env $(printf '%q ' "${envs[@]}")$(printf '%q' "$EMACS_BIN") -nw --init-directory $(printf '%q' "$DIR/emacs") -l tests/keel/init.el 2>$(printf '%q' "$DIR/emacs.log")" || exit 1
-      touch "$DIR/tmux-started-here"
-      scrub "${T[@]}" display-message -p -t e '#{pane_pid}' > "$DIR/emacs.pid"
+      keel_need_src
+      [ -x "$KEEL_BIN" ] || { echo "test-emacs.sh: $KEEL_BIN is missing; ask for a build" >&2; exit 2; }
+      # The screen owner: the shell writes its own pid, then becomes it.  One
+      # left by `crash' is used again, without the terminal the Emacs died in.
+      if screen list >/dev/null 2>&1; then
+        screen kill --forget e >/dev/null 2>&1 || true
+      else
+        scrub sh -c 'echo $$ > "$1"; shift; exec "$@"' _ "$DIR/screen.pid" \
+          "$KEEL_BIN" serve --socket "$KEEL_SCREEN_SOCKET" --state-dir "$DIR/screen-state" \
+          >"$DIR/screen.log" 2>&1 </dev/null &
+      fi
+      for _ in $(seq 50); do screen list >/dev/null 2>&1 && break; sleep 0.1; done
+      screen list >/dev/null 2>&1 ||
+        { echo "test-emacs: the screen owner did not start; see $DIR/screen.log" >&2; exit 1; }
+      # A terminal gets exactly the environment it is given: this shell's,
+      # scrubbed, then the test's own names and a TERM a terminal Emacs can draw on.
+      eargs=()
+      for n in $(scrub bash -c 'compgen -e'); do
+        case ${!n} in *$'\n'*) continue ;; esac
+        eargs+=(--env "$n=${!n}")
+      done
+      for e in "${envs[@]}" TERM=xterm-256color; do eargs+=(--env "$e"); done
+      screen start --id e --no-file --cwd "$KEEL_WORKTREE" --size 160x50 "${eargs[@]}" -- \
+        sh -c 'log=$1; shift; exec "$@" 2>"$log"' _ "$DIR/emacs.log" \
+        "$EMACS_BIN" -nw --init-directory "$DIR/emacs" -l tests/keel/init.el >/dev/null || exit 1
+      screen list | awk '$1=="e"{for(i=1;i<=NF;i++) if($i ~ /^pid=/){sub("pid=","",$i); print $i}}' > "$DIR/emacs.pid"
     fi
     for _ in $(seq 150); do
       if [ "$(ev t 2>/dev/null)" = t ]; then
@@ -74,9 +92,10 @@ case $cmd in
       kill -9 "$pid" 2>/dev/null || true   # the recorded pid only
       rm -f "$DIR/emacs.pid"
     fi
-    if [ -f "$DIR/tmux-started-here" ]; then
-      scrub "${T[@]}" kill-server 2>/dev/null || true
-      rm -f "$DIR/tmux-started-here"
+    if [ -f "$DIR/screen.pid" ]; then
+      screen kill --forget e >/dev/null 2>&1 || true
+      kill "$(cat "$DIR/screen.pid")" 2>/dev/null || true   # the recorded pid only
+      rm -f "$DIR/screen.pid"
     fi
     exit 0 ;;
   eval)

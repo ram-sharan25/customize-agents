@@ -30,16 +30,6 @@
         (rsr/agent-keel-antigravity)
         (should (equal sent "agy"))))))
 
-(ert-deftest rsr/agent-default-old-tmux-commands-open-keel ()
-  "The tmux backend's command names, still bound by init files, run keel's."
-  (dolist (pair '((rsr/agent-tmux-terminal . rsr/agent-keel-terminal)
-                  (rsr/agent-tmux-default . rsr/agent-keel-default)
-                  (rsr/agent-tmux-claude . rsr/agent-keel-claude)
-                  (rsr/agent-tmux-pi . rsr/agent-keel-pi)
-                  (rsr/agent-tmux-antigravity . rsr/agent-keel-antigravity)))
-    (should (eq (symbol-function (car pair)) (cdr pair)))
-    (should (commandp (car pair)))))
-
 (ert-deftest rsr/agent-default-all-workflow-keys-use-preference ()
   (dolist (default '(claude pi))
     (let ((rsr/agent-sessions-default-agent default) sent)

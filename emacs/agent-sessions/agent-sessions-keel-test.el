@@ -396,25 +396,6 @@ backend, and tears everything down (panes, server, directory, database)."
   (should (member '(const :tag "keel" keel)
                   (cdr (get 'rsr/agent-sessions-terminal 'custom-type)))))
 
-(ert-deftest rsr/agent-keel-tmux-is-no-longer-a-choice ()
-  (should-not (member '(const :tag "tmux" tmux)
-                      (cdr (get 'rsr/agent-sessions-terminal 'custom-type)))))
-
-(ert-deftest rsr/agent-keel-a-tmux-setting-reads-as-keel-and-says-so-once ()
-  "A configuration still naming the retired tmux backend gets keel, with one
-message per Emacs."
-  (let ((rsr/agent-sessions-terminal 'tmux)
-        (rsr/agent-sessions--tmux-retired-said nil)
-        (said nil))
-    (cl-letf (((symbol-function 'message)
-               (lambda (fmt &rest args) (push (apply #'format fmt args) said))))
-      (should (eq (rsr/agent-sessions--terminal-choice) 'keel))
-      (should (eq (rsr/agent-sessions--terminal-choice) 'keel)))
-    (should (= (length said) 1))
-    (should (string-match-p "tmux backend is gone" (car said))))
-  (let ((rsr/agent-sessions-terminal 'eat))
-    (should (eq (rsr/agent-sessions--terminal-choice) 'eat))))
-
 ;;; The pane
 
 (defmacro rsr/agent-keel-test--with-ghostel (&rest body)
@@ -549,9 +530,8 @@ message per Emacs."
         (with-current-buffer buf (should-not ghostel--pty-out-function))
         (should (string-search "bye" (rsr/agent-keel-test--text buf)))))))
 
-;; tmux (focus-events off, its default) never reports focus to a pane, so
-;; a program there always believes it is focused.  A keel pane must not tell
-;; it otherwise, on a window change or on a switch to another app.
+;; A program in a pane always believes it is focused.  A keel pane must not
+;; tell it otherwise, on a window change or on a switch to another app.
 (ert-deftest rsr/agent-keel-focus-reports-never-reach-the-program ()
   (rsr/agent-keel-test--with-ghostel
     (rsr/agent-keel-test--with-fake-owner
@@ -901,7 +881,7 @@ fake's terminal, \"t1\" by default."
 
 ;; The owner writes what it is given to the pty at once.  Text and Enter
 ;; in one read look like a paste to a TUI such as Claude, which then takes
-;; Enter as a newline; tmux's two `send-keys' calls arrive apart.
+;; Enter as a newline, so the two are written apart.
 (ert-deftest rsr/agent-keel-send-writes-enter-apart-from-the-text ()
   (rsr/agent-keel-test--with-ghostel
     (rsr/agent-keel-test--with-fake-owner

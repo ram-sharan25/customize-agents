@@ -429,7 +429,7 @@
             (rsr/agent-keel-kill-pane)))
         (should (buffer-live-p a))
         (should-not (rsr/agent-keel-test--kills))
-        ;; "y" ends the program, as tmux's prefix x does, and asks only once.
+        ;; "y" ends the program, and asks only once.
         (setq asked 0)
         (cl-letf (((symbol-function 'y-or-n-p) (lambda (&rest _) (setq asked (1+ asked)) t))
                   ((symbol-function 'y-or-n-p) (lambda (&rest _) (setq asked (1+ asked)) t)))

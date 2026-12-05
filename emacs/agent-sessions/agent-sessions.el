@@ -5267,26 +5267,11 @@ hides dimmed, with a new-folder entry first; see
              repo (plist-get (oref repo-section value) :name))
         (rsr/agent-sessions--refresh))))))
 
-(defvar rsr/agent-sessions--tmux-retired-said nil
-  "Non-nil once `rsr/agent-sessions--terminal-choice' has said tmux is gone.")
-
-(defun rsr/agent-sessions--terminal-choice ()
-  "`rsr/agent-sessions-terminal', with the retired `tmux' read as `keel'.
-A configuration written before the tmux backend went may still name it; it
-gets keel, and a message says so once per Emacs."
-  (if (not (eq rsr/agent-sessions-terminal 'tmux))
-      rsr/agent-sessions-terminal
-    (unless rsr/agent-sessions--tmux-retired-said
-      (setq rsr/agent-sessions--tmux-retired-said t)
-      (message "agent-sessions: the tmux backend is gone; using keel \
-(set `rsr/agent-sessions-terminal' to `keel')"))
-    'keel))
-
 (defun rsr/agent-sessions--terminal-open (dir bufname)
   "Open the configured terminal in DIR in another window; return the buffer.
 BUFNAME is the desired buffer name.  Loads the backend package lazily."
   (let ((default-directory (file-name-as-directory dir)))
-    (pcase (rsr/agent-sessions--terminal-choice)
+    (pcase rsr/agent-sessions-terminal
       ('vterm (require 'vterm) (vterm-other-window bufname))
       ('eat (require 'eat)
             (let ((eat-buffer-name bufname))
@@ -5337,7 +5322,7 @@ BUFNAME is the desired buffer name.  Loads the backend package lazily."
 NAME defaults to DIR's basename (typically the worktree name).  The backend
 is `rsr/agent-sessions-terminal'."
   (let* ((base (or name (file-name-nondirectory (directory-file-name dir))))
-         (bufname (format "%s-%s" base (rsr/agent-sessions--terminal-choice))))
+         (bufname (format "%s-%s" base rsr/agent-sessions-terminal)))
     (rsr/agent-sessions--terminal-open dir bufname)))
 
 (defun rsr/agent-sessions--goto-terminal-row (buf)
@@ -6291,7 +6276,7 @@ no longer exist, and what is left is shown for confirmation before anything
 is spawned.  Under keel it only says so: the lost terminals are already
 not-running rows, and `R' restarts them."
   (interactive)
-  (if (eq (rsr/agent-sessions--terminal-choice) 'keel)
+  (if (eq rsr/agent-sessions-terminal 'keel)
       ;; Under keel the lost terminals are already rows; R restarts them.
       (message "The terminals are on the dashboard; R restarts a not-running row, a folder or a repository")
     (let* ((rows (rsr/agent-sessions--log-rows
@@ -8114,7 +8099,7 @@ See `rsr/agent-sessions-symlink-directories'."
     (cond ((derived-mode-p 'vterm-mode) 'vterm)
           ((derived-mode-p 'eat-mode) 'eat)
           ((derived-mode-p 'ghostel-mode) 'ghostel)
-          (t (rsr/agent-sessions--terminal-choice)))))
+          (t rsr/agent-sessions-terminal))))
 
 (defun rsr/agent-sessions--migration-terminals (root)
   "What a migration of ROOT stops and brings back: one plist per terminal.
@@ -8869,7 +8854,7 @@ the keel adoption at startup, and starting the Emacs server
   (add-hook 'kill-emacs-hook #'rsr/agent-sessions--log-close-all)
   ;; The other side of that: keel terminals outlive Emacs, so pick them back
   ;; up and keep them in sync.
-  (when (eq (rsr/agent-sessions--terminal-choice) 'keel)
+  (when (eq rsr/agent-sessions-terminal 'keel)
     (if after-init-time
         (run-at-time 0 nil #'rsr/agent-keel-startup)
       (add-hook 'emacs-startup-hook #'rsr/agent-keel-startup)))

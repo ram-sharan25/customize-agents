@@ -271,7 +271,7 @@ child_parent=""; opener=""
 # it only starts in the opener's dashboard folder.
 if [ "$mode" = child ]; then child_parent=$parent_id; else opener=$parent_id; fi
 detached=nil; [ -n "$focus" ] || detached=t
-# The second argument, once a tmux session, stays empty: Emacs picks the group.
+# The second argument stays empty: Emacs picks the group.
 reply=$("$emacsclient" -e "(rsr/agent-sessions-launch-spawn \
 \"$(elisp_esc "$child_parent")\" \"\" \
 \"$(elisp_esc "$cwd")\" \"$(elisp_esc "$name")\" \"$(elisp_esc "$attach")\" \

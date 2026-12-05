@@ -488,7 +488,7 @@ the saved state has never held is split off below the place."
 (define-key rsr/agent-keel-pane-mode-map (kbd "C-b") rsr/agent-keel-prefix-map)
 
 (defun rsr/agent-keel-kill-pane ()
-  "End this pane's program and close its window, as tmux's prefix x does.
+  "End this pane's program and close its window.
 Asks once.  Unlike \\[kill-buffer], which offers to leave the terminal running
 with no pane, this always ends it.  The window is closed when another pane is
 on screen to take its place; a pane alone keeps its window."
@@ -719,14 +719,6 @@ With PLAIN, open a plain ghostel shell instead."
   "Open Antigravity CLI in a new keel terminal."
   (interactive)
   (rsr/agent-keel-agent "agy"))
-
-;; The tmux backend's commands, which init files still bind; they open keel
-;; terminals now.
-(define-obsolete-function-alias 'rsr/agent-tmux-terminal #'rsr/agent-keel-terminal "2026-12")
-(define-obsolete-function-alias 'rsr/agent-tmux-default #'rsr/agent-keel-default "2026-12")
-(define-obsolete-function-alias 'rsr/agent-tmux-claude #'rsr/agent-keel-claude "2026-12")
-(define-obsolete-function-alias 'rsr/agent-tmux-pi #'rsr/agent-keel-pi "2026-12")
-(define-obsolete-function-alias 'rsr/agent-tmux-antigravity #'rsr/agent-keel-antigravity "2026-12")
 
 (provide 'agent-sessions-keel-layout)
 ;;; agent-sessions-keel-layout.el ends here
