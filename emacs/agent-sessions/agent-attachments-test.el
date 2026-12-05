@@ -46,6 +46,26 @@
       (should (equal "https://example.invalid/a::b"
                      (rsr/agent-attachments--canonical 'other "https://example.invalid/a::b"))))))
 
+(ert-deftest rsr/agent-attachments-store-agent-identity-ignores-the-directory ()
+  "One agent attached twice from two directories is one entry, with the newest."
+  (rsr/agent-attachments-test--with-db
+    (let* ((f (rsr/agent-attachments-test--folder w))
+           (first (rsr/agent-attachments--attach s 'agent "agent-session:claude::sidZ::/repo/main/" "Z"))
+           (second (rsr/agent-attachments--attach s 'agent "agent-session:claude::sidZ::/repo/main/sub/"))
+           (rows (rsr/agent-attachments--rows (list s))))
+      (should (eq 'added (plist-get first :result)))
+      (should (eq 'kept (plist-get second :result)))
+      (should (= (plist-get first :id) (plist-get second :id)))
+      (should (= 1 (length rows)))
+      (should (equal "agent-session:claude::sidZ::/repo/main/sub/" (plist-get (car rows) :target)))
+      (should (equal "Z" (plist-get (car rows) :label)))
+      ;; Another agent, another type and another owner are other things.
+      (rsr/agent-attachments--attach s 'agent "agent-session:claude::sidY::/repo/main/")
+      (rsr/agent-attachments--attach s 'agent "agent-session:codex::sidZ::/repo/main/")
+      (rsr/agent-attachments--attach f 'agent "agent-session:claude::sidZ::/repo/main/")
+      (should (= 3 (length (rsr/agent-attachments--rows (list s)))))
+      (should (= 1 (length (rsr/agent-attachments--rows (list f))))))))
+
 (ert-deftest rsr/agent-attachments-store-owners-and-deduplication ()
   (rsr/agent-attachments-test--with-db
     (make-directory "plan")

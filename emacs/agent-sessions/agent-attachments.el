@@ -109,11 +109,27 @@ the views of shared files and registered folders it draws are cached."
   "Return attachment ID as a plist, or nil."
   (rsr/agent-attachments--row-on-db (rsr/agent-sessions--db) id))
 
+(defun rsr/agent-attachments--agent-prefix (target)
+  "The part of an `agent-session:' TARGET that names the agent, or nil.
+That is the link up to its directory: the same agent seen from another
+directory is the same thing."
+  (when-let* (((string-prefix-p "agent-session:" target))
+              (parts (rsr/agent-sessions--parse-session-link target)))
+    (format "agent-session:%s::%s::" (nth 0 parts) (nth 1 parts))))
+
 (defun rsr/agent-attachments--find (db owner target category)
-  (car (rsr/agent-attachments--select db "WHERE a.owner_kind = ? AND a.owner_key = ?
-                                          AND a.target = ? AND a.category = ?"
-                                     (list (symbol-name (car owner)) (cdr owner)
-                                           target (symbol-name category)))))
+  "The row of OWNER and CATEGORY that is the thing TARGET names, or nil.
+The target itself, else for an agent the same agent from another directory."
+  (let ((prefix (rsr/agent-attachments--agent-prefix target)))
+    (car (rsr/agent-attachments--select
+          db (if prefix
+                 "WHERE a.owner_kind = ? AND a.owner_key = ? AND a.category = ?
+                    AND substr(a.target, 1, ?) = ? ORDER BY (a.target = ?) DESC, a.id"
+               "WHERE a.owner_kind = ? AND a.owner_key = ? AND a.target = ? AND a.category = ?")
+          (if prefix
+              (list (symbol-name (car owner)) (cdr owner) (symbol-name category)
+                    (length prefix) prefix target)
+            (list (symbol-name (car owner)) (cdr owner) target (symbol-name category)))))))
 
 (defun rsr/agent-attachments--attach (owner kind target &optional label category from-key)
   "Attach canonical TARGET of KIND to OWNER; return (:id ID :result RESULT).
@@ -141,6 +157,10 @@ it is (a folder attached as a file, then registered as a plan folder)."
               (when retype
                 (sqlite-execute db "UPDATE attachments SET kind = ? WHERE id = ?"
                                 (list (symbol-name kind) id)))
+              ;; The same agent from another directory: the row keeps the newest.
+              (unless (equal (plist-get row :target) target)
+                (sqlite-execute db "UPDATE attachments SET target = ? WHERE id = ?"
+                                (list target id)))
               (when relabel
                 (sqlite-execute db "UPDATE attachments SET label = ?, label_generated = 0 WHERE id = ?"
                                 (list label id)))
