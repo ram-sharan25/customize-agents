@@ -586,10 +586,10 @@ everything in it."
           ('rsr/agent-session-workspace
            (rsr/agent-sessions--workspace-inbox-owners
             (plist-get (oref section value) :id)))))
-    (when-let ((session (and rsr/agent-session-id
-                             (gethash rsr/agent-session-id rsr/agent-sessions)))
-               (key (rsr/agent-workspace--session-key session)))
-      (list (rsr/agent-attachments--owner 'session key)))))
+    ;; A terminal the dashboard has no entry for yet (a shell before its
+    ;; first hook) is still a member.
+    (when-let ((member (rsr/agent-workspace--buffer-member (current-buffer))))
+      (list (rsr/agent-attachments--owner 'session (plist-get member :key))))))
 
 (defun rsr/agent-sessions--inbox-owner-label (owner)
   "Return a short name for attachment OWNER: an agent's title, a folder or workspace name."

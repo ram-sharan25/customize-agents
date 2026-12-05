@@ -291,6 +291,21 @@ HEADING-TYPE is `folder' or `workspace'.  Return the read line the agent got."
             (should (cl-some (lambda (c) (string-match-p "^sid-lab: Findings" c)) choices)))
         (kill-buffer dashboard)))))
 
+(ert-deftest rsr/agent-sessions-y-in-a-shell-with-no-hook-yet-finds-its-member ()
+  "Outside the dashboard, a member terminal the dashboard has no entry for still has its inbox."
+  (rsr/agent-workflow-test--with-db
+    (let* ((w (rsr/agent-workspace--create "ShellWS"))
+           (buf (generate-new-buffer " *plain-shell*"))
+           (rsr/agent-sessions (make-hash-table :test 'equal)))
+      (unwind-protect
+          (with-current-buffer buf
+            (setq-local rsr/agent-session-id "term-plain")
+            (let ((key (rsr/agent-workspace--session-key (list :buffer buf))))
+              (rsr/agent-workspace--member-set key w)
+              (should (equal (list (cons 'session key))
+                             (rsr/agent-sessions--inbox-owners-at-point)))))
+        (kill-buffer buf)))))
+
 (ert-deftest rsr/agent-sessions-y-on-a-folder-asks-which-agent ()
   "`y' on a folder asks which live agent should read a folder inbox item."
   (rsr/agent-workflow-test--with-db
