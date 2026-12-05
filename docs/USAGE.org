@@ -127,7 +127,7 @@ A workspace that ends keeps its folders and everything attached in it as the his
 
 * Panes and the =C-b= keys
 
-Every keel terminal is shown in a buffer called a pane.  A pane is a real terminal: type into it as usual.  Inside a pane, =C-b= is a prefix (all nine checked in the harness, AC22):
+Every keel terminal is shown in a buffer called a pane.  A pane is a real terminal: type into it as usual.  Inside a pane, =C-b= is a prefix (AC22 of the harness checks all nine; its script was updated for the workspace switch and has not been run since):
 
 | Key       | Does                                                                            |
 |-----------+---------------------------------------------------------------------------------|

@@ -1,9 +1,9 @@
 #!/bin/bash
 # AC22: the keys.  C-b % and C-b " split and open a new terminal in the same
 # directory, each with a dashboard row; C-b c, n and p make and cycle the
-# terminals of one repository; C-b s the chooser (repositories only);
-# C-b f the sessionizer, from Magit's repositories and Projectile's known
-# projects, never a disk search (AC9); C-x 2, 3, 1; C-b C-b sends a literal
+# terminals of one repository; C-b s the workspace switch (live workspaces by
+# name); C-b f the sessionizer, over the live workspaces and Magit's
+# repositories and Projectile's known projects, never a disk search (AC9); C-x 2, 3, 1; C-b C-b sends a literal
 # C-b; a user binding added to the prefix map works.  The keys are called through `key-binding' with the pane current,
 # so the pane's own keymap is what is looked up.  Task 31 types them in a
 # graphical Emacs.
@@ -18,7 +18,7 @@ new_shell "$keel_dir/beta" || fail AC22 "no shell in beta"; bb=$buf
 key() { ev_with "(progn (select-window (or (get-buffer-window \"@B@\" t) (progn (switch-to-buffer \"@B@\") (selected-window))))
                    (call-interactively (key-binding (kbd \"@K@\"))) t)" B "$1" K "$(elisp_str "$2")" >/dev/null; }
 bound() { ev_with "(with-current-buffer \"@B@\" (format \"%s\" (key-binding (kbd \"@K@\"))))" B "$b1" K "$(elisp_str "$1")" | tr -d '"'; }
-for kb in "C-b %:rsr/agent-keel-split-right" 'C-b ":rsr/agent-keel-split-below' "C-b s:rsr/agent-keel-choose" \
+for kb in "C-b %:rsr/agent-keel-split-right" 'C-b ":rsr/agent-keel-split-below' "C-b s:rsr/agent-workspace-switch" \
           "C-b f:rsr/agent-keel-sessionizer" "C-b C-b:rsr/agent-keel-send-prefix" "C-b c:rsr/agent-keel-new-terminal" \
           "C-b n:rsr/agent-keel-next-terminal" "C-b p:rsr/agent-keel-previous-terminal" "C-b x:rsr/agent-keel-kill-pane"; do
   [ "$(bound "${kb%%:*}")" = "${kb#*:}" ] || fail AC22 "${kb%%:*} is bound to $(bound "${kb%%:*}")"
@@ -102,12 +102,14 @@ ev '(progn (delete-other-windows) t)' >/dev/null; [ "$(ev '(length (window-list)
 [ "$(ev_with "(with-current-buffer \"@B@\" (list (key-binding (kbd \"C-x 2\")) (key-binding (kbd \"C-x 3\")) (key-binding (kbd \"C-x 1\"))))" B "$b1")" = "(split-window-below split-window-right delete-other-windows)" ] \
   || fail AC22 "the C-x 2/3/1 keys are not the window commands in a pane: $(ev_with "(with-current-buffer \"@B@\" (list (key-binding (kbd \"C-x 2\")) (key-binding (kbd \"C-x 3\")) (key-binding (kbd \"C-x 1\"))))" B "$b1")"
 
-# C-b s: the chooser, with completing-read bound to take a terminal.
+# C-b s: the workspace switch, with completing-read bound to take the last name.
+# The first terminal made a workspace named for its directory; the names offered
+# are workspaces, never terminals or repositories as such.
 cands=$(ev_with "(progn (switch-to-buffer \"@B@\") (let (seen) (cl-letf (((symbol-function (quote completing-read)) (lambda (_p coll &rest _) (setq seen (all-completions \"\" coll)) (car (last seen))))) (call-interactively (key-binding (kbd \"C-b s\")))) (format \"%S\" seen)))" B "$b1")
-echo "$cands" | grep -q 'alpha' || fail AC22 "the chooser lacks repository alpha: $cands"
-echo "$cands" | grep -q 'beta' || fail AC22 "the chooser lacks repository beta: $cands"
-echo "$cands" | grep -q 'terminal ' && fail AC22 "the chooser lists a terminal: $cands"
-echo "$cands" | grep -q 'group' && fail AC22 "the chooser still lists a group: $cands"
+echo "$cands" | grep -q 'alpha' || fail AC22 "the workspace switch lacks the workspace alpha: $cands"
+echo "$cands" | grep -q 'terminal ' && fail AC22 "the workspace switch lists a terminal: $cands"
+echo "$cands" | grep -q 'group' && fail AC22 "the workspace switch lists a group: $cands"
+echo "AC22: C-b s offers the live workspaces by name"
 
 # --- AC9: C-b f, from Magit's and Projectile's lists --------------------------
 # sess_cands PICK-REGEXP: C-b f with completing-read capturing the candidates
@@ -124,7 +126,7 @@ ev "(progn (setq magit-repository-directories (quote ((\"$keel_dir/roots\" . 1))
 before=$(keel_ids | wc -l | tr -d ' ')
 ev "(with-current-buffer \"*Messages*\" (goto-char (point-max)) (point))" >/dev/null
 cands=$(sess_cands "NOMATCH-AT-ALL")
-echo "$cands" | grep -q 'alpha' || fail AC22 "C-b f lacks repository alpha: $cands"
+echo "$cands" | grep -q 'workspace .*alpha' || fail AC22 "C-b f lacks the workspace alpha: $cands"
 echo "$cands" | grep -q 'project .*roots/newproj' || fail AC22 "C-b f lacks the project newproj: $cands"
 [ "$(ev "(with-current-buffer \"*Messages*\" (and (string-match-p \"error\" (buffer-string)) t))")" = nil ] || fail AC22 "an error is in *Messages* after C-b f"
 echo "AC22: C-b f lists alpha and newproj with Projectile not loaded"

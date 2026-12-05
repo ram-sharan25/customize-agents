@@ -3,8 +3,9 @@
 # there and the window count stays.  AC1: notes left, pane A right; C-b "
 # makes a shell below A (a set); RET on another row replaces the set whole,
 # RET on A brings it back as it was left; RET on a pane that is showing
-# elsewhere selects that window.  AC8: the chooser lists only repositories,
-# and a repository shows the pane last used there (and its set).
+# elsewhere selects that window.  AC8 (the chooser, which listed repositories
+# and showed the pane last used there) is retired: C-b s is the workspace
+# switch, and a workspace's screen is restored by the workspace tests.
 # AC7: C-b n / C-b c / C-b x leave a set; after C-x 0, RET on the shown member
 # jumps to it and RET on the hidden one brings the pair back.
 # AC7a: a hand-placed window beside a member goes and comes with the set, as
@@ -98,20 +99,12 @@ layout; open_right "$sa"
 ev_with '(progn (select-window (get-buffer-window "@A@" t)) (select-window keel-test-notes) t)' A "$ba" >/dev/null
 pick_window "$ba"; ret "$sb"
 [ "$(shown_panes)" = "$bb" ] || fail AC24 "AC8: B did not replace the set: [$(shown_panes)]"
-rec_b=$(rec_of "$bb")
-stub_read "alpha"
-ev '(progn (select-window keel-test-notes) (rsr/agent-keel-choose) t)' >/dev/null; sleep 0.5
-unstub_read
-# the set comes back in the window the chooser was used from; B stays
-[ "$(sorted_panes)" = "$(sorted_of "$ba" "$bs" "$bb")" ] || fail AC24 "AC8: the chooser shows [$(shown_panes)], wanted A, S and B"
-[ "$(shown notes.txt)" = nil ] || fail AC24 "AC8: the set did not go into the notes window"
-[ "$(rec_of "$bb")" = "$rec_b" ] || fail AC24 "AC8: the chooser moved B's window"
-cands=$(ev '(mapconcat (function identity) keel-test-cands "\n")' | sed -e 's/^"//' -e 's/"$//')
-echo "AC24: chooser candidates: $cands"
-echo "$cands" | grep -q 'alpha' || fail AC24 "AC8: no repository alpha in the chooser"
-echo "$cands" | grep -q 'beta'  || fail AC24 "AC8: no repository beta in the chooser"
-echo "$cands" | grep -q 'terminal' && fail AC24 "AC8: the chooser lists a terminal"
-echo "$cands" | grep -q 'group' && fail AC24 "AC8: the chooser still lists a group entry"
+# AC8's chooser step was here: C-b s is now the workspace switch (AC22 checks
+# its key and candidates), and what a workspace switch puts on screen is the
+# workspace's saved screen, which tests/run.sh's workspace tests cover.  The set
+# comes back as AC1 brings it back, by RET on A's row, which AC7 starts from.
+pick_window "$bb"; ret "$sa"
+[ "$(sorted_panes)" = "$(sorted_of "$ba" "$bs")" ] || fail AC24 "AC8: RET on A shows [$(shown_panes)], wanted A and S"
 
 # --- AC7: leaving a set ----------------------------------------------------
 # a set of three in alpha (two C-b " from A) and a lone T.  A is still in a

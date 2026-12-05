@@ -6,7 +6,7 @@
 ;; from (the selected window, or from the dashboard the window beside it),
 ;; and changes no other window.  A split set (from Task 3 on) is the only
 ;; unit kept; a group (the repository, as `rsr/agent-keel-group-of' names
-;; it) is a label the chooser, the sessionizer and `C-b n'/`C-b p' read, not
+;; it) is a label the headings and `C-b n'/`C-b p' read, not
 ;; a place on screen.  States name panes as "keel:<owner-id>", which
 ;; survives an Emacs restart.
 
