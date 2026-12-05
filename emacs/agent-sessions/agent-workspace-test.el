@@ -12,6 +12,7 @@
   `(let* ((dir (make-temp-file "agent-workspace-" t))
           (rsr/agent-sessions-db-file (expand-file-name "test.db" dir))
           (rsr/agent-sessions--db nil)
+          (rsr/agent-sessions--db-failed nil)
           (rsr/agent-workspace-current nil)
           (rsr/agent-workspace--current-name nil)
           (rsr/agent-workspace--state-now nil)
@@ -924,12 +925,46 @@ ALTER TABLE files_old RENAME TO shared_files;
             (should (equal "3" (rsr/agent-sessions--meta-get db "schema_version")))
           (sqlite-close db))))))
 
+;; A dead Emacs's open session (pid 1 is never an Emacs) and its heartbeat:
+;; opening reaps such a row, so it shows whether anything ran after a failure.
+(defconst rsr/agent-workspace-test--stale
+  "INSERT INTO sessions (emacs_sid, agent_type, agent_sid, worktree, repo, label, title, opened_at)
+  VALUES ('1-1', 'claude', 'sid-dead', '@ROOT@', '@ROOT@', 'main (main)', 'Dead one', 3);
+INSERT INTO meta VALUES ('last_seen', '5');
+")
+
+(defun rsr/agent-workspace-test--dump (file)
+  "Everything in the database FILE: its schema and every row of every table."
+  (let ((db (rsr/agent-workspace-test--open-read-only file)))
+    (unwind-protect
+        (cons (sqlite-select db "SELECT type, name, sql FROM sqlite_master ORDER BY name")
+              (mapcar (lambda (table)
+                        (cons table (sqlite-select db (format "SELECT * FROM %s ORDER BY rowid"
+                                                              table))))
+                      (mapcar #'car (sqlite-select db "SELECT name FROM sqlite_master
+                                                        WHERE type = 'table' ORDER BY name"))))
+      (sqlite-close db))))
+
+(defun rsr/agent-workspace-test--fails-closed (before)
+  "Check that the database file still holds BEFORE and no handle is kept:
+opening again refuses without a second try, and the heartbeat writes nothing."
+  (should-not rsr/agent-sessions--db)
+  (should rsr/agent-sessions--db-failed)
+  (should (equal before (rsr/agent-workspace-test--dump rsr/agent-sessions-db-file)))
+  (let ((tries 0))
+    (cl-letf (((symbol-function 'rsr/agent-sessions--db-backup)
+               (lambda (&rest _) (cl-incf tries) nil)))
+      (should-error (rsr/agent-sessions--db))
+      (rsr/agent-sessions--db-heartbeat))
+    (should (= 0 tries)))
+  (should (equal before (rsr/agent-workspace-test--dump rsr/agent-sessions-db-file))))
+
 (ert-deftest rsr/agent-workspace-changeover-error-leaves-the-database-at-3 ()
-  (rsr/agent-workspace-test--with-v3 nil
-    (let ((calls 0) warnings before)
-      (let ((db (rsr/agent-workspace-test--open-read-only rsr/agent-sessions-db-file)))
-        (setq before (rsr/agent-workspace-test--counts db))
-        (sqlite-close db))
+  "A changeover that fails half-way is undone, and the old database is not
+used by code that expects the new one: no handle, no reap, no retry."
+  (rsr/agent-workspace-test--with-v3 rsr/agent-workspace-test--stale
+    (let ((calls 0) (before (rsr/agent-workspace-test--dump rsr/agent-sessions-db-file))
+          warnings)
       (cl-letf* ((insert (symbol-function 'rsr/agent-sessions--changeover-insert))
                  ((symbol-function 'rsr/agent-sessions--changeover-insert)
                   (lambda (&rest args)
@@ -937,35 +972,46 @@ ALTER TABLE files_old RENAME TO shared_files;
                     (apply insert args)))
                  ((symbol-function 'display-warning)
                   (lambda (_type text &rest _) (push text warnings))))
-        ;; The handle still opens; only the change did not happen.
-        (should (sqlitep (rsr/agent-sessions--db))))
-      (should (= 3 calls))
-      (should (string-match-p "Injected failure" (car warnings)))
-      (sqlite-close rsr/agent-sessions--db)
-      (setq rsr/agent-sessions--db nil)
-      (let ((db (rsr/agent-workspace-test--open-read-only rsr/agent-sessions-db-file)))
-        (unwind-protect
-            (progn
-              (should (equal "3" (rsr/agent-sessions--meta-get db "schema_version")))
-              (should (equal before (rsr/agent-workspace-test--counts db))))
-          (sqlite-close db))))))
+        (should-error (rsr/agent-sessions--db))
+        (should (= 3 calls))
+        (should (string-match-p "Injected failure" (car warnings)))
+        (rsr/agent-workspace-test--fails-closed before)))))
 
 (ert-deftest rsr/agent-workspace-changeover-waits-for-a-backup ()
-  (rsr/agent-workspace-test--with-v3 nil
-    (let (warnings before)
-      (let ((db (rsr/agent-workspace-test--open-read-only rsr/agent-sessions-db-file)))
-        (setq before (rsr/agent-workspace-test--counts db))
-        (sqlite-close db))
+  "Without a verified backup nothing runs, not even the reap."
+  (rsr/agent-workspace-test--with-v3 rsr/agent-workspace-test--stale
+    (let ((before (rsr/agent-workspace-test--dump rsr/agent-sessions-db-file))
+          warnings)
       ;; A backup that does not read back as the old database is no backup.
       (cl-letf (((symbol-function 'rsr/agent-sessions--db-backup-verified-p)
                  (lambda (&rest _) nil))
                 ((symbol-function 'display-warning)
                  (lambda (_type text &rest _) (push text warnings))))
-        (should (sqlitep (rsr/agent-sessions--db))))
-      (should (string-match-p "backed up" (car warnings)))
-      (should-not (rsr/agent-workspace-test--backups rsr/agent-sessions-db-file))
-      (should (equal "3" (rsr/agent-sessions--meta-get rsr/agent-sessions--db "schema_version")))
-      (should (equal before (rsr/agent-workspace-test--counts rsr/agent-sessions--db))))))
+        (should-error (rsr/agent-sessions--db))
+        (should (string-match-p "backed up" (car warnings)))
+        (should-not (rsr/agent-workspace-test--backups rsr/agent-sessions-db-file))
+        (rsr/agent-workspace-test--fails-closed before))
+      ;; A reload tries again.
+      (rsr/agent-sessions--db-reload)
+      (should-not rsr/agent-sessions--db-failed)
+      (cl-letf (((symbol-function 'message) #'ignore))
+        (should (equal "4" (rsr/agent-sessions--meta-get (rsr/agent-sessions--db)
+                                                         "schema_version")))))))
+
+(ert-deftest rsr/agent-workspace-changeover-failed-reload-keeps-no-handle ()
+  "Loading the new code into an Emacs that holds the old database: a failed
+changeover closes that handle rather than leave it to the new code."
+  (rsr/agent-workspace-test--with-v3 rsr/agent-workspace-test--stale
+    (let ((before (rsr/agent-workspace-test--dump rsr/agent-sessions-db-file))
+          warnings)
+      (setq rsr/agent-sessions--db (sqlite-open rsr/agent-sessions-db-file))
+      (cl-letf (((symbol-function 'rsr/agent-sessions--changeover-insert)
+                 (lambda (&rest _) (error "Injected failure")))
+                ((symbol-function 'display-warning)
+                 (lambda (_type text &rest _) (push text warnings))))
+        (rsr/agent-sessions--db-reload)
+        (should (string-match-p "Injected failure" (car warnings)))
+        (rsr/agent-workspace-test--fails-closed before)))))
 
 (provide 'agent-workspace-test)
 ;;; agent-workspace-test.el ends here

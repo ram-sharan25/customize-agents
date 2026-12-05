@@ -304,6 +304,14 @@ The steps to schema 3 always run.  The changeover to schema 4
 ;;   - Two homes with one name: the live one, else the one used last, keeps
 ;;     it; the other is "NAME (PARENT)".  A message lists every rename.
 
+(defvar rsr/agent-sessions--db-failed nil
+  "Why the database could not be brought up to date, or nil.
+Set when its backup or its changeover failed.  The file is then as it was
+and no handle is kept, so nothing reads or writes it as the new schema, and
+`rsr/agent-sessions--db' signals with this instead of trying again (once per
+hook would be a backup per hook) until the package is reloaded or Emacs
+restarts.")
+
 (defvar rsr/agent-sessions--changeover-report nil
   "What the last changeover did: (:live N :ended N :renames ((HOME . NAME) ...)).
 Set inside the transaction, shown once it has committed.")
@@ -1041,60 +1049,85 @@ did not run.  Nothing was changed." (error-message-string err))
 
 (defun rsr/agent-sessions--db-install (db)
   "Bring DB up to date: the schema, its version and the migrations, in one transaction.
-The open and the reload paths both come here, so there is one transaction
-boundary.  A database older than this schema is backed up first (outside the
-transaction, as `VACUUM' must be); without a backup nothing runs.  If the
-changeover fails, the transaction is undone, a warning says why, and DB is
-left as it was."
+Return non-nil when DB is up to date.  The open and the reload paths both come
+here, so there is one transaction boundary.  A database older than this
+schema is backed up first (outside the transaction, as `VACUUM' must be);
+without a backup nothing runs.  If the changeover fails, the transaction is
+undone.  Either way a warning says why, `rsr/agent-sessions--db-failed' too,
+and nil is returned: DB is as it was, and its caller must not use it."
   (let* ((version (rsr/agent-sessions--db-version db))
          (old (and version (< version rsr/agent-sessions--schema-version)))
          (backup (and old (rsr/agent-sessions--db-backup db version))))
-    (unless (and old (not backup))
+    (if (and old (not backup))
+        (progn
+          (setq rsr/agent-sessions--db-failed
+                "the database could not be backed up, so it was not changed over to \
+workspaces (see *Warnings*)")
+          nil)
       (setq rsr/agent-sessions--changeover-report nil)
-      (condition-case err
-          (with-sqlite-transaction db
-            (dolist (stmt rsr/agent-sessions--db-schema)
-              (sqlite-execute db stmt))
-            ;; A new database is created at this version; an old one keeps its
-            ;; own until its migrations have run.
-            (sqlite-execute db "INSERT OR IGNORE INTO meta VALUES ('schema_version', ?)"
-                            (list (number-to-string rsr/agent-sessions--schema-version)))
-            (rsr/agent-sessions--db-migrate db old))
-        (error
-         (unless old (signal (car err) (cdr err)))
-         (display-warning
-          'agent-sessions
-          (format "The change to workspaces failed and was undone; the database is as it \
+      (prog1
+          (condition-case err
+              (progn
+                (with-sqlite-transaction db
+                  (dolist (stmt rsr/agent-sessions--db-schema)
+                    (sqlite-execute db stmt))
+                  ;; A new database is created at this version; an old one
+                  ;; keeps its own until its migrations have run.
+                  (sqlite-execute db "INSERT OR IGNORE INTO meta VALUES ('schema_version', ?)"
+                                  (list (number-to-string rsr/agent-sessions--schema-version)))
+                  (rsr/agent-sessions--db-migrate db old))
+                t)
+            (error
+             (unless old (signal (car err) (cdr err)))
+             (display-warning
+              'agent-sessions
+              (format "The change to workspaces failed and was undone; the database is as it \
 was (a copy is at %s): %s" backup (error-message-string err))
-          :error)
-         (setq rsr/agent-sessions--changeover-report nil)))
-      (when-let ((report rsr/agent-sessions--changeover-report))
-        (message "agent-sessions: repository groups are now workspaces (%d live, %d ended)%s%s"
-                 (plist-get report :live) (plist-get report :ended)
-                 (if (stringp backup) (format "; the old database is at %s" backup) "")
-                 (if-let ((renames (plist-get report :renames)))
-                     (concat "; renamed, as the name was taken: "
-                             (mapconcat (lambda (r) (format "%s is \"%s\"" (car r) (cdr r)))
-                                        renames ", "))
-                   ""))))))
+              :error)
+             (setq rsr/agent-sessions--changeover-report nil
+                   rsr/agent-sessions--db-failed
+                   (format "the change to workspaces failed and was undone (see *Warnings*): %s"
+                           (error-message-string err)))
+             nil))
+        (when-let ((report rsr/agent-sessions--changeover-report))
+          (message "agent-sessions: repository groups are now workspaces (%d live, %d ended)%s%s"
+                   (plist-get report :live) (plist-get report :ended)
+                   (if (stringp backup) (format "; the old database is at %s" backup) "")
+                   (if-let ((renames (plist-get report :renames)))
+                       (concat "; renamed, as the name was taken: "
+                               (mapconcat (lambda (r) (format "%s is \"%s\"" (car r) (cdr r)))
+                                          renames ", "))
+                     "")))))))
 
 (defun rsr/agent-sessions--now () (truncate (float-time)))
+
+(defun rsr/agent-sessions--db-refuse ()
+  "Signal that the database is not available, and why."
+  (error "agent-sessions: %s; it is as it was.  Reload or restart Emacs to try again"
+         rsr/agent-sessions--db-failed))
 
 (defun rsr/agent-sessions--db ()
   "Return the open database handle, creating the file on first use.
 Opening also reaps (see `rsr/agent-sessions--db-reap'), which is why every
 caller goes through here rather than touching `rsr/agent-sessions--db'."
-  (if (sqlitep rsr/agent-sessions--db)
-      rsr/agent-sessions--db
+  (cond
+   ((sqlitep rsr/agent-sessions--db) rsr/agent-sessions--db)
+   (rsr/agent-sessions--db-failed (rsr/agent-sessions--db-refuse))
+   (t
     (let ((db (sqlite-open rsr/agent-sessions-db-file)))
       ;; WAL so a second Emacs reading the file can't block this one; the
       ;; timeout so that if one does write, we wait rather than signalling.
       (sqlite-execute db "PRAGMA journal_mode=WAL")
       (sqlite-execute db "PRAGMA busy_timeout=3000")
-      (rsr/agent-sessions--db-install db)
+      ;; An old database that could not be changed over is closed unused:
+      ;; this code would write it as the new schema, and the reap would
+      ;; close its open sessions as crashed.
+      (unless (rsr/agent-sessions--db-install db)
+        (sqlite-close db)
+        (rsr/agent-sessions--db-refuse))
       (setq rsr/agent-sessions--db db)
       (rsr/agent-sessions--db-reap db)
-      db)))
+      db))))
 
 (defun rsr/agent-sessions--meta-get (db key)
   (caar (sqlite-select db "SELECT value FROM meta WHERE key = ?" (list key))))
@@ -1155,8 +1188,17 @@ reason — an Emacs with no agent sessions has nothing to date."
 ;; same install as opening, so a reload into an Emacs still on schema 3
 ;; backs up and changes over exactly as a restart would.  It comes after
 ;; everything the install calls, which a first load has not defined before.
-(when (sqlitep rsr/agent-sessions--db)
-  (rsr/agent-sessions--db-install rsr/agent-sessions--db))
+(defun rsr/agent-sessions--db-reload ()
+  "Bring the open handle up to date, after this file is loaded again.
+A failure closes it, as a failed open keeps none; and a reload is the user
+asking to try again, so an earlier failure is forgotten."
+  (setq rsr/agent-sessions--db-failed nil)
+  (when (and (sqlitep rsr/agent-sessions--db)
+             (not (rsr/agent-sessions--db-install rsr/agent-sessions--db)))
+    (sqlite-close rsr/agent-sessions--db)
+    (setq rsr/agent-sessions--db nil)))
+
+(rsr/agent-sessions--db-reload)
 
 ;;; Session log -------------------------------------------------------------
 ;;

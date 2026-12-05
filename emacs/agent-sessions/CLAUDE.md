@@ -1294,7 +1294,16 @@ with a clean integrity check: `<db>.v3-<time>.bak`, never reused. SQLite will
 not `VACUUM` inside a transaction, so the copy comes first; without one,
 nothing runs and a warning says why. The change itself adds no transaction:
 it is part of the one the schema runs in, and it uses only that handle, so
-an error anywhere leaves the file as it was (with a warning). Before the old
+an error anywhere leaves the file as it was (with a warning). Either failure
+fails closed: the handle is closed, not kept (code expecting schema 4 would
+write the old file, and the reap would close its open sessions as crashed),
+and `--db` signals why (`rsr/agent-sessions--db-failed`) without trying
+again, since once per hook would be a backup per hook; a reload or a restart
+tries again. A reload that fails closes the handle the old code held. The
+change takes every schema-3 release: the first had no `registered_folders`,
+and keel's record had no `ended` before it gained one (keel's own
+`rsr/agent-keel--db-columns` adds it, on the changeover's handle); a shape
+no release wrote stops it. Before the old
 tables go, every one of their rows is checked against where it went, and
 every saved-version history a sent file had must be reachable from an
 attachment; one unaccounted for undoes the lot. What becomes what:
