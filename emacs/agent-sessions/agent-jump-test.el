@@ -112,6 +112,67 @@
           (call-interactively #'rsr/agent-jump-find-pr))
         (should (equal (list (list a2 'pr nil)) listed))))))
 
+(defmacro rsr/agent-jump-test--with-members (&rest body)
+  "Run BODY in the tree with agent sid3 and shell t9 loose in W, the dashboard
+knowing all four.  Agents A1 and A2 are in F."
+  (declare (indent 0))
+  `(rsr/agent-jump-test--with-tree
+     (let ((shell (generate-new-buffer " *jump-shell*")))
+       (unwind-protect
+           (progn
+             (with-current-buffer shell (setq-local rsr/agent-session-id "t9"))
+             (rsr/agent-workspace--member-set "sid3" w)
+             (rsr/agent-workspace--member-set "t9" w)
+             (cl-letf (((symbol-function 'rsr/agent-sessions--live-entries)
+                        (lambda ()
+                          (append
+                           (mapcar (lambda (sid)
+                                     (list :id (concat "id-" sid) :title (concat "title " sid)
+                                           :session (list :agent-session-id sid :agent-type "claude"
+                                                          :worktree-path "/zz/repo/")))
+                                   '("sid1" "sid2" "sid3"))
+                           (list (list :id "t9" :title "a shell"
+                                       :session (list :buffer shell)))))))
+               ,@body))
+         (kill-buffer shell)))))
+
+(ert-deftest rsr/agent-jump-members-are-found-as-agents-and-shells ()
+  "C-c s a and C-c s t reach the level's own agents and shells (derived rows)."
+  (rsr/agent-jump-test--with-members
+    (cl-flet ((targets (owner kind)
+                (mapcar (lambda (r) (plist-get r :target))
+                        (rsr/agent-attachments--collect
+                         (rsr/agent-attachments--below owner) (list kind) 'attachment))))
+      ;; At the workspace: its loose agent and the folder's two; its shell.
+      (should (equal (seq-sort #'string<
+                               '("agent-session:claude::sid1::/zz/repo/"
+                                 "agent-session:claude::sid2::/zz/repo/"
+                                 "agent-session:claude::sid3::/zz/repo/"))
+                     (seq-sort #'string< (targets ws 'agent))))
+      (should (equal '("agent-terminal:t9") (targets ws 'terminal)))
+      ;; At the folder: its two agents and no shell.
+      (should (= 2 (length (targets f 'agent))))
+      (should-not (targets f 'terminal))
+      ;; An agent holds no members.
+      (should-not (targets a1 'agent))
+      (dolist (row (rsr/agent-attachments--collect (rsr/agent-attachments--below ws) '(agent terminal)))
+        (should (plist-get row :derived))
+        (should-not (plist-get row :id)))
+      ;; An agent attached to its own workspace is not listed twice, wherever
+      ;; its link says it was.
+      (rsr/agent-attachments--attach ws 'agent "agent-session:claude::sid3::/other/" "Mine")
+      (should (= 3 (length (targets ws 'agent)))))
+    ;; One shell opens; several agents list.
+    (let (opened listed)
+      (cl-letf (((symbol-function 'rsr/agent-attachments--open)
+                 (lambda (row) (push (plist-get row :target) opened) t))
+                ((symbol-function 'rsr/agent-attachments-list)
+                 (lambda (owner &optional kind category) (push (list owner kind category) listed))))
+        (rsr/agent-jump-test--at ws (call-interactively #'rsr/agent-jump-find-terminal))
+        (should (equal '("agent-terminal:t9") opened))
+        (rsr/agent-jump-test--at f (call-interactively #'rsr/agent-jump-find-agent))
+        (should (equal (list (list f 'agent nil)) listed))))))
+
 (ert-deftest rsr/agent-jump-find-with-a-prefix-starts-at-the-workspace ()
   (rsr/agent-jump-test--with-tree
     (let (opened)

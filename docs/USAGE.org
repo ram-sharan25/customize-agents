@@ -97,7 +97,9 @@ is in it: a workspace's folders and members, a folder's members.  Under each
 owner the rows are grouped by kind (plan, codebase, worktree, agent, terminal,
 agenda, note, issue, pull request, file, other), then its inbox.  A workspace
 with a home repository always has that codebase and each linked worktree, drawn
-as "(repository)" rows with nothing attached; they cannot be edited.  A
+as "(repository)" rows with nothing attached; a workspace and a folder also list
+their own agents and shells as "(member)" rows, so =C-c s a= and =C-c s t= find
+them.  These rows cannot be edited.  A
 target that is gone is dimmed and marked "(missing)"; an inbox item shows
 "unread" until it is opened.
 

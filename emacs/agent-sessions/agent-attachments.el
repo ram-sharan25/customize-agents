@@ -1375,21 +1375,45 @@ the folder.  DEFAULT, an owner, has its workspace and folder preselected."
   (let ((folder (file-name-nondirectory (directory-file-name dir))))
     (if branch (format "%s (%s)" folder branch) folder)))
 
+(defun rsr/agent-attachments--derived-members (owner keys)
+  "The agent and shell rows of OWNER for the members KEYS: an `agent' row per
+agent the dashboard knows, a `terminal' row per shell.  A member nothing can
+open (no terminal, no directory to resume in) gets none."
+  (delq nil
+        (mapcar (lambda (key)
+                  (when-let* ((entry (rsr/agent-attachments--session-entry key))
+                              (thing (rsr/agent-attachments--session-thing
+                                      (plist-get entry :session) (plist-get entry :title))))
+                    (plist-put (rsr/agent-attachments--derived-row
+                                owner (plist-get thing :kind) (plist-get thing :target)
+                                (plist-get thing :label))
+                               :member t)))
+                keys)))
+
 (defun rsr/agent-attachments--derived (owner)
-  "The rows OWNER has without being attached: for a workspace with a home, the
-home's codebase and each linked worktree; for a session in a linked worktree,
-that worktree; nothing for a folder.  Rows have `:id' nil and `:derived' t."
+  "The rows OWNER has without being attached.  For a workspace with a home, its
+codebase and each linked worktree, and its own agents and shells (those in no
+folder); for a folder, its agents and shells; for a session in a linked
+worktree, that worktree.  Rows have `:id' nil and `:derived' t."
   (pcase (car owner)
     ('workspace
-     (when-let* ((home (plist-get (rsr/agent-workspace--get (rsr/agent-attachments--owner-id owner))
-                                  :home)))
-       (cons (rsr/agent-attachments--derived-row
-              owner 'codebase (concat "file:" home) (rsr/agent-sessions--repo-name home))
-             (mapcar (lambda (wt)
-                       (rsr/agent-attachments--derived-row
-                        owner 'worktree (concat "file:" (car wt))
-                        (rsr/agent-attachments--worktree-label (car wt) (cdr wt))))
-                     (seq-sort-by #'car #'string< (rsr/agent-attachments--worktrees home))))))
+     (let ((id (rsr/agent-attachments--owner-id owner)))
+       (append
+        (when-let* ((home (plist-get (rsr/agent-workspace--get id) :home)))
+          (cons (rsr/agent-attachments--derived-row
+                 owner 'codebase (concat "file:" home) (rsr/agent-sessions--repo-name home))
+                (mapcar (lambda (wt)
+                          (rsr/agent-attachments--derived-row
+                           owner 'worktree (concat "file:" (car wt))
+                           (rsr/agent-attachments--worktree-label (car wt) (cdr wt))))
+                        (seq-sort-by #'car #'string< (rsr/agent-attachments--worktrees home)))))
+        (rsr/agent-attachments--derived-members
+         owner (mapcar (lambda (m) (plist-get m :key))
+                       (seq-filter (lambda (m) (null (plist-get m :folder-id)))
+                                   (rsr/agent-workspace--members id)))))))
+    ('folder
+     (rsr/agent-attachments--derived-members
+      owner (rsr/agent-attachments--folder-member-keys (rsr/agent-attachments--owner-id owner))))
     ('session
      (when-let* ((session (plist-get (rsr/agent-attachments--session-entry (cdr owner)) :session))
                  (buf (plist-get session :buffer))
@@ -1404,16 +1428,28 @@ that worktree; nothing for a folder.  Rows have `:id' nil and `:derived' t."
                 (rsr/agent-attachments--worktree-label
                  root (let ((b (rsr/agent-sessions--head-branch root))) (and (stringp b) b))))))))))
 
+(defun rsr/agent-attachments--identity (target)
+  "What TARGET names, for telling two spellings of one thing apart from two things."
+  (or (rsr/agent-attachments--agent-prefix target) target))
+
 (defun rsr/agent-attachments--collect (owners &optional kinds category)
   "The rows of OWNERS, optionally of KINDS and CATEGORY: the stored ones and
 the derived ones, a derived row dropped when a stored one has its target.
 Derived rows are attachments, so none come with the `inbox' category."
   (let* ((stored (rsr/agent-attachments--rows owners kinds category))
-         (have (mapcar (lambda (r) (plist-get r :target))
+         (have (mapcar (lambda (r) (rsr/agent-attachments--identity (plist-get r :target)))
                        (seq-filter (lambda (r) (eq (plist-get r :category) 'attachment)) stored)))
+         ;; The members' rows are read from one list of entries, not one per member.
+         (rsr/agent-attachments--entries
+          (or rsr/agent-attachments--entries
+              (and (seq-some (lambda (o) (memq (car o) '(workspace folder))) owners)
+                   (rsr/agent-sessions--live-entries))))
          (derived (unless (eq category 'inbox)
-                    (seq-filter (lambda (r) (and (or (null kinds) (memq (plist-get r :kind) kinds))
-                                                 (not (member (plist-get r :target) have))))
+                    (seq-filter (lambda (r)
+                                  (and (or (null kinds) (memq (plist-get r :kind) kinds))
+                                       (not (member (rsr/agent-attachments--identity
+                                                     (plist-get r :target))
+                                                    have))))
                                 (mapcan #'rsr/agent-attachments--derived owners)))))
     (append stored derived)))
 
@@ -1423,6 +1459,9 @@ Derived rows are attachments, so none come with the `inbox' category."
 
 (defconst rsr/agent-attachments--derived-message
   "Comes from the workspace's repository; nothing to edit")
+
+(defconst rsr/agent-attachments--member-message
+  "A member of this level, not attached; nothing to edit")
 
 (defface rsr/agent-attachments-missing '((t :inherit shadow))
   "Face of an attachment whose target is gone."
@@ -1468,7 +1507,8 @@ letter narrows to that kind (again for all), \\[rsr/agent-attachments-inbox] to 
                                             "agent " (string-remove-prefix
                                                       "shell " (rsr/agent-attachments--session-name from)))))
                        (when missing " (missing)")
-                       (when (plist-get row :derived) "  (repository)"))))
+                       (when (plist-get row :derived)
+                         (if (plist-get row :member) "  (member)" "  (repository)")))))
     (concat (if missing (propertize line 'face 'rsr/agent-attachments-missing) line)
             (when (and (eq (plist-get row :category) 'inbox) (null (plist-get row :read-at)))
               (propertize "  unread" 'face 'rsr/agent-attachments-unread)))))
@@ -1599,7 +1639,9 @@ With nothing of KIND at any level, offer to attach one to OWNER."
   "The stored row at point; a derived row has nothing to edit."
   (let ((row (rsr/agent-attachments--row-at-point)))
     (when (plist-get row :derived)
-      (user-error "%s" rsr/agent-attachments--derived-message))
+      (user-error "%s" (if (plist-get row :member)
+                           rsr/agent-attachments--member-message
+                         rsr/agent-attachments--derived-message)))
     row))
 
 (defun rsr/agent-attachments--row-title (row)

@@ -1465,14 +1465,22 @@ members; `--up` is the inverse. `--read-owner` asks workspace, then folder or
 "[the workspace]", then agent or "[the folder]", skipping a step with nothing to
 choose, with the default's workspace and folder preselected.
 
-**A home repository gives rows nobody attached.** `--derived` computes, for a
+**A level gives rows nobody attached.** `--derived` computes them: for a
 workspace with a home, its codebase and a worktree row per linked worktree
 (`.git/worktrees/*/gitdir`), and for a session in a linked worktree that
-worktree; `:id` nil and `:derived` t, never stored, so a restart cannot lose
-them and a named workspace has none. `--collect` is the stored rows plus the
-derived ones, a derived row dropped when a stored attachment has its target.
+worktree. A workspace and a folder also give their members: an `agent` row per
+agent and a `terminal` row per shell the dashboard knows (a workspace's own are
+those in no folder, so a member is on one level), so `C-c s a` and `C-c s t`
+reach what the level holds, which is what "a workspace holds agents, terminals
+and folders" and "jump to any of it" ask for. All are `:id` nil and `:derived`
+t, never stored, so a restart cannot lose them (a member row is `:member` t and
+reads "(member)", the repository's "(repository)"); a member nothing can open
+(no terminal, no directory to resume in) gives none. `--collect` is the stored
+rows plus the derived ones, a derived row dropped when a stored attachment names
+the same thing (`--identity`: the target, an agent by type and session id).
 Every list and find goes through it; `k`, `l`, `K` and `m` on a derived row
-refuse, and opening one stamps nothing.
+refuse, and opening one stamps nothing; a member row opens as an attachment of
+its agent or shell does, showing just that terminal.
 
 **The list is one section buffer for every level.** `rsr/agent-attachments-list`
 draws "*attachments*" from three buffer-locals (owner, kind, category): a section

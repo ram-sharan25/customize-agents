@@ -1243,6 +1243,23 @@ agent A2 (\"sid2\") in F; `f' is F's owner, `a1' and `a2' the agents' owners."
     (should (= 1 (length (rsr/agent-attachments--rows (list f) '(pr)))))
     (should (string-match-p "PR two" (rsr/agent-attachments-test--list-text)))))
 
+(ert-deftest rsr/agent-attachments-list-member-rows-are-derived-and-not-editable ()
+  (rsr/agent-attachments-test--with-tree
+    (cl-letf (((symbol-function 'rsr/agent-sessions--live-entries)
+               (lambda ()
+                 (list (list :id "i1" :title "First"
+                             :session (list :agent-session-id "sid" :agent-type "claude"
+                                            :worktree-path "/zz/repo/"))))))
+      (rsr/agent-attachments-list f 'agent)
+      (should (string-match-p "First.*(member)" (rsr/agent-attachments-test--list-text)))
+      (rsr/agent-attachments-test--list-goto "First")
+      (dolist (key '("k" "l" "K" "m"))
+        (should (equal "A member of this level, not attached; nothing to edit"
+                       (cadr (should-error (rsr/agent-attachments-test--press key)
+                                           :type 'user-error)))))
+      ;; A member the dashboard does not know has no row.
+      (should (= 1 (length (rsr/agent-attachments--collect (list f) '(agent))))))))
+
 (ert-deftest rsr/agent-attachments-list-derived-rows-of-a-home ()
   (rsr/agent-attachments-test--with-db
     (rsr/agent-attachments-test--with-dirs (base)
