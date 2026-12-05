@@ -350,11 +350,14 @@ to the terminal that actually owns the event."
 (defun rsr/agent-sessions--adopt-agent-id (session)
   "Move what SESSION's terminal key holds onto its agent session id key.
 Called when a hook first reports the id, so a brief attached at spawn moves
-with the session instead of waiting for the next share to collapse it."
-  (let ((keys (rsr/agent-sessions--session-note-keys session)))
+with the session instead of waiting for the next share to collapse it: its
+member row and attachments (`rsr/agent-sessions--rekey-session'), its note
+and its workflow state."
+  (let ((keys (rsr/agent-sessions--session-note-keys session))
+        (member-keys (rsr/agent-sessions--member-keys session)))
     (when (cdr keys)
-      (rsr/agent-sessions--files-collapse keys)
-      (rsr/agent-sessions--links-collapse keys)
+      (dolist (old (cdr member-keys))
+        (rsr/agent-sessions--rekey-session old (car member-keys)))
       (rsr/agent-sessions--shared-paths-invalidate)
       (let ((note (cdr (rsr/agent-sessions--note-find keys)))
             (state (rsr/agent-sessions--session-state session)))

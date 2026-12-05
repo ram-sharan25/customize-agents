@@ -1454,7 +1454,8 @@ the shared-file tables.  The parent is opened by hand, so the
                      "review-plan"))
       (let ((files (rsr/agent-sessions--session-files
                     (rsr/agent-sessions--session-for-id child-id))))
-        (should (equal (mapcar (lambda (f) (plist-get f :path)) files) (list brief)))
+        ;; Attached under its one canonical spelling.
+        (should (equal (mapcar (lambda (f) (plist-get f :path)) files) (list (file-truename brief))))
         (should (equal (plist-get (car files) :label) "brief"))
         (should-not (plist-get (car files) :visited-at))))))
 
@@ -2009,7 +2010,7 @@ log row closed by a crash.  The owner must have been listed already."
                  (lost (rsr/agent-keel-test--lost-agent repo))
                  (lost-id (plist-get lost :id))
                  (folder (plist-get (rsr/agent-sessions--folder-create
-                                     "task" (rsr/agent-sessions--canonical-path repo))
+                                     "task" (rsr/agent-workspace--for-home repo))
                                     :id))
                  (entry (seq-find (lambda (e) (equal (plist-get e :id) lost-id))
                                   (rsr/agent-sessions--live-entries))))

@@ -10,25 +10,54 @@
 (require 'agent-sessions-db)
 (require 'agent-sessions-terminals)
 (require 'agent-sessions-store)
+(require 'agent-workspace)
+(require 'agent-attachments)
+
+;; Since schema 4 the files an agent sent are inbox attachments of its
+;; session (agent-attachments.el), and its links and registered folders plain
+;; attachments.  The functions below keep their old signatures and return
+;; shapes over that store until their last callers move to it: the dashboard's
+;; file and link rows, the workflow and `emacs-share'.  What they read is
+;; cached, since the render path must not query the database; every write to
+;; the store drops the caches (`rsr/agent-attachments--changed').
+
+(defun rsr/agent-sessions--attachment-time (value)
+  "VALUE, a time kept in a TEXT column, as an integer; nil stays nil."
+  (cond ((null value) nil)
+        ((numberp value) value)
+        (t (string-to-number value))))
 
 (defun rsr/agent-sessions--shared-files-table ()
-  "Return the shared-files table, loading it from the database once."
+  "Return the files sent to sessions, by session key, loading them once.
+A hash (\"session\" KEY) -> plists (:id :path :label :shared-at :updated-at
+:visited-at :snapshot-key :snapshot-path), first sent first: the sessions'
+inbox files, :visited-at being when one was read and the snapshot pair
+naming its saved versions."
   (or rsr/agent-sessions--shared-files
       (setq rsr/agent-sessions--shared-files
             (let ((table (make-hash-table :test 'equal)))
-              (pcase-dolist (`(,kind ,key ,path ,label ,shared ,updated ,visited)
+              (pcase-dolist (`(,id ,key ,target ,label ,shared ,updated ,read
+                                   ,snapshot-kind ,snapshot-key ,snapshot-path)
                              (sqlite-select
                               (rsr/agent-sessions--db)
-                              "SELECT kind, key, path, label, shared_at,
-                                      updated_at, visited_at
-                                 FROM shared_files ORDER BY shared_at, path"))
-                (let ((k (list kind key)))
+                              "SELECT id, owner_key, target, label, attached_at, updated_at,
+                                      read_at, snapshot_kind, snapshot_key, snapshot_path
+                                 FROM attachments
+                                WHERE owner_kind = 'session' AND category = 'inbox'
+                                  AND target LIKE 'file:%'
+                                ORDER BY CAST(attached_at AS INTEGER), target"))
+                (let ((k (list "session" key)))
                   (puthash k
                            (append (gethash k table)
-                                   (list (list :path path :label label
-                                               :shared-at shared
-                                               :updated-at updated
-                                               :visited-at visited)))
+                                   (list (list :id id
+                                               :path (substring target 5)
+                                               :label label
+                                               :shared-at (rsr/agent-sessions--attachment-time shared)
+                                               :updated-at (rsr/agent-sessions--attachment-time updated)
+                                               :visited-at (rsr/agent-sessions--attachment-time read)
+                                               :snapshot-key (and snapshot-key
+                                                                  (list snapshot-kind snapshot-key))
+                                               :snapshot-path snapshot-path)))
                            table)))
               table))))
 
@@ -76,32 +105,15 @@ file attached before `claude' started in the terminal is not invisible in the
 window between that and the next write (which collapses them)."
   (let ((table (rsr/agent-sessions--shared-files-table))
         files)
-    (dolist (key (rsr/agent-sessions--session-note-keys session))
+    (dolist (key (rsr/agent-sessions--member-keys session))
       ;; `append' shares the tail of its last argument, and `sort' is
       ;; destructive — without the copy this would reorder the stored list.
-      (setq files (append files (copy-sequence (gethash key table)))))
+      (setq files (append files (copy-sequence (gethash (list "session" key) table)))))
     (rsr/agent-sessions--apply-manual-order
      (rsr/agent-sessions--files-scope session)
      (lambda (f) (plist-get f :path))
      (sort files (lambda (a b) (< (plist-get a :shared-at)
                                   (plist-get b :shared-at)))))))
-
-(defun rsr/agent-sessions--shared-file-write (key file)
-  "Upsert FILE under KEY in the database."
-  (sqlite-execute
-   (rsr/agent-sessions--db)
-   "INSERT INTO shared_files
-      (kind, key, path, label, shared_at, updated_at, visited_at)
-    VALUES (?, ?, ?, ?, ?, ?, ?)
-    ON CONFLICT(kind, key, path) DO UPDATE
-      SET label      = excluded.label,
-          updated_at = excluded.updated_at,
-          visited_at = excluded.visited_at"
-   (append key (list (plist-get file :path)
-                     (plist-get file :label)
-                     (plist-get file :shared-at)
-                     (plist-get file :updated-at)
-                     (plist-get file :visited-at)))))
 
 (defun rsr/agent-sessions--file-snapshot-row (keys path)
   "Return the first snapshot row for PATH owned by one of KEYS.
@@ -122,25 +134,6 @@ KEYS are ordered from most to least durable.  The result is a plist containing
                :current-path (nth 1 row)
                :updated-at (nth 2 row))))
      keys)))
-
-(defun rsr/agent-sessions--file-snapshots-collapse (keys)
-  "Move snapshot rows stored under the less durable KEYS onto (car KEYS).
-An existing row under the primary key wins, matching the shared-file collapse
-rule.  Snapshot files themselves need not move because their paths are stored
-in the database."
-  (when-let ((primary (car keys)))
-    (let ((db (rsr/agent-sessions--db)))
-      (dolist (key (cdr keys))
-        (sqlite-execute
-         db
-         "INSERT OR IGNORE INTO shared_file_snapshots
-            (kind, key, path, previous_path, current_path, updated_at)
-          SELECT ?, ?, path, previous_path, current_path, updated_at
-            FROM shared_file_snapshots WHERE kind = ? AND key = ?"
-         (append primary key))
-        (sqlite-execute
-         db "DELETE FROM shared_file_snapshots WHERE kind = ? AND key = ?"
-         key)))))
 
 (defun rsr/agent-sessions--file-snapshot-cache-directory (key path)
   "Return the private cache directory for the shared PATH owned by KEY."
@@ -193,111 +186,71 @@ may be cleared independently of the database."
       (when (and incoming (file-exists-p incoming))
         (delete-file incoming)))))
 
-(defun rsr/agent-sessions--files-collapse (keys)
-  "Move file rows stored under the less durable KEYS onto (car KEYS).
-The same tidying `rsr/agent-sessions--note-set' does, and for the same reason: a
-session that gains an agent session id should end up with one file list under
-that id rather than one per identity it has held.  A path already present under
-the primary key wins, so this can never undo a newer share."
-  (let* ((table (rsr/agent-sessions--shared-files-table))
-         (primary (car keys))
-         (db (rsr/agent-sessions--db))
-         (kept (gethash primary table))
-         (moved nil))
-    (rsr/agent-sessions--file-snapshots-collapse keys)
-    (dolist (key (cdr keys))
-      (when-let ((files (gethash key table)))
-        (dolist (f files)
-          (unless (seq-find (lambda (k) (equal (plist-get k :path)
-                                               (plist-get f :path)))
-                            kept)
-            (push f moved)))
-        (remhash key table)
-        (sqlite-execute db "DELETE FROM shared_files WHERE kind = ? AND key = ?"
-                        key)))
-    (when moved
-      (setq moved (nreverse moved))
-      (puthash primary (append kept moved) table)
-      (dolist (f moved)
-        (rsr/agent-sessions--shared-file-write primary f)))))
-
 (defun rsr/agent-sessions--share-file (session path label)
-  "Attach PATH to SESSION with LABEL, unvisited.  Return the file plist.
-Re-sharing a path already attached updates it in place rather than adding a
-second row: the label is refreshed (an empty LABEL keeps the old one, since an
-agent re-sharing may have nothing to add beyond \"changed\"), `:visited-at' is
-cleared so the row highlights again, and `:shared-at' — the sort key — is left
-at the original share so the row does not move."
-  (let ((keys (rsr/agent-sessions--session-note-keys session))
-        (path (expand-file-name path))
-        (now (rsr/agent-sessions--now)))
-    (unless keys
-      (error "Session has no durable identity to attach a file to"))
-    (rsr/agent-sessions--files-collapse keys)
-    (rsr/agent-sessions--snapshot-file (car keys) path)
-    (let* ((table (rsr/agent-sessions--shared-files-table))
-           (primary (car keys))
-           (files (gethash primary table))
-           (existing (seq-find (lambda (f) (equal (plist-get f :path) path))
-                               files))
-           (file (list :path path
-                       :label (or (and label (not (string-empty-p label)) label)
-                                  (and existing (plist-get existing :label)))
-                       :shared-at (or (and existing (plist-get existing :shared-at))
-                                      now)
-                       :updated-at now
-                       :visited-at nil)))
-      (puthash primary
-               (if existing
-                   (mapcar (lambda (f) (if (eq f existing) file f)) files)
-                 (append files (list file)))
-               table)
-      (rsr/agent-sessions--shared-file-write primary file)
+  "Send PATH to SESSION with LABEL, unread.  Return the file plist.
+It is an inbox attachment of SESSION, which becomes a member first when it
+is not one.  Sending a path already there marks it unread again and saves
+its new version, keeping its place and its label.  Its versions are saved
+under the row's snapshot pair, so a row that has moved keeps them."
+  (let* ((key (plist-get (rsr/agent-workspace--ensure-member session) :key))
+         (owner (rsr/agent-attachments--owner 'session key))
+         (target (rsr/agent-sessions--canonical-target
+                  (concat "file:" (expand-file-name path))))
+         (existing (seq-find (lambda (row) (equal (plist-get row :target) target))
+                             (rsr/agent-attachments--rows (list owner) nil 'inbox)))
+         (snapshot-key (if (plist-get existing :snapshot-key)
+                           (list (plist-get existing :snapshot-kind)
+                                 (plist-get existing :snapshot-key))
+                         (list "session" key)))
+         (snapshot-path (or (plist-get existing :snapshot-path) (substring target 5))))
+    ;; A row converted from schema 3 names its versions by the path as it was
+    ;; spelled then: the same file.
+    (rsr/agent-sessions--snapshot-file snapshot-key snapshot-path)
+    (let ((id (plist-get (rsr/agent-attachments--attach
+                          owner 'file target
+                          (and label (not (string-empty-p label)) label)
+                          'inbox)
+                         :id)))
+      (rsr/agent-attachments--set-snapshot id (car snapshot-key) (cadr snapshot-key)
+                                           snapshot-path)
       (rsr/agent-sessions--shared-paths-invalidate)
-      file)))
+      (seq-find (lambda (f) (eql id (plist-get f :id)))
+                (gethash (list "session" key) (rsr/agent-sessions--shared-files-table))))))
 
 (defun rsr/agent-sessions--detach-file (session path)
   "Remove PATH from SESSION's shared files; return non-nil if it was attached.
 The file on disk is never touched — this drops the pointer to it, nothing more."
-  (let ((table (rsr/agent-sessions--shared-files-table))
-        (db (rsr/agent-sessions--db))
-        (removed nil))
-    (dolist (key (rsr/agent-sessions--session-note-keys session))
-      (let ((files (gethash key table)))
-        (when (seq-find (lambda (f) (equal (plist-get f :path) path)) files)
-          (puthash key
-                   (seq-remove (lambda (f) (equal (plist-get f :path) path))
-                               files)
-                   table)
-          (sqlite-execute db "DELETE FROM shared_files
-                               WHERE kind = ? AND key = ? AND path = ?"
-                          (append key (list path)))
+  (let ((target (rsr/agent-sessions--canonical-target (concat "file:" path)))
+        removed)
+    (dolist (key (rsr/agent-sessions--member-keys session))
+      (dolist (row (rsr/agent-attachments--rows
+                    (list (rsr/agent-attachments--owner 'session key)) nil 'inbox))
+        (when (equal (plist-get row :target) target)
+          (rsr/agent-attachments--detach (plist-get row :id))
           (setq removed t))))
-    (when removed (rsr/agent-sessions--shared-paths-invalidate))
     removed))
 
 (defun rsr/agent-sessions--set-visited (match-fn visitedp)
-  "Set the visited state of every shared file MATCH-FN accepts.
+  "Set the read state of every shared file MATCH-FN accepts.
 Returns non-nil when something actually changed, so callers can skip a render.
 Matching is by predicate rather than by (session, path) because the two callers
 want different tests — a dashboard command knows the exact stored path, while
 the focus hook only knows the true name of a buffer's file — and because a file
-shared with two sessions should stop nagging from both once it has been read."
-  (let ((db (rsr/agent-sessions--db))
-        (stamp (and visitedp (rsr/agent-sessions--now)))
-        (changed nil))
+shared with two sessions should stop nagging from both once it has been read.
+Reading marks the inbox row read; it stays in the inbox until it is brought in
+or dismissed."
+  (let ((stamp (and visitedp (number-to-string (rsr/agent-sessions--now))))
+        changed)
     (maphash
-     (lambda (key files)
+     (lambda (_key files)
        (dolist (f files)
          (when (and (funcall match-fn f)
                     (not (eq (null (plist-get f :visited-at)) (null stamp))))
-           (plist-put f :visited-at stamp)
-           (sqlite-execute db "UPDATE shared_files SET visited_at = ?
-                                WHERE kind = ? AND key = ? AND path = ?"
-                           (list stamp (car key) (cadr key)
-                                 (plist-get f :path)))
-           (setq changed t))))
+           (push (plist-get f :id) changed))))
      (rsr/agent-sessions--shared-files-table))
+    (dolist (id changed)
+      (rsr/agent-attachments--set id 'read_at stamp)
+      (when stamp (rsr/agent-attachments--set id 'visited_at stamp)))
     changed))
 
 (defun rsr/agent-sessions--revert-shared-file-buffer (path)
@@ -337,25 +290,30 @@ channel back, so a failure has to be reported in the value, not signalled."
       (format "Shared %s" (abbreviate-file-name (expand-file-name path)))))))
 
 (defun rsr/agent-sessions--shared-links-table ()
-  "Return the shared-links table, loading it from the database once."
+  "Return the links attached to each owner, loading them once.
+A hash (OWNER-KIND OWNER-KEY) -> plists (:id :kind :url :label :shared-at
+:updated-at :visited-at), first attached first, of the plain attachments;
+an `issue' is the dashboard's \"linear\" kind."
   (or rsr/agent-sessions--shared-links
       (setq rsr/agent-sessions--shared-links
             (let ((table (make-hash-table :test 'equal)))
               (pcase-dolist
-                  (`(,owner-kind ,owner-key ,link-kind ,url ,label
-                                  ,shared ,updated ,visited)
+                  (`(,id ,owner-kind ,owner-key ,kind ,url ,label ,shared ,updated ,visited)
                    (sqlite-select
                     (rsr/agent-sessions--db)
-                    "SELECT owner_kind, owner_key, link_kind, url, label,
-                            shared_at, updated_at, visited_at
-                       FROM shared_links ORDER BY shared_at, link_kind"))
+                    "SELECT id, owner_kind, owner_key, kind, target, label, attached_at,
+                            updated_at, visited_at
+                       FROM attachments WHERE category = 'attachment'
+                      ORDER BY CAST(attached_at AS INTEGER), id"))
                 (let ((key (list owner-kind owner-key)))
                   (puthash key
                            (append (gethash key table)
-                                   (list (list :kind link-kind :url url
-                                               :label label :shared-at shared
-                                               :updated-at updated
-                                               :visited-at visited)))
+                                   (list (list :id id
+                                               :kind (if (equal kind "issue") "linear" kind)
+                                               :url url :label label
+                                               :shared-at (rsr/agent-sessions--attachment-time shared)
+                                               :updated-at (rsr/agent-sessions--attachment-time updated)
+                                               :visited-at (rsr/agent-sessions--attachment-time visited))))
                            table)))
               table))))
 
@@ -372,8 +330,8 @@ channel back, so a failure has to be reported in the value, not signalled."
   "External links shared with SESSION, in display order."
   (let ((table (rsr/agent-sessions--shared-links-table))
         links)
-    (dolist (key (rsr/agent-sessions--session-note-keys session))
-      (setq links (append links (copy-sequence (gethash key table)))))
+    (dolist (key (rsr/agent-sessions--member-keys session))
+      (setq links (append links (copy-sequence (gethash (list "session" key) table)))))
     ;; The jump keeps its own kinds in the same table; the dashboard draws
     ;; only the kinds it labels.
     (setq links (seq-filter (lambda (link) (assoc (plist-get link :kind)
@@ -385,131 +343,44 @@ channel back, so a failure has to be reported in the value, not signalled."
      (sort links (lambda (a b) (< (plist-get a :shared-at)
                                   (plist-get b :shared-at)))))))
 
-(defun rsr/agent-sessions--shared-link-write (key link)
-  "Upsert LINK under durable session identity KEY in the database."
-  (sqlite-execute
-   (rsr/agent-sessions--db)
-   "INSERT INTO shared_links
-      (owner_kind, owner_key, link_kind, url, label,
-       shared_at, updated_at, visited_at)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-    ON CONFLICT(owner_kind, owner_key, url) DO UPDATE
-      SET link_kind  = excluded.link_kind,
-          label      = excluded.label,
-          updated_at = excluded.updated_at,
-          visited_at = excluded.visited_at"
-   (append key (list (plist-get link :kind)
-                     (plist-get link :url)
-                     (plist-get link :label)
-                     (plist-get link :shared-at)
-                     (plist-get link :updated-at)
-                     (plist-get link :visited-at)))))
-
-(defun rsr/agent-sessions--links-collapse (keys)
-  "Move links stored under the less durable KEYS onto (car KEYS)."
-  (let* ((table (rsr/agent-sessions--shared-links-table))
-         (primary (car keys))
-         (db (rsr/agent-sessions--db))
-         (kept (gethash primary table))
-         moved)
-    (dolist (key (cdr keys))
-      (when-let ((links (gethash key table)))
-        (dolist (link links)
-          (unless (seq-find
-                   (lambda (candidate)
-                     (equal (plist-get candidate :url)
-                            (plist-get link :url)))
-                   (append kept moved))
-            (push link moved)))
-        (remhash key table)
-        (sqlite-execute
-         db "DELETE FROM shared_links WHERE owner_kind = ? AND owner_key = ?"
-         key)))
-    (when moved
-      (setq moved (nreverse moved))
-      (puthash primary (append kept moved) table)
-      (dolist (link moved)
-        (rsr/agent-sessions--shared-link-write primary link)))))
-
 (defun rsr/agent-sessions--share-link (session kind url label)
-  "Attach KIND link URL with LABEL to SESSION.
-An identical registration is a no-op, including preserving its visited state.
-Changing the label updates that URL and marks it unvisited, while preserving
-its original display position."
-  (let ((keys (rsr/agent-sessions--session-note-keys session))
-        (now (rsr/agent-sessions--now)))
-    (unless keys
-      (error "Session has no durable identity to attach a link to"))
-    (rsr/agent-sessions--links-collapse keys)
-    (let* ((table (rsr/agent-sessions--shared-links-table))
-           (primary (car keys))
-           (links (gethash primary table))
-           (existing (seq-find
-                      (lambda (link) (equal (plist-get link :url) url))
-                      links))
-           (label (or (and label (not (string-empty-p label)) label)
-                      (and existing (plist-get existing :label)))))
-      (if (and existing
-               (equal kind (plist-get existing :kind))
-               (equal label (plist-get existing :label)))
-          existing
-        (let ((link (list :kind kind :url url :label label
-                          :shared-at (or (and existing
-                                               (plist-get existing :shared-at))
-                                         now)
-                          :updated-at now
-                          :visited-at nil)))
-          (puthash primary
-                   (if existing
-                       (mapcar (lambda (candidate)
-                                 (if (eq candidate existing) link candidate))
-                               links)
-                     (append links (list link)))
-                   table)
-          (rsr/agent-sessions--shared-link-write primary link)
-          link)))))
+  "Attach KIND link URL with LABEL to SESSION; return the link plist.
+A plain attachment of SESSION (a `linear' link is an `issue'), which
+becomes a member first when it is not one.  Attaching it again keeps it as
+it is, label and visit included; a label is added only where there was none."
+  (let* ((key (plist-get (rsr/agent-workspace--ensure-member session) :key))
+         (id (plist-get (rsr/agent-attachments--attach
+                         (rsr/agent-attachments--owner 'session key)
+                         (if (equal kind "linear") 'issue (intern kind))
+                         url (and label (not (string-empty-p label)) label))
+                        :id)))
+    (seq-find (lambda (link) (eql id (plist-get link :id)))
+              (gethash (list "session" key) (rsr/agent-sessions--shared-links-table)))))
 
 (defun rsr/agent-sessions--detach-link (session url)
   "Remove the link at URL from SESSION; return non-nil if attached."
-  (let ((table (rsr/agent-sessions--shared-links-table))
-        (db (rsr/agent-sessions--db))
-        removed)
-    (dolist (key (rsr/agent-sessions--session-note-keys session))
-      (let ((links (gethash key table)))
-        (when (seq-find (lambda (link) (equal (plist-get link :url) url))
-                        links)
-          (puthash key
-                   (seq-remove
-                    (lambda (link) (equal (plist-get link :url) url))
-                    links)
-                   table)
-          (sqlite-execute
-           db
-           "DELETE FROM shared_links
-             WHERE owner_kind = ? AND owner_key = ? AND url = ?"
-           (append key (list url)))
+  (let (removed)
+    (dolist (key (rsr/agent-sessions--member-keys session))
+      (dolist (row (rsr/agent-attachments--rows
+                    (list (rsr/agent-attachments--owner 'session key)) nil 'attachment))
+        (when (equal (plist-get row :target) url)
+          (rsr/agent-attachments--detach (plist-get row :id))
           (setq removed t))))
     removed))
 
 (defun rsr/agent-sessions--set-link-visited (match-fn visitedp)
   "Set visited state of every shared link accepted by MATCH-FN."
-  (let ((db (rsr/agent-sessions--db))
-        (stamp (and visitedp (rsr/agent-sessions--now)))
+  (let ((stamp (and visitedp (number-to-string (rsr/agent-sessions--now))))
         changed)
     (maphash
-     (lambda (key links)
+     (lambda (_key links)
        (dolist (link links)
          (when (and (funcall match-fn link)
-                    (not (eq (null (plist-get link :visited-at))
-                             (null stamp))))
-           (plist-put link :visited-at stamp)
-           (sqlite-execute
-            db
-            "UPDATE shared_links SET visited_at = ?
-              WHERE owner_kind = ? AND owner_key = ? AND url = ?"
-            (list stamp (car key) (cadr key) (plist-get link :url)))
-           (setq changed t))))
+                    (not (eq (null (plist-get link :visited-at)) (null stamp))))
+           (push (plist-get link :id) changed))))
      (rsr/agent-sessions--shared-links-table))
+    (dolist (id changed)
+      (rsr/agent-attachments--set id 'visited_at stamp))
     changed))
 
 ;;;###autoload
@@ -538,17 +409,25 @@ string for `emacs-share link'."
       (format "Linked %s: %s" kind url)))))
 
 (defun rsr/agent-sessions--registered-folders-table ()
-  "Return the registered-folders table, loading it from the database once."
+  "Return each session's registered folders, loading them once.
+A hash ((\"session\" KEY) . KIND) -> paths, oldest first: KIND \"plans\" for a
+plan attachment that is a folder, \"code\" for a codebase, worktree or file
+attachment that is."
   (or rsr/agent-sessions--registered-folders
       (setq rsr/agent-sessions--registered-folders
             (let ((table (make-hash-table :test 'equal)))
-              (pcase-dolist (`(,owner-kind ,owner-key ,kind ,path)
+              (pcase-dolist (`(,key ,kind ,target)
                              (sqlite-select
                               (rsr/agent-sessions--db)
-                              "SELECT owner_kind, owner_key, folder_kind, path
-                                 FROM registered_folders ORDER BY shared_at, rowid"))
-                (let ((key (cons (list owner-kind owner-key) kind)))
-                  (puthash key (append (gethash key table) (list path)) table)))
+                              "SELECT owner_key, kind, target FROM attachments
+                                WHERE owner_kind = 'session' AND category = 'attachment'
+                                  AND kind IN ('plan', 'codebase', 'worktree', 'file')
+                                  AND target LIKE 'file:%/'
+                                ORDER BY CAST(attached_at AS INTEGER), id"))
+                (let ((slot (cons (list "session" key)
+                                  (if (equal kind "plan") "plans" "code"))))
+                  (puthash slot (append (gethash slot table) (list (substring target 5)))
+                           table)))
               table))))
 
 (defun rsr/agent-sessions--session-folder-paths (session kind)
@@ -557,39 +436,32 @@ Every identity the session has held is read, like notes and links, so a
 folder registered on a bare terminal is still found once the agent has an id."
   (let ((table (rsr/agent-sessions--registered-folders-table))
         paths)
-    (dolist (key (rsr/agent-sessions--session-note-keys session))
-      (dolist (path (gethash (cons key kind) table))
+    (dolist (key (rsr/agent-sessions--member-keys session))
+      (dolist (path (gethash (cons (list "session" key) kind) table))
         (unless (member path paths)
           (setq paths (append paths (list path))))))
     paths))
 
 (defun rsr/agent-sessions--register-folder (session kind path)
-  "Register PATH as SESSION's folder of KIND.
-A session works on one task, so a new Plans folder replaces the old one; a
-task may span several repositories, so code folders accumulate, each once."
-  (let ((keys (rsr/agent-sessions--session-note-keys session))
-        (table (rsr/agent-sessions--registered-folders-table))
-        (db (rsr/agent-sessions--db)))
-    (unless keys
-      (error "Session has no durable identity to register a folder on"))
-    (let* ((primary (car keys))
-           (slot (cons primary kind))
-           (paths (gethash slot table)))
-      (with-sqlite-transaction db
-        (when (equal kind "plans")
-          (sqlite-execute db "DELETE FROM registered_folders
-                               WHERE owner_kind = ? AND owner_key = ?
-                                 AND folder_kind = ?"
-                          (append primary (list kind)))
-          (setq paths nil))
-        (unless (member path paths)
-          (sqlite-execute db "INSERT OR IGNORE INTO registered_folders
-                              VALUES (?, ?, ?, ?, ?)"
-                          (append primary
-                                  (list kind path (rsr/agent-sessions--now))))
-          (setq paths (append paths (list path)))))
-      (puthash slot paths table)
-      paths)))
+  "Register PATH as SESSION's folder of KIND; return SESSION's folders of KIND.
+A plain attachment of SESSION: \"plans\" a plan, \"code\" a codebase or a
+worktree at a checkout's root, else a file.  A session works on one task, so
+a new Plans folder replaces the old one; a task may span several
+repositories, so code folders accumulate, each once."
+  (let* ((key (plist-get (rsr/agent-workspace--ensure-member session) :key))
+         (owner (rsr/agent-attachments--owner 'session key))
+         (dir (file-name-as-directory (expand-file-name path)))
+         (target (rsr/agent-sessions--canonical-target (concat "file:" dir))))
+    (when (equal kind "plans")
+      (dolist (row (rsr/agent-attachments--rows (list owner) '(plan) 'attachment))
+        (when (and (string-suffix-p "/" (plist-get row :target))
+                   (not (equal target (plist-get row :target))))
+          (rsr/agent-attachments--detach (plist-get row :id)))))
+    (rsr/agent-attachments--attach
+     owner
+     (if (equal kind "plans") 'plan (or (rsr/agent-sessions--checkout-kind dir) 'file))
+     target)
+    (rsr/agent-sessions--session-folder-paths session kind)))
 
 ;;;###autoload
 (defun rsr/agent-sessions-share-folder (session-id kind path &optional
@@ -767,15 +639,24 @@ snapshot instead.  Mark the file read only after a diff is successfully
 produced."
   (interactive)
   (pcase (rsr/agent-sessions--file-at-point)
-    (`(,session ,path ,_file)
-     (let* ((keys (rsr/agent-sessions--session-note-keys session))
-            (snapshot (rsr/agent-sessions--file-snapshot-row keys path)))
+    (`(,session ,path ,file)
+     ;; The row names its versions; one sent before it did is looked up by
+     ;; the session's keys.
+     (let* ((keys (if (plist-get file :snapshot-key)
+                      (list (plist-get file :snapshot-key))
+                    (mapcar (lambda (key) (list "session" key))
+                            (rsr/agent-sessions--member-keys session))))
+            (snapshot-path (or (plist-get file :snapshot-path) path))
+            (snapshot (rsr/agent-sessions--file-snapshot-row keys snapshot-path)))
        (if (not snapshot)
            (progn
              (unless (file-exists-p path)
                (user-error "File no longer exists: %s"
                            (abbreviate-file-name path)))
-             (rsr/agent-sessions--snapshot-file (car keys) path)
+             (rsr/agent-sessions--snapshot-file (car keys) snapshot-path)
+             (when (plist-get file :id)
+               (rsr/agent-attachments--set-snapshot (plist-get file :id) (car (car keys))
+                                                    (cadr (car keys)) snapshot-path))
              (message "Saved current file as its first submitted snapshot"))
          (let ((previous (plist-get snapshot :previous-path))
                (current (plist-get snapshot :current-path)))

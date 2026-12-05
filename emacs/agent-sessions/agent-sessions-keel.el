@@ -36,6 +36,7 @@
 (declare-function rsr/agent-sessions--meta-set "agent-sessions-db")
 (declare-function rsr/agent-sessions--buffer-repo-info "agent-sessions-base")
 (declare-function rsr/agent-sessions--folder-hydrate "agent-sessions-store")
+(declare-function rsr/agent-sessions--rekey-session "agent-sessions-store" (old new))
 (declare-function rsr/agent-orchestration--hydrate "agent-sessions-terminals")
 (declare-function rsr/agent-keel-save-layout "agent-sessions-keel-layout")
 (declare-function rsr/agent-keel--layout-changed "agent-sessions-keel-layout")
@@ -651,7 +652,9 @@ CONTEXT is (SOCKET DB-FILE DB) from `rsr/agent-keel--adopt-later'."
         (rsr/agent-keel--take-up (list info))))))
 
 (defun rsr/agent-keel--register (buf id &optional previous-id)
-  "Make pane BUF the dashboard's terminal ID, also known as PREVIOUS-ID."
+  "Make pane BUF the dashboard's terminal ID, also known as PREVIOUS-ID.
+What was kept under PREVIOUS-ID (a member row, attachments) moves to the
+pane's durable key; a pane's is its owner's id, which a reattach keeps."
   (with-current-buffer buf
     (setq-local rsr/agent-session-id id)
     (setq-local rsr/agent-session--created-at (current-time))
@@ -659,7 +662,10 @@ CONTEXT is (SOCKET DB-FILE DB) from `rsr/agent-keel--adopt-later'."
     (puthash id buf rsr/agent-session-id->buffer)
     (when previous-id
       (setq-local rsr/agent-session--previous-id previous-id)
-      (puthash previous-id buf rsr/agent-session-id->buffer))
+      (puthash previous-id buf rsr/agent-session-id->buffer)
+      (when rsr/agent-keel--id
+        (rsr/agent-sessions--rekey-session
+         previous-id (concat "keel:" rsr/agent-keel--id))))
     (add-hook 'kill-buffer-hook #'rsr/agent-session--cleanup nil t)
     (add-hook 'kill-buffer-hook #'rsr/agent-keel--on-kill nil t)))
 

@@ -30,8 +30,8 @@
       (unwind-protect
           (let* ((a-repo (rsr/agent-sessions--canonical-path a-root))
                  (b-repo (rsr/agent-sessions--canonical-path b-root))
-                 (a-folder (rsr/agent-sessions--folder-create "Work" a-repo))
-                 (b-folder (rsr/agent-sessions--folder-create "Work" b-repo))
+                 (a-folder (rsr/agent-sessions--folder-create "Work" (rsr/agent-workspace--for-home a-repo)))
+                 (b-folder (rsr/agent-sessions--folder-create "Work" (rsr/agent-workspace--for-home b-repo)))
                  (a (list :buffer a-buf :agent-session-id "a" :repo-root a-root))
                  (b (list :buffer b-buf :agent-session-id "b" :repo-root b-root)))
             (should-not (equal (plist-get a-folder :id) (plist-get b-folder :id)))
@@ -60,21 +60,22 @@
     (let* ((root (make-temp-file "repo-stale-cache-" t))
            (repo (rsr/agent-sessions--canonical-path root)))
       (unwind-protect
-          (let* ((existing (rsr/agent-sessions--folder-create "Work" repo))
+          (let* ((ws (rsr/agent-workspace--for-home repo))
+                 (existing (rsr/agent-sessions--folder-create "Work" ws))
                  (id (plist-get existing :id)))
             ;; A module reload can leave the old global-folder cache in Emacs.
             (setq rsr/agent-sessions--folders (list (list :id id :name "Work"))
                   rsr/agent-sessions--folders-loaded-p t)
             (should (equal id (plist-get
-                               (rsr/agent-sessions--folder-create "work" repo)
+                               (rsr/agent-sessions--folder-create "work" (rsr/agent-workspace--for-home repo))
                                :id)))
             (should (equal repo (plist-get (car rsr/agent-sessions--folders)
                                            :repo)))
             ;; A second Emacs may create a folder after this cache was loaded.
             (sqlite-execute (rsr/agent-sessions--db)
-                            "INSERT INTO folders (repo, name) VALUES (?, ?)"
-                            (list repo "Other"))
-            (let ((other (rsr/agent-sessions--folder-create "other" repo)))
+                            "INSERT INTO folders (workspace_id, name) VALUES (?, ?)"
+                            (list ws "Other"))
+            (let ((other (rsr/agent-sessions--folder-create "other" (rsr/agent-workspace--for-home repo))))
               (should (equal "Other" (plist-get other :name)))
               (should (equal 2 (length rsr/agent-sessions--folders))))
             (setq rsr/agent-sessions--folders nil
@@ -95,7 +96,7 @@
            (rsr/agent-sessions--shared-links nil))
       (unwind-protect
           (let* ((folder (rsr/agent-sessions--folder-create
-                          "Tasks" (rsr/agent-sessions--canonical-path root)))
+                          "Tasks" (rsr/agent-workspace--for-home root)))
                  (session (list :buffer terminal :agent-session-id "render"
                                 :agent-type "codex" :status 'stopped
                                 :repo "sample-repo" :repo-root root
@@ -144,7 +145,7 @@
            (b (generate-new-buffer " *loose-b*"))
            (dashboard (generate-new-buffer " *loose-dashboard*"))
            (rsr/agent-sessions-icons nil)
-           (folder (rsr/agent-sessions--folder-create "Tasks" repo))
+           (folder (rsr/agent-sessions--folder-create "Tasks" (rsr/agent-workspace--for-home repo)))
            (filed (list :buffer a :repo "repo" :repo-root root
                         :worktree-name "wt" :worktree-path root
                         :agent-session-id "filed"))
@@ -225,9 +226,9 @@
            (b (generate-new-buffer " *folder-order-b*"))
            (c (generate-new-buffer " *folder-order-c*"))
            (dashboard (generate-new-buffer " *folder-order-dashboard*"))
-           (one (rsr/agent-sessions--folder-create "One" repo))
-           (two (rsr/agent-sessions--folder-create "Two" repo))
-           (_empty (rsr/agent-sessions--folder-create "Empty" repo))
+           (one (rsr/agent-sessions--folder-create "One" (rsr/agent-workspace--for-home repo)))
+           (two (rsr/agent-sessions--folder-create "Two" (rsr/agent-workspace--for-home repo)))
+           (_empty (rsr/agent-sessions--folder-create "Empty" (rsr/agent-workspace--for-home repo)))
            (a-session (list :buffer a :repo "repo" :repo-root repo
                             :worktree-path repo :agent-session-id "a"))
            (b-session (list :buffer b :repo "repo" :repo-root repo
@@ -463,6 +464,56 @@
                              ORDER BY sf.agent_sid"))))
         (sqlite-close db)))))
 
+(ert-deftest rsr/folders-keel-shell-keeps-its-place-across-reattaches ()
+  "A keel shell is known by its owner's id, which outlives a restart.
+Its folder, its attachments and what was sent to it stay through two
+reattaches, each giving it a new dashboard id."
+  (rsr/folder-test-with-db
+    (let* ((root (file-truename (make-temp-file "repo-shell-" t)))
+           (file (expand-file-name "notes.md" root))
+           (buf (generate-new-buffer " *keel-shell*"))
+           (rsr/agent-sessions (make-hash-table :test 'equal))
+           (rsr/agent-session-id->buffer (make-hash-table :test 'equal))
+           (rsr/agent-sessions--shared-files nil)
+           (rsr/agent-sessions--shared-links nil)
+           (rsr/agent-sessions-file-snapshot-directory (make-temp-file "snapshots-" t))
+           ;; Never the user's keel: nothing here may reach a real owner.
+           (rsr/agent-keel-socket "/nonexistent-keel-dir/none.sock"))
+      (write-region "x" nil file)
+      (unwind-protect
+          (let* ((folder (rsr/agent-sessions--folder-create
+                          "F" (rsr/agent-workspace--for-home root)))
+                 (session (list :buffer buf :repo-root root)))
+            (with-current-buffer buf
+              (setq default-directory (file-name-as-directory root))
+              (setq-local rsr/agent-keel--id "own-1")
+              (setq-local rsr/agent-session-id "e-1"))
+            (should (equal '(("session" "keel:own-1") ("session" "e-1"))
+                           (rsr/agent-sessions--session-note-keys session)))
+            (rsr/agent-sessions--folder-set session (plist-get folder :id))
+            (rsr/agent-sessions--share-link session "pr" "https://example.com/pull/1" "PR")
+            (rsr/agent-sessions--share-file session file "notes")
+            (dolist (ids '(("e-2" . "e-1") ("e-3" . "e-2")))
+              (cl-letf (((symbol-function 'rsr/agent-keel-group-of) (lambda (_) "repo")))
+                (rsr/agent-keel--register buf (car ids) (cdr ids)))
+              (setq rsr/agent-sessions--folders-loaded-p nil)
+              (should (equal "keel:own-1" (rsr/agent-workspace--session-key session)))
+              (should (equal (plist-get folder :id)
+                             (rsr/agent-sessions--folder-for-session session)))
+              (should (equal '("https://example.com/pull/1")
+                             (mapcar (lambda (l) (plist-get l :url))
+                                     (rsr/agent-sessions--session-links session))))
+              (should (equal (list file)
+                             (mapcar (lambda (f) (plist-get f :path))
+                                     (rsr/agent-sessions--session-files session)))))
+            (should (equal '(("keel:own-1"))
+                           (sqlite-select (rsr/agent-sessions--db) "SELECT key FROM members"))))
+        ;; Registering added keel's kill hooks, which would end the terminal.
+        (with-current-buffer buf (setq-local kill-buffer-hook nil))
+        (let ((kill-buffer-query-functions nil)) (kill-buffer buf))
+        (delete-directory root t)
+        (delete-directory rsr/agent-sessions-file-snapshot-directory t)))))
+
 (ert-deftest rsr/folders-carry-terminal-choice-into-agent-id ()
   (rsr/folder-test-with-db
     (let* ((root (make-temp-file "repo-hydrate-" t))
@@ -471,7 +522,7 @@
            (terminal-id "terminal"))
       (unwind-protect
           (let* ((folder (rsr/agent-sessions--folder-create
-                          "Work" (rsr/agent-sessions--canonical-path root)))
+                          "Work" (rsr/agent-workspace--for-home root)))
                  (session (list :buffer buf :repo-root root :worktree-path root)))
             (with-current-buffer buf (setq-local rsr/agent-session-id terminal-id))
             (puthash terminal-id session rsr/agent-sessions)
@@ -494,8 +545,8 @@
            (rsr/agent-sessions (make-hash-table :test 'equal)))
       (unwind-protect
           (let* ((repo (rsr/agent-sessions--canonical-path root))
-                 (work (rsr/agent-sessions--folder-create "Work" repo))
-                 (mine (rsr/agent-sessions--folder-create "Mine" repo))
+                 (work (rsr/agent-sessions--folder-create "Work" (rsr/agent-workspace--for-home repo)))
+                 (mine (rsr/agent-sessions--folder-create "Mine" (rsr/agent-workspace--for-home repo)))
                  (parent (list :buffer parent-buf :agent-session-id "parent"
                                :repo-root root))
                  (child (list :buffer child-buf :repo-root root
@@ -539,7 +590,7 @@
            (dashboard (generate-new-buffer " *new-dashboard*"))
            (rsr/agent-sessions-icons nil)
            (rsr/agent-sessions (make-hash-table :test 'equal))
-           (folder (rsr/agent-sessions--folder-create "Tasks" repo))
+           (folder (rsr/agent-sessions--folder-create "Tasks" (rsr/agent-workspace--for-home repo)))
            (session (list :buffer terminal :repo "main" :repo-root root
                           :worktree-name "main" :worktree-path root
                           :agent-session-id "filed"))
@@ -599,7 +650,7 @@
            (dashboard (generate-new-buffer " *fwt-dashboard*"))
            (rsr/agent-sessions-icons nil)
            (rsr/agent-sessions (make-hash-table :test 'equal))
-           (folder (rsr/agent-sessions--folder-create "Tasks" repo))
+           (folder (rsr/agent-sessions--folder-create "Tasks" (rsr/agent-workspace--for-home repo)))
            (worktrees (list (list :label "main" :path repo)
                             (list :label "side (side)" :path side-path)))
            (session (list :buffer terminal :repo "main" :repo-root root
@@ -673,7 +724,7 @@
   (rsr/folder-test-with-db
     (let* ((root (make-temp-file "repo-cii-" t))
            (repo (rsr/agent-sessions--canonical-path root))
-           (folder (rsr/agent-sessions--folder-create "Tasks" repo))
+           (folder (rsr/agent-sessions--folder-create "Tasks" (rsr/agent-workspace--for-home repo)))
            (created (generate-new-buffer " *cii-created*"))
            at-point assigned sent prompts)
       (unwind-protect
@@ -721,8 +772,8 @@
            seen answers)
       (unwind-protect
           (let* ((repo (rsr/agent-sessions--canonical-path root))
-                 (busy (rsr/agent-sessions--folder-create "Busy" repo))
-                 (_stale (rsr/agent-sessions--folder-create "Stale" repo)))
+                 (busy (rsr/agent-sessions--folder-create "Busy" (rsr/agent-workspace--for-home repo)))
+                 (_stale (rsr/agent-sessions--folder-create "Stale" (rsr/agent-workspace--for-home repo))))
             (rsr/agent-sessions--folder-set session (plist-get busy :id))
             (with-current-buffer dashboard
               (rsr/agent-sessions-mode)
@@ -772,8 +823,8 @@ lost the counts and every redraw signalled `void-variable occupancy'."
            annotations)
       (unwind-protect
           (let* ((repo (rsr/agent-sessions--canonical-path root))
-                 (busy (rsr/agent-sessions--folder-create "Busy" repo)))
-            (rsr/agent-sessions--folder-create "Stale" repo)
+                 (busy (rsr/agent-sessions--folder-create "Busy" (rsr/agent-workspace--for-home repo))))
+            (rsr/agent-sessions--folder-create "Stale" (rsr/agent-workspace--for-home repo))
             (rsr/agent-sessions--folder-set session (plist-get busy :id))
             (cl-letf (((symbol-function 'rsr/agent-sessions--live-entries)
                        (lambda () entries))

@@ -9,6 +9,15 @@
 (require 'agent-sessions-db)
 (require 'agent-sessions-terminals)
 
+;; The workspace and attachments stores load after this one and own the
+;; member and attachment rows; folders call them.
+(declare-function rsr/agent-workspace--member "agent-workspace" (key))
+(declare-function rsr/agent-workspace--member-set "agent-workspace"
+                  (key workspace-id &optional folder-id))
+(declare-function rsr/agent-workspace--member-rekey "agent-workspace" (old new))
+(declare-function rsr/agent-attachments--rekey "agent-attachments" (old new))
+(declare-function rsr/agent-attachments--changed "agent-attachments" ())
+
 (defun rsr/agent-sessions--sessions-scope (repo-key worktree-key)
   (list "sessions" repo-key worktree-key))
 
@@ -135,36 +144,73 @@ point `rsr/agent-sessions--adopt-agent-id' moves it to the id key."
          (buf (plist-get session :buffer))
          (tid (and (buffer-live-p buf)
                    (buffer-local-value 'rsr/agent-session-id buf)))
+         ;; A keel terminal's owner id outlives Emacs, where its terminal id
+         ;; is new after every restart, so a shell is known by it.
+         (owner (and (buffer-live-p buf)
+                     (buffer-local-value 'rsr/agent-keel--id buf)))
          (name (rsr/agent-sessions--session-buffer-name session)))
     (delq nil (list (and sid (list "session" sid))
+                    (and owner (list "session" (concat "keel:" owner)))
                     (cond (tid (list "session" tid))
                           ((not (string-empty-p name)) (list "session" name)))))))
 
+(defun rsr/agent-sessions--member-keys (session)
+  "The keys SESSION's member row and attachments may be under, most durable first.
+An agent being resumed counts by the id it resumes, before its first hook
+says so; then the keys of `rsr/agent-sessions--session-note-keys'.  The first
+is the one written (`rsr/agent-workspace--session-key')."
+  (let* ((buf (plist-get session :buffer))
+         (resuming (and (not (plist-get session :agent-session-id))
+                        (buffer-live-p buf)
+                        (buffer-local-value 'rsr/agent-session--resuming-session-id buf))))
+    (delete-dups (delq nil (cons resuming
+                                 (mapcar #'cadr (rsr/agent-sessions--session-note-keys session)))))))
+
+(defun rsr/agent-sessions--rekey-session (old new)
+  "Move what is kept under session key OLD to NEW: its member row, its attachments.
+NEW's member row, when it already has one, keeps its place."
+  (when (and old new (not (equal old new)))
+    (when (rsr/agent-workspace--member old)
+      (rsr/agent-workspace--member-rekey old new))
+    ;; Attachments always have a member: none under OLD without one under NEW now.
+    (when (rsr/agent-workspace--member new)
+      (rsr/agent-attachments--rekey old new))))
+
 (defun rsr/agent-sessions--load-folders ()
-  "Load folder choices once; subsequent dashboard renders use memory only."
+  "Load the folders and who is in them once; dashboard renders then use memory only.
+The folders are those of live workspaces, each a plist (:id :workspace-id
+:name :repo), :repo being its workspace's home, by which the dashboard still
+groups.  `rsr/agent-sessions--folder-assignments' maps every member key to
+its folder id, nil for none."
   ;; Reloading this module does not reset `defvar' values in a running Emacs.
-  ;; A pre-migration cache has folders without :repo and ids that no longer
-  ;; match SQLite after the global-to-repo migration.
+  ;; A cache from before schema 4 has folders keyed by repository.
   (when (and rsr/agent-sessions--folders-loaded-p
              (or (not (eql rsr/agent-sessions--folders-cache-version
                            rsr/agent-sessions--schema-version))
-                 (seq-some (lambda (folder) (not (plist-member folder :repo)))
+                 (seq-some (lambda (folder) (not (plist-member folder :workspace-id)))
                            rsr/agent-sessions--folders)))
     (setq rsr/agent-sessions--folders-loaded-p nil))
   (unless rsr/agent-sessions--folders-loaded-p
     (let ((db (rsr/agent-sessions--db))
           (assignments (make-hash-table :test 'equal)))
       (setq rsr/agent-sessions--folders
-            (mapcar (lambda (row) (list :id (car row) :repo (cadr row)
-                                        :name (nth 2 row)))
-                    (sqlite-select db "SELECT id, repo, name FROM folders ORDER BY name COLLATE NOCASE")))
-      (pcase-dolist (`(,sid ,folder-id)
-                     (sqlite-select db "SELECT agent_sid, folder_id FROM session_folders"))
-        (puthash sid folder-id assignments))
+            (mapcar (lambda (row) (list :id (nth 0 row) :workspace-id (nth 1 row)
+                                        :name (nth 2 row) :repo (nth 3 row)))
+                    (sqlite-select db "SELECT f.id, f.workspace_id, f.name, w.home
+                                         FROM folders f JOIN workspaces w ON w.id = f.workspace_id
+                                        WHERE w.ended_at IS NULL
+                                        ORDER BY f.name COLLATE NOCASE")))
+      (pcase-dolist (`(,key ,folder-id)
+                     (sqlite-select db "SELECT key, folder_id FROM members"))
+        (puthash key folder-id assignments))
       (setq rsr/agent-sessions--folder-assignments assignments
             rsr/agent-sessions--folders-loaded-p t
             rsr/agent-sessions--folders-cache-version
             rsr/agent-sessions--schema-version))))
+
+(defun rsr/agent-sessions--folders-invalidate ()
+  "Drop the folder and member cache; the next use reads them again."
+  (setq rsr/agent-sessions--folders-loaded-p nil))
 
 (defun rsr/agent-sessions--folder (id)
   "Return the saved folder with ID, or nil."
@@ -181,56 +227,77 @@ point `rsr/agent-sessions--adopt-agent-id' moves it to the id key."
          (and (buffer-live-p buf)
               (buffer-local-value 'default-directory buf))))))
 
+(defun rsr/agent-sessions--folders-for-workspace (workspace-id)
+  "Return the folders of workspace WORKSPACE-ID."
+  (rsr/agent-sessions--load-folders)
+  (seq-filter (lambda (folder) (eql workspace-id (plist-get folder :workspace-id)))
+              rsr/agent-sessions--folders))
+
 (defun rsr/agent-sessions--folders-for-repo (repo)
-  "Return folders belonging to canonical REPO."
+  "Return the folders of the live workspaces whose home is canonical REPO.
+The dashboard groups by repository until it groups by workspace."
   (rsr/agent-sessions--load-folders)
   (seq-filter (lambda (folder) (equal repo (plist-get folder :repo)))
               rsr/agent-sessions--folders))
 
-(defun rsr/agent-sessions--folder-session-id (session)
-  "Return SESSION's durable id, including an in-progress resume."
-  (or (plist-get session :agent-session-id)
-      (let ((buf (plist-get session :buffer)))
-        (and (buffer-live-p buf)
-             (buffer-local-value 'rsr/agent-session--resuming-session-id buf)))))
+(defun rsr/agent-sessions--folder-fits (id repo)
+  "The folder ID when it is a folder of REPO's workspace, else nil.
+A session is drawn under its repository; a folder of another one would hide
+it, so such a choice reads as none."
+  (let ((folder (and id (rsr/agent-sessions--folder id))))
+    (and folder (equal (plist-get folder :repo) repo) folder)))
+
+(defun rsr/agent-sessions--folder-plist-for-session (session)
+  "Return the folder SESSION is in, as a plist, or nil.
+Read from its member row, by `rsr/agent-sessions--member-keys'; a terminal
+whose member row is not written yet still has its choice on the buffer."
+  (rsr/agent-sessions--load-folders)
+  (let* ((repo (rsr/agent-sessions--session-repo session))
+         (buf (plist-get session :buffer))
+         (key (seq-find (lambda (key)
+                          (not (eq 'none (gethash key rsr/agent-sessions--folder-assignments
+                                                  'none))))
+                        (rsr/agent-sessions--member-keys session))))
+    (if key
+        (rsr/agent-sessions--folder-fits
+         (gethash key rsr/agent-sessions--folder-assignments) repo)
+      (and (buffer-live-p buf)
+           (rsr/agent-sessions--folder-fits
+            (buffer-local-value 'rsr/agent-session--folder-id buf) repo)))))
 
 (defun rsr/agent-sessions--folder-for-session (session)
-  "Return the folder id assigned to SESSION, if any."
-  (rsr/agent-sessions--load-folders)
-  (let* ((buf (plist-get session :buffer))
-         (sid (rsr/agent-sessions--folder-session-id session))
-         (saved (and sid (gethash sid rsr/agent-sessions--folder-assignments))))
-    (or (and (equal (plist-get (rsr/agent-sessions--folder saved) :repo)
-                    (rsr/agent-sessions--session-repo session))
-             saved)
-        (and (buffer-live-p buf)
-             (equal (plist-get (rsr/agent-sessions--folder
-                                (buffer-local-value 'rsr/agent-session--folder-id buf))
-                               :repo)
-                    (rsr/agent-sessions--session-repo session))
-             (buffer-local-value 'rsr/agent-session--folder-id buf)))))
+  "Return the id of the folder SESSION is in, or nil.
+See `rsr/agent-sessions--folder-plist-for-session' for the folder itself."
+  (plist-get (rsr/agent-sessions--folder-plist-for-session session) :id))
 
 (defun rsr/agent-sessions--folder-set (session folder-id)
-  "Assign SESSION to FOLDER-ID, or clear its assignment when nil."
+  "Put SESSION in FOLDER-ID, or in no folder when nil.
+The choice is SESSION's member row, written under its most durable key (rows
+under its older keys are moved there first).  A session with no member row
+yet joins the folder's workspace, which must be its repository's.  Signals
+when the folder is in another workspace than the session's."
   (rsr/agent-sessions--load-folders)
-  (when (and folder-id
-             (not (equal (plist-get (rsr/agent-sessions--folder folder-id) :repo)
-                         (rsr/agent-sessions--session-repo session))))
-    (user-error "Folder does not belong to this repo"))
-  (let ((sid (rsr/agent-sessions--folder-session-id session))
-        (buf (plist-get session :buffer)))
-    (when sid
-      (if folder-id
-          (progn
-            (sqlite-execute
-             (rsr/agent-sessions--db)
-             "INSERT INTO session_folders (agent_sid, folder_id) VALUES (?, ?)
-                ON CONFLICT(agent_sid) DO UPDATE SET folder_id = excluded.folder_id"
-             (list sid folder-id))
-            (puthash sid folder-id rsr/agent-sessions--folder-assignments))
-        (sqlite-execute (rsr/agent-sessions--db)
-                        "DELETE FROM session_folders WHERE agent_sid = ?" (list sid))
-        (remhash sid rsr/agent-sessions--folder-assignments)))
+  (let* ((folder (and folder-id (rsr/agent-sessions--folder folder-id)))
+         (keys (rsr/agent-sessions--member-keys session))
+         (key (car keys))
+         (buf (plist-get session :buffer)))
+    (when (and folder-id (not folder))
+      (user-error "No such folder: %s" folder-id))
+    (when key
+      (dolist (old (cdr keys))
+        (rsr/agent-sessions--rekey-session old key))
+      (let ((member (rsr/agent-workspace--member key)))
+        (when (and folder
+                   (if member
+                       (not (eql (plist-get member :workspace-id)
+                                 (plist-get folder :workspace-id)))
+                     (not (equal (plist-get folder :repo)
+                                 (rsr/agent-sessions--session-repo session)))))
+          (user-error "Folder is in another workspace"))
+        (cond (folder (rsr/agent-workspace--member-set
+                       key (plist-get folder :workspace-id) folder-id))
+              (member (rsr/agent-workspace--member-set
+                       key (plist-get member :workspace-id) nil)))))
     (when (buffer-live-p buf)
       (with-current-buffer buf
         (setq-local rsr/agent-session--folder-id folder-id)))))
@@ -243,31 +310,14 @@ point `rsr/agent-sessions--adopt-agent-id' moves it to the id key."
                              rsr/agent-sessions))
            (repo (and session (rsr/agent-sessions--session-repo session)))
            (saved (gethash agent-sid rsr/agent-sessions--folder-assignments))
-           (local (buffer-local-value 'rsr/agent-session--folder-id buf))
-           (folder (rsr/agent-sessions--folder saved)))
+           (local (buffer-local-value 'rsr/agent-session--folder-id buf)))
       (cond
-       ((and saved (equal (plist-get folder :repo) repo))
+       ((rsr/agent-sessions--folder-fits saved repo)
         (with-current-buffer buf
           (setq-local rsr/agent-session--folder-id saved)))
-       ;; A legacy global assignment without a matching log row has no repo
-       ;; until its agent appears.  Claim it for this repo at that point.
-       ((and folder repo (equal (plist-get folder :repo) ""))
-        (let ((target
-               (or (seq-find (lambda (item)
-                               (string-equal-ignore-case
-                                (plist-get item :name) (plist-get folder :name)))
-                             (rsr/agent-sessions--folders-for-repo repo))
-                   (rsr/agent-sessions--folder-create
-                    (plist-get folder :name) repo))))
-          (rsr/agent-sessions--folder-set
-           (append (list :buffer buf :agent-session-id agent-sid)
-                   (list :repo-root repo))
-           (plist-get target :id))))
-       ((and local session
-             (equal (plist-get (rsr/agent-sessions--folder local) :repo) repo))
+       ((and session (rsr/agent-sessions--folder-fits local repo))
         (rsr/agent-sessions--folder-set
-         (append (list :buffer buf :agent-session-id agent-sid)
-                 (list :repo-root repo))
+         (list :buffer buf :agent-session-id agent-sid :repo-root repo)
          local))))))
 
 (defun rsr/agent-sessions--folder-inherit (buf branched-from repo)
@@ -282,34 +332,35 @@ folder is not put back."
     (rsr/agent-sessions--load-folders)
     (let ((parent-folder (gethash (car branched-from)
                                   rsr/agent-sessions--folder-assignments)))
-      (when (and parent-folder
-                 (equal (plist-get (rsr/agent-sessions--folder parent-folder)
-                                   :repo)
-                        repo))
+      (when (rsr/agent-sessions--folder-fits parent-folder repo)
         (with-current-buffer buf
           (setq-local rsr/agent-session--folder-id parent-folder))))))
 
-(defun rsr/agent-sessions--folder-create (name repo)
-  "Create or find a folder named NAME in canonical REPO."
+(defun rsr/agent-sessions--folder-create (name workspace-id)
+  "Create or find a folder named NAME in workspace WORKSPACE-ID; return its plist."
   (rsr/agent-sessions--load-folders)
   (setq name (string-trim name))
   (when (or (string-empty-p name)
             (string-equal-ignore-case name "No folder"))
     (user-error "Choose a different folder name"))
-  (unless repo (user-error "Select a repo to create a folder"))
+  (unless workspace-id (user-error "Select a workspace to create a folder"))
+  (unless (integerp workspace-id)
+    (error "A folder belongs to a workspace id, not %S" workspace-id))
   (let ((db (rsr/agent-sessions--db)))
     ;; SQLite is authoritative if another Emacs has created this folder since
     ;; we loaded our cache.  Return its existing id in that case.
-    (sqlite-execute db "INSERT INTO folders (repo, name) VALUES (?, ?)
-                        ON CONFLICT(repo, name) DO NOTHING"
-                    (list repo name))
-    (pcase-let* ((`(,id ,saved-name)
+    (sqlite-execute db "INSERT INTO folders (workspace_id, name) VALUES (?, ?)
+                        ON CONFLICT(workspace_id, name) DO NOTHING"
+                    (list workspace-id name))
+    (pcase-let* ((`(,id ,saved-name ,home)
                   (car (sqlite-select db
-                       "SELECT id, name FROM folders
-                         WHERE repo = ? AND name = ? COLLATE NOCASE"
-                       (list repo name))))
+                       "SELECT f.id, f.name, w.home FROM folders f
+                          JOIN workspaces w ON w.id = f.workspace_id
+                         WHERE f.workspace_id = ? AND f.name = ? COLLATE NOCASE"
+                       (list workspace-id name))))
                  (folder (or (rsr/agent-sessions--folder id)
-                             (list :id id :repo repo :name saved-name))))
+                             (list :id id :workspace-id workspace-id :name saved-name
+                                   :repo home))))
       (plist-put folder :name saved-name)
       (unless (member folder rsr/agent-sessions--folders)
         (push folder rsr/agent-sessions--folders))
@@ -323,7 +374,7 @@ folder is not put back."
     (user-error "Choose a different folder name"))
   (when (seq-find (lambda (other)
                     (and (not (equal (plist-get other :id) (plist-get folder :id)))
-                         (equal (plist-get other :repo) (plist-get folder :repo))
+                         (eql (plist-get other :workspace-id) (plist-get folder :workspace-id))
                          (string-equal-ignore-case name (plist-get other :name))))
                   rsr/agent-sessions--folders)
     (user-error "Folder already exists: %s" name))
@@ -337,17 +388,18 @@ folder is not put back."
   (let ((id (plist-get folder :id))
         (db (rsr/agent-sessions--db)))
     (with-sqlite-transaction db
-      (sqlite-execute db "DELETE FROM session_folders WHERE folder_id = ?" (list id))
+      (sqlite-execute db "UPDATE members SET folder_id = NULL WHERE folder_id = ?" (list id))
       (sqlite-execute db "DELETE FROM folders WHERE id = ?" (list id))
       ;; The id can be reused, so a new folder must not inherit these.
-      (sqlite-execute db "DELETE FROM shared_links WHERE owner_kind = 'folder' AND owner_key = ?"
+      (sqlite-execute db "DELETE FROM attachments WHERE owner_kind = 'folder' AND owner_key = ?"
                       (list (number-to-string id))))
+    (rsr/agent-attachments--changed)
     (let (removed)
-      (maphash (lambda (sid folder-id)
-                 (when (equal folder-id id) (push sid removed)))
+      (maphash (lambda (key folder-id)
+                 (when (equal folder-id id) (push key removed)))
                rsr/agent-sessions--folder-assignments)
-      (dolist (sid removed)
-        (remhash sid rsr/agent-sessions--folder-assignments)))
+      (dolist (key removed)
+        (puthash key nil rsr/agent-sessions--folder-assignments)))
     (setq rsr/agent-sessions--folders (delq folder rsr/agent-sessions--folders))
     (dolist (buf (buffer-list))
       (when (equal (buffer-local-value 'rsr/agent-session--folder-id buf) id)

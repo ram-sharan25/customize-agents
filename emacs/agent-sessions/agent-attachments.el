@@ -15,20 +15,19 @@
       (cons (substring target 5 split) (and split (substring target split))))))
 
 (defun rsr/agent-attachments--canonical (_kind target)
-  "Canonicalize file TARGET without changing its Org search suffix."
-  (pcase (rsr/agent-attachments--file-parts target)
-    (`(,path . ,search)
-     (let ((expanded (expand-file-name path)))
-       ;; Resolving a remote link must not connect to its host just to store it.
-       (if (file-remote-p expanded)
-           target
-         (let ((true (file-truename expanded)))
-           (concat "file:"
-                   (if (or (directory-name-p expanded) (file-directory-p true))
-                       (file-name-as-directory true)
-                     true)
-                   search)))))
-    (_ target)))
+  "Canonicalize file TARGET without changing its Org search suffix.
+The rule is `rsr/agent-sessions--canonical-target', which the changeover
+uses too, before this file is loaded."
+  (rsr/agent-sessions--canonical-target target))
+
+(defun rsr/agent-attachments--changed ()
+  "Drop the dashboard's caches read from this store; the next render reads it again.
+Every write here calls it.  The render path never queries the database, so
+the views of shared files, links and registered folders it draws are cached."
+  (setq rsr/agent-sessions--shared-files nil
+        rsr/agent-sessions--shared-links nil
+        rsr/agent-sessions--registered-folders nil
+        rsr/agent-sessions--shared-paths nil))
 
 (defun rsr/agent-attachments--owner (kind id-or-key)
   "Return the owner cons of KIND and ID-OR-KEY, with a string key."
@@ -99,6 +98,10 @@
 (defun rsr/agent-attachments--attach (owner kind target &optional label category from-key)
   "Attach canonical TARGET of KIND to OWNER; return (:id ID :result RESULT).
 CATEGORY defaults to `attachment'.  Re-sending an inbox row makes it unread."
+  (prog1 (rsr/agent-attachments--attach-1 owner kind target label category from-key)
+    (rsr/agent-attachments--changed)))
+
+(defun rsr/agent-attachments--attach-1 (owner kind target label category from-key)
   (let ((db (rsr/agent-sessions--db))
         (target (rsr/agent-attachments--canonical kind target))
         (category (or category 'attachment))
@@ -126,21 +129,35 @@ CATEGORY defaults to `attachment'.  Re-sending an inbox row makes it unread."
 
 (defun rsr/agent-attachments--detach (id)
   "Delete attachment ID without touching its target or snapshot files."
-  (sqlite-execute (rsr/agent-sessions--db) "DELETE FROM attachments WHERE id = ?" (list id)))
+  (prog1 (sqlite-execute (rsr/agent-sessions--db) "DELETE FROM attachments WHERE id = ?" (list id))
+    (rsr/agent-attachments--changed)))
 
 (defun rsr/agent-attachments--dismiss (id)
   "Delete inbox item ID, leaving the item on disk."
-  (sqlite-execute (rsr/agent-sessions--db) "DELETE FROM attachments WHERE id = ? AND category = 'inbox'"
-                  (list id)))
+  (prog1 (sqlite-execute (rsr/agent-sessions--db)
+                         "DELETE FROM attachments WHERE id = ? AND category = 'inbox'"
+                         (list id))
+    (rsr/agent-attachments--changed)))
 
 (defun rsr/agent-attachments--set (id column value)
   "Set COLUMN on attachment ID to VALUE; only editable columns are allowed."
   (unless (memq column '(kind label read_at visited_at))
     (error "Not an editable attachment column: %s" column))
-  (sqlite-execute (rsr/agent-sessions--db)
-                  (format "UPDATE attachments SET %s = ?%s WHERE id = ?"
-                          column (if (eq column 'label) ", label_generated = 0" ""))
-                  (list (if (eq column 'kind) (symbol-name value) value) id)))
+  (prog1 (sqlite-execute (rsr/agent-sessions--db)
+                         (format "UPDATE attachments SET %s = ?%s WHERE id = ?"
+                                 column (if (eq column 'label) ", label_generated = 0" ""))
+                         (list (if (eq column 'kind) (symbol-name value) value) id))
+    (rsr/agent-attachments--changed)))
+
+(defun rsr/agent-attachments--set-snapshot (id kind key path)
+  "Point attachment ID at its saved versions: the `shared_file_snapshots' row
+\(KIND KEY PATH).  A moved or passed-up row keeps them through it."
+  (prog1 (sqlite-execute (rsr/agent-sessions--db)
+                         "UPDATE attachments SET snapshot_kind = ?, snapshot_key = ?,
+                                                 snapshot_path = ?
+                           WHERE id = ?"
+                         (list kind key path id))
+    (rsr/agent-attachments--changed)))
 
 (defun rsr/agent-attachments--rows (owners &optional kinds category)
   "Return attachment plists of OWNERS, optionally filtered by KINDS and CATEGORY."
@@ -220,7 +237,8 @@ The caller owns the transaction.  ROW already has its destination category."
   (let ((db (rsr/agent-sessions--db)))
     (with-sqlite-transaction db
       (when-let ((row (rsr/agent-attachments--row-on-db db id)))
-        (rsr/agent-attachments--relocate db row owner (rsr/agent-attachments--require-workspace owner))))))
+        (rsr/agent-attachments--relocate db row owner (rsr/agent-attachments--require-workspace owner))))
+    (rsr/agent-attachments--changed)))
 
 (defun rsr/agent-attachments--pass-up (session-key owner title)
   "Pass all of SESSION-KEY's rows up to OWNER, identified as coming from TITLE."
@@ -232,7 +250,8 @@ The caller owns the transaction.  ROW already has its destination category."
             (plist-put row :from-key session-key)
             (plist-put row :label (if label (format "from %s: %s" title label) (format "from %s" title)))
             (unless label (plist-put row :label-generated t)))
-          (rsr/agent-attachments--relocate db row owner workspace))))))
+          (rsr/agent-attachments--relocate db row owner workspace))))
+    (rsr/agent-attachments--changed)))
 
 (defun rsr/agent-attachments--history (name)
   "Return rows of ended workspaces named NAME, newest workspace first."
@@ -254,7 +273,8 @@ NEW must already have a membership when OLD owns attachments."
             (dolist (row rows)
               (rsr/agent-attachments--relocate db row owner workspace))))
         ;; Snapshot keys name the original versions, not the current owner.
-        (sqlite-execute db "UPDATE attachments SET from_key = ? WHERE from_key = ?" (list new old))))))
+        (sqlite-execute db "UPDATE attachments SET from_key = ? WHERE from_key = ?" (list new old)))
+      (rsr/agent-attachments--changed))))
 
 (defun rsr/agent-attachments--entry-key (entry)
   (rsr/agent-workspace--session-key (plist-get entry :session)))
@@ -312,7 +332,8 @@ workspace, in that order.  A failed send leaves the item in the inbox."
           (user-error "Read instruction sent, but the inbox item changed before it could be attached"))
         (plist-put row :category 'attachment)
         (plist-put row :read-at (number-to-string (rsr/agent-sessions--now)))
-        (rsr/agent-attachments--relocate db row owner (rsr/agent-attachments--require-workspace owner))))))
+        (rsr/agent-attachments--relocate db row owner (rsr/agent-attachments--require-workspace owner)))
+      (rsr/agent-attachments--changed))))
 
 (provide 'agent-attachments)
 ;;; agent-attachments.el ends here

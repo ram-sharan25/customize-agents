@@ -15,7 +15,8 @@ code says *what* it does; this file records *why*, so the intent survives edits.
   - `agent-sessions-base.el` — config and paths, identity and buffer-local
     variables, options, the status table, repo and worktree facts, and all data.
   - `agent-sessions-wiring.el` — hook wiring and `rsr/agent-sessions-install`.
-  - `agent-sessions-db.el` — the SQLite store, schema, migrations, meta, reap,
+  - `agent-sessions-db.el` — the SQLite store, schema, migrations (the
+    changeover to workspaces and its backup among them), meta, reap,
     heartbeat and the session log.
   - `agent-sessions-terminals.el` — terminal introspection and lookups, fork
     detection, `--live-entries`, the terminal advice and primitives, the mail
@@ -27,8 +28,8 @@ code says *what* it does; this file records *why*, so the intent survives edits.
   - `agent-attachments.el` — the attachments store: one row per thing
     attached to a workspace, folder or session, plain or inbox, with
     pass-up, bring-in and rekeying.
-  - `agent-sessions-shared.el` — shared files and links, registered folders,
-    Linear and the openers.
+  - `agent-sessions-shared.el` — shared files, links and registered folders
+    as views of the attachments store, Linear and the openers.
   - `agent-sessions-render.el` — row faces, icons, the row insert, the tree
     build, the render entry and the help.
   - `agent-sessions-display.el` — row navigation, jump and display, the ace
@@ -407,10 +408,9 @@ one after a y/n and reopens the list, so the folders closed sessions left
 behind can be cleared in a row. The tree still hides empty folders; the list
 is where they are seen and removed. `C-k` reads Vertico's highlighted
 candidate, else the minibuffer text, and leaves `completing-read` by a throw. Folder names may
-repeat in different repos. SQLite schema version 3 migrates the old global
-assignments using the session log's repo root, splitting a global folder when
-its members belong to multiple repos. A legacy assignment with no logged repo
-is claimed by its repo when that session next appears.
+repeat in different repos. Since schema 4 a folder belongs to a workspace
+(see "Workspaces and attachments in the store"), and the repo a dashboard
+group shows is that workspace's home; who is in a folder is the member row.
 A fork (`b`, or an auto-detected one) starts in its parent's folder. The parent's
 folder is copied onto the child's terminal at its first hook, the same moment
 parentage is decided, and is then persisted like any other folder choice. It is
@@ -916,9 +916,10 @@ buffer.
 
 `emacs-share link linear|pr URL [LABEL]` uses the same UI
 for the external work that explains a session. A session can have multiple
-Linear tickets and PRs; each URL has its own row. Exact re-registration is a
-true no-op and preserves the read state; changing a URL's label marks that row
-unread again while keeping its position. A new URL adds a new row.
+Linear tickets and PRs; each URL has its own row. Re-registration is a no-op
+that keeps the row's label and read state: since schema 4 a link is a plain
+attachment of the session (`issue` or `pr`), and attaching the same thing
+again keeps the label it has. A new URL adds a new row.
 
 `emacs-share state STATE|--clear` sets the session's workflow state, the same
 field `t` cycles. The middle of `rsr/agent-sessions-states` is the
@@ -933,9 +934,9 @@ stored, because an agent typo would otherwise render as a plausible-looking
 unstyled state that no `t` cycle passes through.
 
 **It is attached to the session, by the session's most durable identity.** The
-key is `--session-note-keys` reused verbatim — the agent's own session id when
-it has one, the buffer name otherwise, reading both and collapsing onto the
-first on write. So renaming a terminal keeps its attachments, one added to a
+key is the member key (`--member-keys`, built on `--session-note-keys`) — the
+agent's own session id when it has one, a keel shell's owner id, the terminal
+id otherwise — and the file is an unread inbox attachment of that member. So renaming a terminal keeps its attachments, one added to a
 bare shell survives `claude` starting in it, and a session brought back with
 `R` gets them back. The *caller* passes the terminal id, because that is what
 the shell environment has; `rsr/agent-sessions-share-file` and
@@ -944,9 +945,9 @@ path makes. Like a note, a row outlives the session that owned it and nothing
 prunes it — the same trade, for the same reason.
 
 **Re-sharing a path means "I changed it, look again", not "add it twice".**
-This is why the table carries two timestamps. `visited_at` is cleared so the
-row lights up exactly as it did the first time, but `shared_at` — the sort key
-— is left at the original share, so the row does not move. That is the
+This is why the row carries two timestamps. `read_at` is cleared so the row
+lights up exactly as it did the first time, but `attached_at` — the sort key —
+is left at the original share, so the row does not move. That is the
 ordering rule the dashboard already lives by: a row may move when something
 meaningful changes, and a row jumping to the bottom of its list is precisely
 the thing the user was trying to aim at moving out from under them.
@@ -1083,15 +1084,15 @@ the Emacs that asked. It must stay asynchronous: under `call-process` Emacs
 cannot answer the script's `emacsclient`, and both wait forever.
 
 **Registered folders are stored, never derived.** `emacs-share folder plans|code
-PATH` writes the `registered_folders` table under the same durable session
-identity as notes and links (`--session-note-keys`), so a folder registered
-on a bare terminal survives the agent getting an id. A session has one Plans
+PATH` attaches the folder to the session (a `plan`, or a `codebase` or
+`worktree` at a checkout's root) under the same durable session identity as
+notes (`--member-keys`), so a folder registered on a bare terminal survives
+the agent getting an id. A session has one Plans
 folder (a new one replaces it) and any number of code folders (one per
 repository of a multi-repository task). `O c` asks which one when there are
 several; it never falls back to the session's directory, because a planning
 session's directory is the Plans folder and opening it in magit would be a
-guess. The table is not `session_folders`: that name was already the
-dashboard's own folder-grouping table.
+guess.
 
 **The user registers folders too, through the same write.** `O c`/`O p` on a
 session row with nothing registered asks for a folder instead of giving up,
@@ -1147,7 +1148,7 @@ then to assigning on a session row. `agent-workflow.el` requires
 read from `.git` with `rsr/agent-sessions--checkout`, never by running git. A
 session in no checkout (a workflow stage in its Plans folder, a shell in
 `~`) has no workspace of its own; it reaches one through the sessions that
-registered its folder in `registered_folders`.
+registered its folder (their plan and code folder attachments).
 
 **From a directory, another repository's code is not the place's.** A place
 read from a file or Dired buffer (marked `:directory`) lists a session's code
@@ -1160,20 +1161,21 @@ is. The notes folder (kind note and agenda) defaults to `NOTES_DIR` and the
 Plans folder (kind plan) to `PLANS_DIR`, both from
 `rsr/agent-sessions-config-file`.
 
-**Attachments are `shared_links` rows, not a new table.** The owner is a
-workspace (key: the main checkout's path), a folder (key: the folder id) or
-a session, the same as for the dashboard's own rows; the kind is in `link_kind`, the bare link in `url`.
-A table of its own would have been one more concept next to a table that
-already holds a thing, an owner, a kind and a time, and a column would have
-needed a real migration (see "Editing"). The kinds are open names: the
-dashboard labels `linear` and `pr`, the jump adds `plan`, `code`, `agent`,
-`agenda`, `note` and `other`, and a row of any other name just shows up in
-the jump.
+**Attachments are rows of the one `attachments` table.** The jump still
+names an owner as before — a workspace by its main checkout's path, a folder
+by its id, a session by its durable key — and turns it into the store's owner
+(a workspace by the id of the live workspace with that home). Its `code` is
+the store's `codebase`, `worktree` or `file`, and the dashboard's `linear` is
+an `issue` (`rsr/agent-jump--row-kind`). A session's plan or code folder is
+the same row as its registered folder, so the jump lists it as a
+registration and does not edit it. This layer goes when the `C-c s` keys are
+rebuilt on the attachments core.
 
-**`visited_at` means two things.** For a dashboard row it is the read
+**`visited_at` means two things.** For a dashboard link row it is the read
 marker; for a jump row it is the last visit, which orders the lists. So the
-jump stamps with its own `UPDATE` and never calls `--set-link-visited`,
-which would also change the dashboard's unread state. And
+jump stamps it through the store and never calls `--set-link-visited`,
+which would also change the dashboard's unread state. A sent file's read
+marker is the inbox row's own `read_at`. And
 `--session-links` draws only the kinds it labels (R11.5): without that, the
 old code would draw a session's jump row as an unread link whose `RET` opens
 the browser on a non-URL. The dashboard's own link helpers match by URL over
@@ -1216,6 +1218,66 @@ repository cache is the one place a listing may run git, for a terminal the
 dashboard never drew. `C-c s l` calls `org-store-link`, whose `agent-session:`
 and `orgit` handlers may run git, exactly as `C-c l` does.
 
+## Workspaces and attachments in the store (schema 4)
+
+`agent-workspace.el` and `agent-attachments.el` own the tables that replaced
+the grouping by repository and the four attachment stores: `workspaces`,
+`folders` (each in one workspace), `members` (which workspace and folder an
+agent or terminal is in), `working_view`, `screens`, and `attachments` (one
+row per thing on a workspace, folder or session; category `inbox` is what an
+agent sent). `shared_links`, `registered_folders`, `shared_files` and
+`session_folders` are gone; `shared_file_snapshots` stays, and an inbox row
+names its saved versions in its `snapshot_*` columns, so a row that moves
+keeps them.
+
+**A member is keyed by the most durable identity a terminal has.** The
+agent's session id (or the one it is resuming); else `keel:` and the keel
+owner's id, which outlives an Emacs restart where the dashboard id does not;
+else the terminal id (`--member-keys`, `rsr/agent-workspace--session-key`).
+A plain shell's folder used to live only in a buffer-local; it is a member
+row now, so it survives a restart. When a key becomes more durable (the agent
+reports its id, keel reattaches a pane, `R` restarts a lost row),
+`rsr/agent-sessions--rekey-session` moves the member row and its attachments.
+
+**The old functions are adapters until their callers move.**
+`--session-files`, `--share-file`, `--share-link`, `--register-folder`,
+`--session-folder-paths`, `--detach-*`, `--set-*visited`, the `--shared-*-table`
+caches and `--folder-for-session` keep their signatures and return shapes
+over the new store, and the dashboard still groups by repository, a folder's
+`:repo` being its workspace's home. Until a new session lands by the
+workspace rules, the first thing written for one makes it a member of its
+repository's workspace (`rsr/agent-workspace--ensure-member`, `--for-home`).
+The caches the dashboard draws from are dropped by every write to the store
+(`rsr/agent-attachments--changed`), so the render path still never queries.
+
+**The changeover from schema 3 runs once, on the user's live file, so it is
+careful.** It runs only after a copy, taken with `VACUUM INTO` on the open
+handle (which sees what is still in the WAL), reads back as the old version
+with a clean integrity check: `<db>.v3-<time>.bak`, never reused. SQLite will
+not `VACUUM` inside a transaction, so the copy comes first; without one,
+nothing runs and a warning says why. The change itself adds no transaction:
+it is part of the one the schema runs in, and it uses only that handle, so
+an error anywhere leaves the file as it was (with a warning). Before the old
+tables go, every one of their rows is checked against where it went; one
+unaccounted for undoes the lot. What becomes what:
+
+- Each terminal the dashboard showed (a keel terminal not ended, stopped or
+  not; an open session of an Emacs still running) is a member, in its
+  folder's workspace when it had a folder, else its repository's. A
+  workspace with a member is live; every other repository is an ended
+  workspace, its folders and things the history of its name — a workspace
+  lives while it has an agent or terminal, so one with only folders would
+  have nothing that could ever end it.
+- Folders keep their ids. Links, registrations and sent files keep their
+  owner; a session that is not a member passes its things up, as a closed
+  agent's are: to its folder, else its repository's workspace, else an ended
+  `(unsorted)`, labelled "from TITLE". Two spellings of one target on one
+  owner merge, keeping the newest label.
+- Two homes with one name: the live one, else the one used last, keeps it;
+  the other is "NAME (PARENT)", and a message lists every rename. The live
+  workspace used last is current, and every live one is in the working view,
+  so no alert goes quiet until the user takes one out.
+
 ## Editing
 
 **A schema addition needs the load-time re-migration to be reachable.**
@@ -1228,8 +1290,22 @@ so it is free, and it makes a reload behave like a restart. Keep it in step
 with the schema list. Note what it does *not* do: it cannot alter an existing
 table, so a change that is not a pure addition needs a real migration keyed on
 `meta.schema_version`. Shared links moved from one row per kind to one row per
-URL in version 2; `--db-migrate` handles existing databases, including reloads
-into a running Emacs.
+URL in version 2; folders moved to repos in 3; version 4 is the changeover to
+workspaces ("Workspaces and attachments in the store"). `--db-migrate`
+handles existing databases, including reloads into a running Emacs: the open
+path and the reload both go through `rsr/agent-sessions--db-install`, one
+transaction, so a reload into an Emacs on an older schema changes over
+exactly as a restart would.
+
+**Tests never open the user's database.** `emacs -Q --batch` keeps
+`~/.emacs.d` as `user-emacs-directory`, so a test that opened the database
+without binding `rsr/agent-sessions-db-file` reached the live file — and once
+reached it was migrated to schema 4 by a half-finished change. Every test
+Emacs (`tests/run.sh`, `tests/shell/*.sh`) first evals `TEST_EMACS_ISOLATE`
+from `tests/emacs.sh`: a temporary `user-emacs-directory`, the database file
+inside it set before the package loads, and `sqlite-open` refusing the live
+file; `run.sh` fails when a test even tried. Bind the database file in a new
+test anyway, and run a single test file with the same first `--eval`.
 
 Reload into the running server after any change (definitions don't hot-swap):
 `emacsclient -e '(rsr/agent-sessions-reload)'`, or `(load-file

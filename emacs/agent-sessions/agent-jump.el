@@ -47,15 +47,27 @@ from `.git' by `rsr/agent-sessions--checkout'.  A remote DIR is never tested."
 (defvar rsr/agent-jump--entries nil
   "The live entries read for the jump in progress, or nil between jumps.")
 
+(defun rsr/agent-jump--registration-row-p (owner-kind row)
+  "Non-nil when attachment ROW of OWNER-KIND is a session's registered folder:
+a plan or code folder, which the jump lists as a registration."
+  (and (equal owner-kind "session")
+       (memq (plist-get row :kind) '(plan codebase worktree file))
+       (string-prefix-p "file:" (plist-get row :target))
+       (string-suffix-p "/" (plist-get row :target))))
+
 (defun rsr/agent-jump--read-registrations ()
-  "Every session's registered folder, newest first, from SQLite."
-  (mapcar (pcase-lambda (`(,owner ,kind ,path ,time))
-            (list :owner owner :kind kind :path (rsr/agent-jump--dir path)
-                  :time time))
+  "Every session's registered folder, newest first, from SQLite.
+A registered folder is a session's plan or code folder attachment."
+  (mapcar (pcase-lambda (`(,owner ,kind ,target ,time))
+            (list :owner owner :kind (if (equal kind "plan") "plans" "code")
+                  :path (rsr/agent-jump--dir (substring target 5))
+                  :time (rsr/agent-sessions--attachment-time time)))
           (sqlite-select (rsr/agent-sessions--db)
-                         "SELECT owner_key, folder_kind, path, shared_at
-                            FROM registered_folders WHERE owner_kind = 'session'
-                           ORDER BY shared_at DESC, rowid DESC")))
+                         "SELECT owner_key, kind, target, attached_at FROM attachments
+                           WHERE owner_kind = 'session' AND category = 'attachment'
+                             AND kind IN ('plan', 'codebase', 'worktree', 'file')
+                             AND target LIKE 'file:%/'
+                           ORDER BY CAST(attached_at AS INTEGER) DESC, id DESC")))
 
 (defun rsr/agent-jump--registrations ()
   "The registrations of this jump, read now when none were."
@@ -281,57 +293,85 @@ link names, at point: its file and its TODO keyword are read there."
 
 ;;;; Rows
 
-(defun rsr/agent-jump--execute (sql &rest args)
-  "Run SQL with ARGS, drop the dashboard's link cache, return the count changed."
-  (prog1 (sqlite-execute (rsr/agent-sessions--db) sql args)
-    (setq rsr/agent-sessions--shared-links nil)))
+(defun rsr/agent-jump--store-owner (owner-kind key &optional create)
+  "The attachments owner of the jump's OWNER-KIND and KEY, or nil.
+A workspace KEY is a main checkout: the live workspace with that home, made
+with CREATE when there is none.  A session KEY needs a member row, made with
+CREATE for a live session."
+  (pcase owner-kind
+    ("workspace"
+     (when-let ((id (if create
+                        (rsr/agent-workspace--for-home key)
+                      (plist-get (rsr/agent-workspace--by-home key) :id))))
+       (rsr/agent-attachments--owner 'workspace id)))
+    ("folder" (rsr/agent-attachments--owner 'folder key))
+    ("session"
+     (when create
+       (when-let ((entry (seq-find (lambda (e)
+                                     (member key (rsr/agent-sessions--member-keys
+                                                  (plist-get e :session))))
+                                   (rsr/agent-sessions--live-entries))))
+         (rsr/agent-workspace--ensure-member (plist-get entry :session))))
+     (rsr/agent-attachments--owner 'session key))))
+
+(defun rsr/agent-jump--row-kind (row)
+  "The jump's kind name of attachment ROW: a codebase, worktree or file is code."
+  (pcase (plist-get row :kind)
+    ((or 'codebase 'worktree 'file) "code")
+    ('issue "linear")
+    (kind (symbol-name kind))))
+
+(defun rsr/agent-jump--owner-row (owner-kind key link)
+  "The attachment of OWNER-KIND KEY at LINK, or nil."
+  (when-let ((owner (rsr/agent-jump--store-owner owner-kind key)))
+    (let ((target (rsr/agent-sessions--canonical-target link)))
+      (seq-find (lambda (row) (equal (plist-get row :target) target))
+                (rsr/agent-attachments--rows (list owner) nil 'attachment)))))
 
 (defun rsr/agent-jump--rows (owner-kind keys)
   "The candidates attached to OWNER-KIND under each of KEYS."
   (let ((kinds (rsr/agent-jump--dashboard-kinds)))
     (mapcan
      (lambda (key)
-       (mapcar (pcase-lambda (`(,kind ,url ,label ,shared ,visited))
-                 (list :kind kind :link url :label label
-                       :owner (cons owner-kind key) :source 'attachment
-                       :time (or visited shared)))
-               (sqlite-select
-                (rsr/agent-sessions--db)
-                (format "SELECT link_kind, url, label, shared_at, visited_at
-                           FROM shared_links WHERE owner_kind = ? AND owner_key = ?
-                            AND link_kind NOT IN (%s)"
-                        (mapconcat (lambda (_) "?") kinds ", "))
-                (append (list owner-kind key) kinds))))
+       (when-let ((owner (rsr/agent-jump--store-owner owner-kind key)))
+         (delq nil
+               (mapcar (lambda (row)
+                         (let ((kind (rsr/agent-jump--row-kind row)))
+                           (unless (or (member kind kinds)
+                                       (rsr/agent-jump--registration-row-p owner-kind row))
+                             (list :kind kind :link (plist-get row :target)
+                                   :label (plist-get row :label)
+                                   :owner (cons owner-kind key) :source 'attachment
+                                   :time (rsr/agent-sessions--attachment-time
+                                          (or (plist-get row :visited-at)
+                                              (plist-get row :attached-at)))))))
+                       (rsr/agent-attachments--rows (list owner) nil 'attachment)))))
      keys)))
 
 (defun rsr/agent-jump--attach (owner-kind key kind link label)
   "Attach LINK as KIND with LABEL to OWNER-KIND KEY; nil when it already was."
-  (let ((now (rsr/agent-sessions--now)))
-    (= 1 (rsr/agent-jump--execute
-          "INSERT INTO shared_links (owner_kind, owner_key, link_kind, url, label,
-                                     shared_at, updated_at, visited_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, NULL)
-           ON CONFLICT(owner_kind, owner_key, url) DO NOTHING"
-          owner-kind key kind link label now now))))
+  (let ((owner (rsr/agent-jump--store-owner owner-kind key t))
+        (kind-target (rsr/agent-sessions--changeover-kind kind link)))
+    (eq 'added (plist-get (rsr/agent-attachments--attach
+                           owner (intern (car kind-target)) (cdr kind-target) label)
+                          :result))))
 
 (defun rsr/agent-jump--remove (owner-kind key link)
   "Detach LINK from OWNER-KIND KEY."
-  (rsr/agent-jump--execute
-   "DELETE FROM shared_links WHERE owner_kind = ? AND owner_key = ? AND url = ?"
-   owner-kind key link))
+  (when-let ((row (rsr/agent-jump--owner-row owner-kind key link)))
+    (rsr/agent-attachments--detach (plist-get row :id))))
 
 (defun rsr/agent-jump--update (owner-kind key link column value)
   "Set COLUMN (`link_kind', `label' or `visited_at') of LINK's row to VALUE."
-  (let ((where " WHERE owner_kind = ? AND owner_key = ? AND url = ?"))
-    (pcase column
-      ((or 'link_kind 'label)
-       (rsr/agent-jump--execute
-        (format "UPDATE shared_links SET %s = ?, updated_at = ?%s" column where)
-        value (rsr/agent-sessions--now) owner-kind key link))
-      ('visited_at
-       (rsr/agent-jump--execute (concat "UPDATE shared_links SET visited_at = ?" where)
-                                value owner-kind key link))
-      (_ (error "Not a column the jump edits: %s" column)))))
+  (when-let ((row (rsr/agent-jump--owner-row owner-kind key link)))
+    (let ((id (plist-get row :id)))
+      (pcase column
+        ('link_kind
+         (rsr/agent-attachments--set
+          id 'kind (intern (car (rsr/agent-sessions--changeover-kind value link)))))
+        ('label (rsr/agent-attachments--set id 'label value))
+        ('visited_at (rsr/agent-attachments--set id 'visited_at value))
+        (_ (error "Not a column the jump edits: %s" column))))))
 
 ;;;; Levels
 

@@ -35,8 +35,8 @@
 (ert-deftest rsr/agent-workflow-share-folder-stores-plans-and-code ()
   (rsr/agent-workflow-test--with-db
     (let ((session (list :agent-session-id "thread-1"))
-          (plans (file-name-as-directory (make-temp-file "plans-" t)))
-          (code (file-name-as-directory (make-temp-file "code-" t))))
+          (plans (file-name-as-directory (file-truename (make-temp-file "plans-" t))))
+          (code (file-name-as-directory (file-truename (make-temp-file "code-" t)))))
       (rsr/agent-workflow-test--with-session session
         (should (string-prefix-p "Folder plans"
                                  (rsr/agent-sessions-share-folder "t1" "plans" plans)))
@@ -54,8 +54,8 @@
 (ert-deftest rsr/agent-workflow-share-folder-keeps-every-code-folder-once ()
   (rsr/agent-workflow-test--with-db
     (let ((session (list :agent-session-id "thread-2"))
-          (a (file-name-as-directory (make-temp-file "code-a-" t)))
-          (b (file-name-as-directory (make-temp-file "code-b-" t))))
+          (a (file-name-as-directory (file-truename (make-temp-file "code-a-" t))))
+          (b (file-name-as-directory (file-truename (make-temp-file "code-b-" t)))))
       (rsr/agent-workflow-test--with-session session
         (rsr/agent-sessions-share-folder "t2" "code" a)
         (rsr/agent-sessions-share-folder "t2" "code" b)
@@ -67,8 +67,8 @@
   "A session works on one task, so a new Plans folder replaces the old one."
   (rsr/agent-workflow-test--with-db
     (let ((session (list :agent-session-id "thread-3"))
-          (a (file-name-as-directory (make-temp-file "plans-a-" t)))
-          (b (file-name-as-directory (make-temp-file "plans-b-" t))))
+          (a (file-name-as-directory (file-truename (make-temp-file "plans-a-" t))))
+          (b (file-name-as-directory (file-truename (make-temp-file "plans-b-" t)))))
       (rsr/agent-workflow-test--with-session session
         (rsr/agent-sessions-share-folder "t3" "plans" a)
         (rsr/agent-sessions-share-folder "t3" "plans" b))
@@ -116,8 +116,8 @@ tests are about; the jump's lookup is agent-jump-test.el's."
 (ert-deftest rsr/agent-workflow-open-menu-on-session-row ()
   (rsr/agent-workflow-test--with-db
     (let ((session (list :agent-session-id "thread-o1"))
-          (plans (file-name-as-directory (make-temp-file "plans-" t)))
-          (code (file-name-as-directory (make-temp-file "code-" t))))
+          (plans (file-name-as-directory (file-truename (make-temp-file "plans-" t))))
+          (code (file-name-as-directory (file-truename (make-temp-file "code-" t)))))
       (rsr/agent-sessions--register-folder session "plans" plans)
       (rsr/agent-sessions--register-folder session "code" code)
       (cl-letf (((symbol-function 'rsr/agent-sessions--session-for-id)
@@ -133,7 +133,7 @@ tests are about; the jump's lookup is agent-jump-test.el's."
   "From a side-window dashboard, the folder opens in the window beside it."
   (rsr/agent-workflow-test--with-db
     (let ((session (list :agent-session-id "thread-o2"))
-          (code (file-name-as-directory (make-temp-file "code-" t)))
+          (code (file-name-as-directory (file-truename (make-temp-file "code-" t))))
           (main (selected-window))
           side opened-in)
       (save-window-excursion
@@ -192,7 +192,7 @@ tests are about; the jump's lookup is agent-jump-test.el's."
       (should (equal '("code" "plan") (reverse asked))))))
 
 (ert-deftest rsr/agent-workflow-open-menu-on-headings-uses-their-directory ()
-  (let ((dir (file-name-as-directory (make-temp-file "worktree-" t))))
+  (let ((dir (file-name-as-directory (file-truename (make-temp-file "worktree-" t)))))
     (let ((default-directory dir)) (call-process "git" nil nil nil "init" "-q"))
     (rsr/agent-workflow-test--at-section 'rsr/agent-session-repo (list :root dir)
       (rsr/agent-workflow-test--recording-openers
@@ -203,12 +203,12 @@ tests are about; the jump's lookup is agent-jump-test.el's."
   "A heading whose directory is a Plans folder, not a repo, opens what the
 sessions under it registered, and asks when there are several."
   (rsr/agent-workflow-test--with-db
-    (let* ((heading-dir (file-name-as-directory (make-temp-file "plans-cwd-" t)))
+    (let* ((heading-dir (file-name-as-directory (file-truename (make-temp-file "plans-cwd-" t))))
            (a (list :agent-session-id "thread-h1"))
            (b (list :agent-session-id "thread-h2"))
-           (plans-a (file-name-as-directory (make-temp-file "plans-a-" t)))
-           (plans-b (file-name-as-directory (make-temp-file "plans-b-" t)))
-           (code (file-name-as-directory (make-temp-file "code-" t)))
+           (plans-a (file-name-as-directory (file-truename (make-temp-file "plans-a-" t))))
+           (plans-b (file-name-as-directory (file-truename (make-temp-file "plans-b-" t))))
+           (code (file-name-as-directory (file-truename (make-temp-file "code-" t))))
            (sessions `(("t-h1" . ,a) ("t-h2" . ,b)))
            offered)
       (rsr/agent-sessions--register-folder a "plans" plans-a)
@@ -238,7 +238,7 @@ sessions under it registered, and asks when there are several."
 
 (ert-deftest rsr/agent-workflow-open-menu-unknown-folder-on-heading-only-messages ()
   "A heading that is not a repo, with no session folders, opens nothing."
-  (let ((dir (file-name-as-directory (make-temp-file "plans-cwd-" t))))
+  (let ((dir (file-name-as-directory (file-truename (make-temp-file "plans-cwd-" t)))))
     (rsr/agent-workflow-test--with-db
       (rsr/agent-workflow-test--at-section 'rsr/agent-session-worktree (list :path dir)
         (rsr/agent-workflow-test--recording-openers
@@ -253,9 +253,9 @@ sessions under it registered, and asks when there are several."
   "A session with nothing registered asks for a folder, keeps it, opens it."
   (rsr/agent-workflow-test--with-db
     (let* ((session (list :agent-session-id "thread-o2" :dir "/tmp/"))
-           (root (file-name-as-directory (make-temp-file "plans-root-" t)))
+           (root (file-name-as-directory (file-truename (make-temp-file "plans-root-" t))))
            (task (expand-file-name "proj/task/" root))
-           (code (file-name-as-directory (make-temp-file "code-" t)))
+           (code (file-name-as-directory (file-truename (make-temp-file "code-" t))))
            (rsr/agent-workflow-plans-directory root)
            (projectile-known-projects (list (abbreviate-file-name code)))
            (magit-repository-directories nil)
@@ -291,10 +291,10 @@ sessions under it registered, and asks when there are several."
   "`C' adds another code folder; `P' replaces the Plans folder."
   (rsr/agent-workflow-test--with-db
     (let* ((session (list :agent-session-id "thread-o4"))
-           (a (file-name-as-directory (make-temp-file "code-a-" t)))
-           (b (file-name-as-directory (make-temp-file "code-b-" t)))
-           (old (file-name-as-directory (make-temp-file "plans-old-" t)))
-           (new (file-name-as-directory (make-temp-file "plans-new-" t)))
+           (a (file-name-as-directory (file-truename (make-temp-file "code-a-" t))))
+           (b (file-name-as-directory (file-truename (make-temp-file "code-b-" t))))
+           (old (file-name-as-directory (file-truename (make-temp-file "plans-old-" t))))
+           (new (file-name-as-directory (file-truename (make-temp-file "plans-new-" t))))
            (keys (list ?C ?P))
            (dirs (list b new)))
       (rsr/agent-sessions--register-folder session "code" a)
@@ -334,8 +334,8 @@ sessions under it registered, and asks when there are several."
   "Two registered repositories: ask, open only the one chosen (Review focus 2)."
   (rsr/agent-workflow-test--with-db
     (let ((session (list :agent-session-id "thread-o3"))
-          (a (file-name-as-directory (make-temp-file "code-a-" t)))
-          (b (file-name-as-directory (make-temp-file "code-b-" t)))
+          (a (file-name-as-directory (file-truename (make-temp-file "code-a-" t))))
+          (b (file-name-as-directory (file-truename (make-temp-file "code-b-" t))))
           offered)
       (rsr/agent-sessions--register-folder session "code" a)
       (rsr/agent-sessions--register-folder session "code" b)
@@ -374,7 +374,7 @@ sessions under it registered, and asks when there are several."
 
 (defun rsr/agent-workflow-test--plans-root ()
   "A temporary Plans root with tasks `proj/task-a' and `task-b'."
-  (let ((root (file-name-as-directory (make-temp-file "plans-root-" t))))
+  (let ((root (file-name-as-directory (file-truename (make-temp-file "plans-root-" t)))))
     (dolist (task '("proj/task-a" "task-b"))
       (make-directory (expand-file-name task root) t)
       (with-temp-file (expand-file-name (concat task "/requirements.org") root)
@@ -434,7 +434,7 @@ sessions under it registered, and asks when there are several."
 
 (ert-deftest rsr/agent-workflow-child-inherits-the-parent-task-folder ()
   (rsr/agent-workflow-test--with-db
-    (let* ((task (file-name-as-directory (make-temp-file "task-" t)))
+    (let* ((task (file-name-as-directory (file-truename (make-temp-file "task-" t))))
            (parent (list :agent-session-id "thread-p" :buffer nil))
            asked)
       (rsr/agent-sessions--register-folder parent "plans" task)
@@ -671,7 +671,7 @@ The fake gets the real arguments, so `$6' is the result file.  BODY sees
   (declare (indent 1) (debug t))
   `(rsr/agent-workflow-test--with-db
      (let* ((bin (make-temp-file "plannotator-test-" t))
-            (task (file-name-as-directory (make-temp-file "task-" t)))
+            (task (file-name-as-directory (file-truename (make-temp-file "task-" t))))
             (rsr/agent-workflow-plannotator (expand-file-name "plannotator" bin))
             (session (list :agent-session-id "thread-a"))
             shared messages)

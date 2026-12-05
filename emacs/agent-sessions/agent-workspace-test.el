@@ -149,19 +149,383 @@
                        (sqlite-select db (format "SELECT workspace_id FROM %s"
                                                  rsr/agent-workspace--folders-table))))))))
 
-(ert-deftest rsr/agent-workspace-store-schema-is-additive-before-migration ()
+;;;; The schema and the changeover from schema 3
+
+(ert-deftest rsr/agent-workspace-store-schema-is-version-4 ()
   (rsr/agent-workspace-test--with-db
     (let* ((db (rsr/agent-sessions--db))
            (tables (mapcar #'car (sqlite-select db "SELECT name FROM sqlite_master WHERE type='table'"))))
       (should (= 4 rsr/agent-sessions--schema-version))
-      (should (equal "3" (rsr/agent-sessions--meta-get db "schema_version")))
+      (should (equal "4" (rsr/agent-sessions--meta-get db "schema_version")))
+      (should (equal "folders" rsr/agent-workspace--folders-table))
       (dolist (table '("workspaces" "members" "working_view" "screens" "attachments"
-                       "shared_links" "shared_files" "registered_folders" "session_folders"))
+                       "folders" "shared_file_snapshots"))
         (should (member table tables)))
-      (should (member rsr/agent-workspace--folders-table tables))
-      (should (member "workspace_id" (mapcar #'cadr
-                                             (sqlite-select db (format "PRAGMA table_info(%s)"
-                                                                       rsr/agent-workspace--folders-table))))))))
+      (dolist (table '("shared_links" "shared_files" "registered_folders" "session_folders"
+                       "folders_v4"))
+        (should-not (member table tables)))
+      (dolist (statement rsr/agent-sessions--db-schema)
+        (dolist (old '("shared_links" "shared_files " "registered_folders" "session_folders"
+                       "folders_v4"))
+          (should-not (string-search old statement))))
+      (should (equal '("id" "workspace_id" "name")
+                     (mapcar #'cadr (sqlite-select db "PRAGMA table_info(folders)")))))))
+
+(defconst rsr/agent-workspace-test--fixture
+  (expand-file-name "../../tests/fixtures/agent-sessions-v3.sql"
+                    (file-name-directory (or load-file-name buffer-file-name)))
+  "The schema-3 database the changeover tests start from.")
+
+(defun rsr/agent-workspace-test--git (dir &rest args)
+  "Run git ARGS in DIR, failing the test unless it succeeds."
+  (let ((default-directory (file-name-as-directory dir))
+        (process-environment (append '("GIT_AUTHOR_NAME=t" "GIT_AUTHOR_EMAIL=t@t"
+                                       "GIT_COMMITTER_NAME=t" "GIT_COMMITTER_EMAIL=t@t"
+                                       "GIT_CONFIG_GLOBAL=/dev/null")
+                                     process-environment)))
+    (should (eq 0 (apply #'call-process "git" nil nil nil args)))))
+
+(defun rsr/agent-workspace-test--repo (dir branch)
+  "Make a git repository at DIR on BRANCH with one commit; return DIR canonical."
+  (make-directory dir t)
+  (rsr/agent-workspace-test--git dir "init" "-q" "-b" branch)
+  (write-region "x" nil (expand-file-name "file.txt" dir))
+  (rsr/agent-workspace-test--git dir "add" "file.txt")
+  (rsr/agent-workspace-test--git dir "commit" "-q" "-m" "init")
+  (rsr/agent-sessions--canonical-path dir))
+
+(defun rsr/agent-workspace-test--places (dir)
+  "Make the fixture's files under DIR; return the placeholder alist.
+The repository is laid out as REPO/main/ with a linked worktree REPO/feature/
+and its name recorded in git config, so the name is computed, not assumed."
+  (let* ((root (rsr/agent-workspace-test--repo (expand-file-name "repo/main" dir) "main"))
+         (wt (expand-file-name "repo/feature/" dir))
+         (link (expand-file-name "feature-link" dir))
+         (plans (expand-file-name "plans/task/" dir))
+         (file (expand-file-name "findings.md" plans))
+         (snaps (expand-file-name "snaps/" dir))
+         ;; A second repository whose folder has the same name, in plain layout.
+         (other (rsr/agent-workspace-test--repo (expand-file-name "other/repo" dir) "main"))
+         (elsewhere (expand-file-name "elsewhere/" dir))
+         (lost (expand-file-name "lost/" dir)))
+    (rsr/agent-workspace-test--git root "worktree" "add" "-q" "-b" "feature" wt)
+    (rsr/agent-workspace-test--git root "config" "agent-sessions.repo-name" "repo")
+    (make-symbolic-link wt link)
+    (make-directory plans t)
+    (make-directory snaps t)
+    (make-directory elsewhere t)
+    (make-directory lost t)
+    (write-region "v2" nil file)
+    (write-region "v1" nil (expand-file-name "previous--findings.md" snaps))
+    (write-region "v2" nil (expand-file-name "current--findings.md" snaps))
+    (list (cons "@ROOT@" root)
+          (cons "@WT@" (rsr/agent-sessions--canonical-path wt))
+          (cons "@LINK@" link)
+          (cons "@PLANS@" (rsr/agent-sessions--canonical-path plans))
+          (cons "@FILE@" (file-truename file))
+          (cons "@SNAP1@" (expand-file-name "previous--findings.md" snaps))
+          (cons "@SNAP2@" (expand-file-name "current--findings.md" snaps))
+          (cons "@OTHER@" other)
+          (cons "@ELSEWHERE@" (rsr/agent-sessions--canonical-path elsewhere))
+          (cons "@LOST@" (rsr/agent-sessions--canonical-path lost))
+          (cons "@PID@" (number-to-string (emacs-pid))))))
+
+(defun rsr/agent-workspace-test--sql (sql places)
+  "SQL with PLACES substituted, split into its statements."
+  (dolist (place places)
+    (setq sql (string-replace (car place) (cdr place) sql)))
+  (seq-remove (lambda (statement) (string-blank-p statement))
+              (split-string
+               (replace-regexp-in-string "^--.*$" "" sql)
+               ";[ \t]*\n")))
+
+(defun rsr/agent-workspace-test--load-v3 (file places &optional extra)
+  "Write the schema-3 fixture, then EXTRA statements, into FILE; return the handle.
+The handle stays open in WAL mode with checkpoints off, so the caller decides
+when the log reaches the main file."
+  (let ((db (sqlite-open file)))
+    (sqlite-execute db "PRAGMA journal_mode=WAL")
+    (sqlite-execute db "PRAGMA wal_autocheckpoint=0")
+    (dolist (statement (rsr/agent-workspace-test--sql
+                        (with-temp-buffer
+                          (insert-file-contents rsr/agent-workspace-test--fixture)
+                          (buffer-string))
+                        places))
+      (sqlite-execute db statement))
+    (dolist (statement (rsr/agent-workspace-test--sql (or extra "") places))
+      (sqlite-execute db statement))
+    db))
+
+(defmacro rsr/agent-workspace-test--with-v3 (extra &rest body)
+  "Run BODY with `dir', `places' and the fixture database (plus EXTRA SQL).
+The fixture's own handle is closed before BODY, as a previous Emacs leaves it."
+  (declare (indent 1))
+  `(rsr/agent-workspace-test--with-db
+     (let* ((dir (file-name-as-directory (file-truename dir)))
+            (rsr/agent-sessions-db-file (expand-file-name "test.db" dir))
+            (places (rsr/agent-workspace-test--places dir))
+            (messages nil))
+       (sqlite-close (rsr/agent-workspace-test--load-v3
+                      rsr/agent-sessions-db-file places ,extra))
+       (cl-letf (((symbol-function 'message)
+                  (lambda (format &rest args)
+                    (when format (push (apply #'format format args) messages)))))
+         ,@body))))
+
+(defun rsr/agent-workspace-test--place (name places)
+  (cdr (assoc name places)))
+
+(defun rsr/agent-workspace-test--counts (db)
+  "Every table of DB with its row count."
+  (mapcar (lambda (table)
+            (cons table (caar (sqlite-select db (format "SELECT COUNT(*) FROM %s" table)))))
+          (mapcar #'car (sqlite-select db "SELECT name FROM sqlite_master
+                                            WHERE type = 'table' ORDER BY name"))))
+
+(defun rsr/agent-workspace-test--rows (db)
+  "The attachments of DB as (OWNER-KIND OWNER-KEY KIND TARGET LABEL CATEGORY)."
+  (sqlite-select db "SELECT owner_kind, owner_key, kind, target, label, category
+                       FROM attachments ORDER BY owner_kind, owner_key, kind, target"))
+
+(defun rsr/agent-workspace-test--backups (file)
+  (directory-files (file-name-directory file) t
+                   (concat "\\`" (regexp-quote (file-name-nondirectory file))
+                           "\\.v3-[0-9T]+\\(-[0-9]+\\)?\\.bak\\'")))
+
+(defun rsr/agent-workspace-test--open-read-only (file)
+  (let ((db (sqlite-open file)))
+    (sqlite-execute db "PRAGMA query_only=ON")
+    db))
+
+(ert-deftest rsr/agent-workspace-changeover-converts-a-v3-database ()
+  (rsr/agent-workspace-test--with-v3 nil
+    (let* ((db (rsr/agent-sessions--db))
+           (root (rsr/agent-workspace-test--place "@ROOT@" places))
+           (plans (concat "file:" (rsr/agent-workspace-test--place "@PLANS@" places)))
+           (file (rsr/agent-workspace-test--place "@FILE@" places))
+           (live (rsr/agent-workspace--live))
+           (w (plist-get (car live) :id))
+           (ws (number-to-string w)))
+      ;; One live workspace, named after the repository folder, at its home.
+      (should (equal '("repo") (mapcar (lambda (p) (plist-get p :name)) live)))
+      (should (equal root (plist-get (car live) :home)))
+      (should (equal "4" (rsr/agent-sessions--meta-get db "schema_version")))
+      ;; The folder keeps its id, under the workspace.
+      (should (equal (list (list 1 w "F")) (sqlite-select db "SELECT id, workspace_id, name FROM folders")))
+      ;; Four members: the two agents in F, the shell and the stopped terminal in none.
+      (should (equal (list (list "keel:own-sh" w nil) (list "sid-a1" w 1)
+                           (list "sid-a2" w 1) (list "sid-stop" w nil))
+                     (sqlite-select db "SELECT key, workspace_id, folder_id FROM members ORDER BY key")))
+      ;; Links at the same levels; Linear is an issue, the Plans folder a plan,
+      ;; the sent file an unread inbox item, the twice-spelled directory one row.
+      (should (equal (list (list "folder" "1" "agenda" "id:FIXTURE-HEADING" "Do the thing" "attachment")
+                           (list "session" "sid-a1" "issue" "https://linear.app/team/issue/AB-1" "AB-1" "attachment")
+                           (list "session" "sid-a1" "plan" plans nil "attachment")
+                           (list "session" "sid-a2" "file" (concat "file:" file) "findings" "inbox")
+                           (list "session" "sid-a2" "worktree"
+                                 (concat "file:" (rsr/agent-workspace-test--place "@WT@" places))
+                                 "newer label" "attachment")
+                           (list "workspace" ws "plan" plans "The task" "attachment"))
+                     (rsr/agent-workspace-test--rows db)))
+      (should (equal (list (list nil "session" "sid-a2" file))
+                     (sqlite-select db "SELECT read_at, snapshot_kind, snapshot_key, snapshot_path
+                                          FROM attachments WHERE category = 'inbox'")))
+      (should (equal '((31)) (sqlite-select db "SELECT CAST(visited_at AS INTEGER) FROM attachments
+                                                  WHERE kind = 'issue'")))
+      ;; The two versions stay where they were.
+      (should (equal (list (list "session" "sid-a2" file
+                                 (rsr/agent-workspace-test--place "@SNAP1@" places)
+                                 (rsr/agent-workspace-test--place "@SNAP2@" places)))
+                     (sqlite-select db "SELECT kind, key, path, previous_path, current_path
+                                          FROM shared_file_snapshots")))
+      (should (equal (list w) (rsr/agent-workspace--working-view)))
+      (should (eql w (rsr/agent-workspace--current)))
+      ;; The backup is the old database, whole.
+      (let ((backups (rsr/agent-workspace-test--backups rsr/agent-sessions-db-file)))
+        (should (= 1 (length backups)))
+        (let ((old (rsr/agent-workspace-test--open-read-only (car backups))))
+          (unwind-protect
+              (progn
+                (should (equal "3" (rsr/agent-sessions--meta-get old "schema_version")))
+                (should (equal '(("ok")) (sqlite-select old "PRAGMA integrity_check")))
+                (should (equal '((5)) (sqlite-select old "SELECT COUNT(*) FROM shared_links"))))
+            (sqlite-close old))))
+      ;; Opening again, after a real close, changes nothing.
+      (let ((before (rsr/agent-workspace-test--counts db))
+            (rows (rsr/agent-workspace-test--rows db)))
+        (sqlite-close db)
+        (setq rsr/agent-sessions--db nil)
+        (let ((db (rsr/agent-sessions--db)))
+          (should (equal before (rsr/agent-workspace-test--counts db)))
+          (should (equal rows (rsr/agent-workspace-test--rows db)))
+          (should (= 1 (length (rsr/agent-workspace-test--backups rsr/agent-sessions-db-file)))))))))
+
+(ert-deftest rsr/agent-workspace-changeover-reconciles-identities ()
+  (rsr/agent-workspace-test--with-v3
+      "INSERT INTO shared_files VALUES ('session', '@PID@-1', '@FILE@', 'early', 61, 61, 62);
+INSERT INTO sessions (emacs_sid, agent_type, agent_sid, worktree, repo, label, title, opened_at)
+  VALUES ('@PID@-4', 'claude', 'sid-a3', '@ROOT@', '@ROOT@', 'main (main)', 'Agent three', 130);
+INSERT INTO keel_terminals (owner_id, id, group_name, cwd, updated_at, ended)
+  VALUES ('own-a3', '@PID@-4', 'repo', '@ROOT@', 125, 0);
+INSERT INTO shared_links VALUES
+  ('session', 'sid-a3', 'pr', 'https://github.com/o/r/pull/3', 'PR three', 70, 70, NULL);
+INSERT INTO sessions (emacs_sid, agent_type, agent_sid, worktree, repo, label, title,
+                      opened_at, closed_at, close_reason) VALUES
+  ('old-1', 'claude', 'sid-gone', '@ROOT@', '@ROOT@', 'main (main)', 'Gone agent', 60, 65, 'killed'),
+  ('old-2', 'claude', 'sid-gone2', '@ROOT@', '@ROOT@', 'main (main)', 'Gone two', 62, 66, 'killed');
+INSERT INTO session_folders VALUES ('sid-gone', 1);
+INSERT INTO shared_links VALUES
+  ('session', 'sid-gone', 'pr', 'https://github.com/o/r/pull/1', 'PR one', 61, 61, NULL),
+  ('session', 'nobody', 'other', 'https://example.com/x', NULL, 5, 5, NULL),
+  ('workspace', '@ELSEWHERE@', 'note', 'file:@ELSEWHERE@notes.org', NULL, 6, 6, NULL);
+INSERT INTO registered_folders VALUES ('session', 'sid-gone2', 'plans', '@PLANS@', 63);
+-- Stamped as late as the first repository's last use: the tie goes to the
+-- later session start, which only the first has.
+INSERT INTO keel_terminals (owner_id, id, group_name, cwd, updated_at, ended)
+  VALUES ('own-other', '@PID@-5', 'repo', '@OTHER@', 130, 0);
+-- A repository whose only row is a stopped terminal: keel lost its process,
+-- the row is still there to restart, so the workspace lives.
+INSERT INTO sessions (emacs_sid, agent_type, agent_sid, worktree, repo, label, title,
+                      opened_at, closed_at, close_reason)
+  VALUES ('old-7', 'claude', 'sid-lost', '@LOST@', '@LOST@', 'lost', 'Lost one', 50, 55, 'crash');
+INSERT INTO keel_terminals (owner_id, id, group_name, cwd, updated_at, ended)
+  VALUES ('own-lost', 'old-7', 'lost', '@LOST@', 55, 0);
+"
+    (let* ((db (rsr/agent-sessions--db))
+           (root (rsr/agent-workspace-test--place "@ROOT@" places))
+           (other (rsr/agent-workspace-test--place "@OTHER@" places))
+           (elsewhere (rsr/agent-workspace-test--place "@ELSEWHERE@" places))
+           (w (plist-get (rsr/agent-workspace--by-home root) :id))
+           (v (plist-get (rsr/agent-workspace--by-home other) :id))
+           (row (lambda (target)
+                  (car (sqlite-select db "SELECT owner_kind, owner_key, kind, label, from_key,
+                                                 label_generated, category
+                                            FROM attachments WHERE target = ?"
+                                      (list target))))))
+      ;; Two homes named repo: the one used last keeps the name, the other
+      ;; takes its parent folder's, and a message lists the rename.
+      (should (equal "repo" (plist-get (rsr/agent-workspace--get w) :name)))
+      (should (equal "repo (other)" (plist-get (rsr/agent-workspace--get v) :name)))
+      (should (seq-find (lambda (m) (string-match-p "repo (other)" m)) messages))
+      (should (eql w (rsr/agent-workspace--current)))
+      (should (equal (sort (list w v (plist-get (rsr/agent-workspace--by-home
+                                                  (rsr/agent-workspace-test--place "@LOST@" places))
+                                                 :id))
+                           #'<)
+                     (rsr/agent-workspace--working-view)))
+      ;; A stopped terminal is a row until it is removed: its workspace lives.
+      (let ((lost (rsr/agent-workspace--by-home (rsr/agent-workspace-test--place "@LOST@" places))))
+        (should (equal "lost" (plist-get lost :name)))
+        (should (eql (plist-get lost :id)
+                     (plist-get (rsr/agent-workspace--member "sid-lost") :workspace-id))))
+      ;; The shell of the other repository is its member.
+      (should (eql v (plist-get (rsr/agent-workspace--member "keel:own-other") :workspace-id)))
+      ;; A terminal known under its terminal id and its agent id is one member,
+      ;; and what was filed under the terminal id is that member's.
+      (should-not (rsr/agent-workspace--member (format "%d-1" (emacs-pid))))
+      (should (equal (list (list "session" "sid-a1" "early" "inbox" "62"))
+                     (sqlite-select db "SELECT owner_kind, owner_key, label, category,
+                                               CAST(read_at AS TEXT)
+                                          FROM attachments WHERE category = 'inbox'
+                                           AND owner_key = 'sid-a1'")))
+      ;; An agent in no folder keeps its link.
+      (should (equal (list :key "sid-a3" :workspace-id w :folder-id nil)
+                     (rsr/agent-workspace--member "sid-a3")))
+      (should (equal '("session" "sid-a3" "pr" "PR three" nil 0 "attachment")
+                     (funcall row "https://github.com/o/r/pull/3")))
+      ;; A closed agent's things pass up: to its folder, else its workspace.
+      (should-not (rsr/agent-workspace--member "sid-gone"))
+      (should (equal '("folder" "1" "pr" "from Gone agent: PR one" "sid-gone" 0 "attachment")
+                     (funcall row "https://github.com/o/r/pull/1")))
+      (should (equal (list "workspace" (number-to-string w) "plan" "from Gone two" "sid-gone2" 1
+                           "attachment")
+                     (car (sqlite-select db "SELECT owner_kind, owner_key, kind, label, from_key,
+                                                    label_generated, category
+                                               FROM attachments WHERE from_key = 'sid-gone2'"))))
+      ;; Gone and with no repository: an ended workspace of its own.
+      (pcase-let ((`(,kind ,key ,_ ,label ,from) (funcall row "https://example.com/x")))
+        (should (equal '("workspace" "from nobody" "nobody") (list kind label from)))
+        (let ((unsorted (rsr/agent-workspace--get (string-to-number key))))
+          (should (equal "(unsorted)" (plist-get unsorted :name)))
+          (should (plist-get unsorted :ended-at))))
+      ;; A workspace's link whose repository nothing ran in: an ended workspace there.
+      (pcase-let ((`(,kind ,key) (funcall row (concat "file:" elsewhere "notes.org"))))
+        (should (equal "workspace" kind))
+        (let ((ended (rsr/agent-workspace--get (string-to-number key))))
+          (should (equal elsewhere (plist-get ended :home)))
+          (should (equal "elsewhere" (plist-get ended :name)))
+          (should (plist-get ended :ended-at)))))))
+
+(ert-deftest rsr/agent-workspace-changeover-backup-holds-what-is-only-in-the-log ()
+  (rsr/agent-workspace-test--with-db
+    (let* ((dir (file-name-as-directory (file-truename dir)))
+           (rsr/agent-sessions-db-file (expand-file-name "test.db" dir))
+           (places (rsr/agent-workspace-test--places dir))
+           ;; Kept open with checkpoints off: its rows are only in the WAL.
+           (writer (rsr/agent-workspace-test--load-v3 rsr/agent-sessions-db-file places))
+           (main-only (expand-file-name "main-only.db" dir)))
+      (unwind-protect
+          (progn
+            (copy-file rsr/agent-sessions-db-file main-only)
+            (let ((copy (rsr/agent-workspace-test--open-read-only main-only)))
+              (unwind-protect
+                  (should-not (ignore-errors
+                                (caar (sqlite-select copy "SELECT COUNT(*) FROM shared_links"))))
+                (sqlite-close copy)))
+            (cl-letf (((symbol-function 'message) #'ignore))
+              (rsr/agent-sessions--db))
+            (let ((old (rsr/agent-workspace-test--open-read-only
+                        (car (rsr/agent-workspace-test--backups rsr/agent-sessions-db-file)))))
+              (unwind-protect
+                  (progn
+                    (should (equal "3" (rsr/agent-sessions--meta-get old "schema_version")))
+                    (should (equal '((5)) (sqlite-select old "SELECT COUNT(*) FROM shared_links")))
+                    (should (equal '((1)) (sqlite-select old "SELECT COUNT(*) FROM shared_files"))))
+                (sqlite-close old))))
+        (sqlite-close writer)))))
+
+(ert-deftest rsr/agent-workspace-changeover-error-leaves-the-database-at-3 ()
+  (rsr/agent-workspace-test--with-v3 nil
+    (let ((calls 0) warnings before)
+      (let ((db (rsr/agent-workspace-test--open-read-only rsr/agent-sessions-db-file)))
+        (setq before (rsr/agent-workspace-test--counts db))
+        (sqlite-close db))
+      (cl-letf* ((insert (symbol-function 'rsr/agent-sessions--changeover-insert))
+                 ((symbol-function 'rsr/agent-sessions--changeover-insert)
+                  (lambda (&rest args)
+                    (when (= 3 (cl-incf calls)) (error "Injected failure"))
+                    (apply insert args)))
+                 ((symbol-function 'display-warning)
+                  (lambda (_type text &rest _) (push text warnings))))
+        ;; The handle still opens; only the change did not happen.
+        (should (sqlitep (rsr/agent-sessions--db))))
+      (should (= 3 calls))
+      (should (string-match-p "Injected failure" (car warnings)))
+      (sqlite-close rsr/agent-sessions--db)
+      (setq rsr/agent-sessions--db nil)
+      (let ((db (rsr/agent-workspace-test--open-read-only rsr/agent-sessions-db-file)))
+        (unwind-protect
+            (progn
+              (should (equal "3" (rsr/agent-sessions--meta-get db "schema_version")))
+              (should (equal before (rsr/agent-workspace-test--counts db))))
+          (sqlite-close db))))))
+
+(ert-deftest rsr/agent-workspace-changeover-waits-for-a-backup ()
+  (rsr/agent-workspace-test--with-v3 nil
+    (let (warnings before)
+      (let ((db (rsr/agent-workspace-test--open-read-only rsr/agent-sessions-db-file)))
+        (setq before (rsr/agent-workspace-test--counts db))
+        (sqlite-close db))
+      ;; A backup that does not read back as the old database is no backup.
+      (cl-letf (((symbol-function 'rsr/agent-sessions--db-backup-verified-p)
+                 (lambda (&rest _) nil))
+                ((symbol-function 'display-warning)
+                 (lambda (_type text &rest _) (push text warnings))))
+        (should (sqlitep (rsr/agent-sessions--db))))
+      (should (string-match-p "backed up" (car warnings)))
+      (should-not (rsr/agent-workspace-test--backups rsr/agent-sessions-db-file))
+      (should (equal "3" (rsr/agent-sessions--meta-get rsr/agent-sessions--db "schema_version")))
+      (should (equal before (rsr/agent-workspace-test--counts rsr/agent-sessions--db))))))
 
 (provide 'agent-workspace-test)
 ;;; agent-workspace-test.el ends here

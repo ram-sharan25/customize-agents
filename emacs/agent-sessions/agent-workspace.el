@@ -6,8 +6,8 @@
 (require 'agent-sessions-db)
 (require 'agent-sessions-store)
 
-(defconst rsr/agent-workspace--folders-table "folders_v4"
-  "Workspace-scoped folders, staged beside the old `folders' until migration.")
+(defconst rsr/agent-workspace--folders-table "folders"
+  "The table of folders, each in one workspace (schema 4).")
 
 (defconst rsr/agent-workspace--columns "id, name, home, created_at, used_at, ended_at")
 
@@ -89,7 +89,9 @@
       (sqlite-execute db "UPDATE workspaces SET ended_at = ? WHERE id = ? AND ended_at IS NULL"
                       (list (rsr/agent-sessions--now) id))
       (dolist (table '("working_view" "screens" "members"))
-        (sqlite-execute db (format "DELETE FROM %s WHERE workspace_id = ?" table) (list id))))))
+        (sqlite-execute db (format "DELETE FROM %s WHERE workspace_id = ?" table) (list id))))
+    ;; Its folders and members leave the dashboard's cache with it.
+    (rsr/agent-sessions--folders-invalidate)))
 
 (defun rsr/agent-workspace--member-row (row)
   "Turn a SQL member ROW into a member plist, or nil."
@@ -110,11 +112,16 @@
                   "INSERT INTO members (key, workspace_id, folder_id, added_at) VALUES (?, ?, ?, ?)
                    ON CONFLICT(key) DO UPDATE SET workspace_id = excluded.workspace_id,
                                                  folder_id = excluded.folder_id"
-                  (list key workspace-id folder-id (rsr/agent-sessions--now))))
+                  (list key workspace-id folder-id (rsr/agent-sessions--now)))
+  ;; The dashboard reads who is in which folder from memory, written through.
+  (when (hash-table-p rsr/agent-sessions--folder-assignments)
+    (puthash key folder-id rsr/agent-sessions--folder-assignments)))
 
 (defun rsr/agent-workspace--member-remove (key)
   "Remove the membership row for session KEY."
-  (sqlite-execute (rsr/agent-sessions--db) "DELETE FROM members WHERE key = ?" (list key)))
+  (sqlite-execute (rsr/agent-sessions--db) "DELETE FROM members WHERE key = ?" (list key))
+  (when (hash-table-p rsr/agent-sessions--folder-assignments)
+    (remhash key rsr/agent-sessions--folder-assignments)))
 
 (defun rsr/agent-workspace--member-rekey (old new)
   "Move the OLD member to NEW, keeping NEW's placement if already known."
@@ -122,7 +129,8 @@
     (let ((db (rsr/agent-sessions--db)))
       (with-sqlite-transaction db
         (sqlite-execute db "UPDATE OR IGNORE members SET key = ? WHERE key = ?" (list new old))
-        (sqlite-execute db "DELETE FROM members WHERE key = ?" (list old))))))
+        (sqlite-execute db "DELETE FROM members WHERE key = ?" (list old))))
+    (rsr/agent-sessions--folders-invalidate)))
 
 (defun rsr/agent-workspace--members (workspace-id)
   "Return the membership rows of WORKSPACE-ID."
@@ -199,16 +207,57 @@
       (sqlite-execute db "DELETE FROM workspaces WHERE name = ? AND ended_at IS NOT NULL" (list name)))))
 
 (defun rsr/agent-workspace--session-key (session)
-  "Return the most durable membership key for SESSION, or nil if unidentifiable."
-  ;; Until the migration updates legacy note keys, a shell's owner id must
-  ;; still take precedence over the transient terminal id for membership.
-  (or (plist-get session :agent-session-id)
-      (let ((buf (plist-get session :buffer)))
-        (when-let ((owner (and (buffer-live-p buf)
-                               (boundp 'rsr/agent-keel--id)
-                               (buffer-local-value 'rsr/agent-keel--id buf))))
-          (concat "keel:" owner)))
-      (cadar (rsr/agent-sessions--session-note-keys session))))
+  "Return the most durable membership key for SESSION, or nil if unidentifiable.
+The agent's session id (or the one it is resuming); else, for a keel
+terminal, \"keel:\" and the owner's id, which outlives a restart; else the
+terminal id or buffer name.  See `rsr/agent-sessions--member-keys'."
+  (car (rsr/agent-sessions--member-keys session)))
+
+;;;; Until sessions land by the workspace rules
+
+;; The dashboard still groups by repository, and a session started now gets no
+;; member row of its own.  So the first thing written for a session (a folder,
+;; an attachment, a file sent to it) makes it a member of its repository's
+;; workspace, made when there is none: the workspace the changeover would have
+;; made for it.
+
+(defun rsr/agent-workspace--for-home (home)
+  "The id of the live workspace whose home is HOME, made when there is none.
+A new one is named after the repository, as the changeover names one, and
+is in the working view so its agents' alerts are not silenced."
+  (let ((home (rsr/agent-sessions--canonical-path home)))
+    (or (plist-get (rsr/agent-workspace--by-home home) :id)
+        (let* ((base (rsr/agent-sessions--repo-name home))
+               (name base)
+               (n 1))
+          (while (rsr/agent-workspace--by-name name)
+            (setq name (if (= n 1)
+                           (rsr/agent-sessions--workspace-name-variant base home)
+                         (format "%s %d" (rsr/agent-sessions--workspace-name-variant base home) n)))
+            (cl-incf n))
+          (let ((id (rsr/agent-workspace--create name home)))
+            (rsr/agent-workspace--working-view-set id t)
+            id)))))
+
+(defun rsr/agent-workspace--ensure-member (session)
+  "SESSION's member row as a plist, made when it has none.
+Rows under its older keys move to its durable key first.  A new member goes
+to the workspace of its repository; a session with none, to the current
+workspace, else to one at the home directory."
+  (let ((keys (rsr/agent-sessions--member-keys session)))
+    (unless keys (user-error "Session has no durable identity"))
+    (dolist (old (cdr keys))
+      (rsr/agent-sessions--rekey-session old (car keys)))
+    (or (rsr/agent-workspace--member (car keys))
+        (let* ((repo (rsr/agent-sessions--session-repo session))
+               (current (rsr/agent-workspace--current))
+               (workspace (cond (repo (rsr/agent-workspace--for-home repo))
+                                ((and current
+                                      (not (plist-get (rsr/agent-workspace--get current) :ended-at)))
+                                 current)
+                                (t (rsr/agent-workspace--for-home "~")))))
+          (rsr/agent-workspace--member-set (car keys) workspace)
+          (rsr/agent-workspace--member (car keys))))))
 
 (provide 'agent-workspace)
 ;;; agent-workspace.el ends here

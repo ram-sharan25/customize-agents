@@ -404,7 +404,8 @@ its live session count, `empty' for none, as the dashboard hides those."
           (t (or (seq-find (lambda (item)
                              (string-equal-ignore-case choice (plist-get item :name)))
                            folders)
-                 (rsr/agent-sessions--folder-create choice repo))))))
+                 (rsr/agent-sessions--folder-create
+                  choice (rsr/agent-workspace--for-home repo)))))))
 
 (defun rsr/agent-sessions-folder-list-delete ()
   "Leave the folder list to delete the folder highlighted in it."
@@ -462,7 +463,8 @@ several can be cleaned up in a row.  Return non-nil when anything changed."
          ((equal name rsr/agent-sessions--new-folder-candidate)
           (if (eq (car choice) 'delete)
               (message "Highlight a folder to delete")
-            (rsr/agent-sessions--folder-create (read-string "New folder name: ") repo)
+            (rsr/agent-sessions--folder-create (read-string "New folder name: ")
+                                               (rsr/agent-workspace--for-home repo))
             (setq changed t done t)))
          ((null folder)
           (when (eq (car choice) 'select) (setq done t)))

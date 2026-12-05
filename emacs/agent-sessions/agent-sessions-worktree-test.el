@@ -101,7 +101,7 @@ Timers are queued in `timers', run by `rsr/agent-wt-test--run-timers'."
         (make-directory (car pair) t)
         (write-region (format "{\"cwd\":\"%s\"}\n" (cdr pair)) nil
                       (expand-file-name "s.jsonl" (car pair))))
-      (rsr/agent-sessions--folder-create "keep" root)
+      (rsr/agent-sessions--folder-create "keep" (rsr/agent-workspace--for-home root))
       (cl-letf (((symbol-function 'y-or-n-p) (lambda (&rest _) t)))
         (should (equal (let ((default-directory root))
                          (rsr/agent-sessions--migrate-repo root))

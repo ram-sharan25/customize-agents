@@ -231,6 +231,16 @@ an existing one is left as it was."
              db (format "UPDATE OR IGNORE \"%s\" SET \"%s\" = ? WHERE \"%s\" = ?"
                         table col col)
              (list new old))))))
+    ;; An attachment's target is a link: the path follows `file:'.
+    (sqlite-execute
+     db "UPDATE OR IGNORE attachments SET target = ? || substr(target, ?)
+          WHERE substr(target, 1, ?) = ?"
+     (list (concat "file:" new "/") (+ 6 (length prefix)) (+ 5 (length prefix))
+           (concat "file:" prefix)))
+    (sqlite-execute
+     db "UPDATE OR IGNORE attachments SET target = ? WHERE target IN (?, ?)"
+     (list (concat "file:" new "/") (concat "file:" old) (concat "file:" old "/")))
+    (rsr/agent-attachments--changed)
     (setq rsr/agent-sessions--folders-loaded-p nil
           rsr/agent-sessions--order nil)))
 
@@ -449,7 +459,7 @@ An explicit `rsr/agent-sessions-worktree-agent' overrides the normal command."
          (path (cdr added))
          (name (file-name-nondirectory (directory-file-name path)))
          (folder (rsr/agent-sessions--folder-create
-                  name (rsr/agent-sessions--canonical-path main)))
+                  name (rsr/agent-workspace--for-home main)))
          (buf (let ((rsr/agent-sessions-terminal 'keel))
                 (rsr/agent-sessions--create-terminal path name))))
     (clrhash rsr/agent-sessions--worktrees-cache)

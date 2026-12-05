@@ -14,8 +14,8 @@
 
 (defmacro rsr/agent-jump-test--with-db (&rest body)
   "Run BODY with an isolated database and empty dashboard caches.
-Afterwards the database must hold the same tables, schema version 3 and the
-`registered_folders' columns it started with: the jump adds no migration."
+Afterwards the database must hold the same tables, the current schema version
+and the `attachments' columns it started with: the jump adds no migration."
   (declare (indent 0) (debug t))
   `(let* ((db-file (make-temp-file "agent-jump-test-"))
           (rsr/agent-sessions-db-file db-file)
@@ -34,17 +34,17 @@ Afterwards the database must hold the same tables, schema version 3 and the
           (org-id-locations-file (make-temp-file "agent-jump-ids-" nil ".el"))
           (org-id-locations nil))
      (unwind-protect
-         (let ((tables (sqlite-select (rsr/agent-sessions--db)
-                                      "SELECT name FROM sqlite_master WHERE type='table'")))
+         (let* ((db (rsr/agent-sessions--db))
+                (tables (sqlite-select db "SELECT name FROM sqlite_master WHERE type='table'"))
+                (columns (sqlite-select db "PRAGMA table_info(attachments)")))
            ,@body
            (let ((db (rsr/agent-sessions--db)))
              (should (equal tables
                             (sqlite-select db "SELECT name FROM sqlite_master WHERE type='table'")))
-             (should (equal "3" (caar (sqlite-select
-                                       db "SELECT value FROM meta WHERE key = 'schema_version'"))))
-             (should (equal '("owner_kind" "owner_key" "folder_kind" "path" "shared_at")
-                            (mapcar #'cadr (sqlite-select
-                                            db "PRAGMA table_info(registered_folders)"))))))
+             (should (equal (number-to-string rsr/agent-sessions--schema-version)
+                            (caar (sqlite-select
+                                   db "SELECT value FROM meta WHERE key = 'schema_version'"))))
+             (should (equal columns (sqlite-select db "PRAGMA table_info(attachments)")))))
        (when (sqlitep rsr/agent-sessions--db)
          (sqlite-close rsr/agent-sessions--db))
        (dolist (path (list db-file (concat db-file "-wal") (concat db-file "-shm")
@@ -76,11 +76,28 @@ Afterwards the database must hold the same tables, schema version 3 and the
                 nil (expand-file-name ".git" dir))
   (rsr/agent-jump--dir dir))
 
+(defun rsr/agent-jump-test--seed (owner-kind owner-key kind target &optional label time)
+  "Store attachment TARGET of KIND on OWNER-KIND OWNER-KEY, attached at TIME.
+Written as the store keeps it, in a workspace of its own; the jump reads rows
+by owner."
+  (let ((db (rsr/agent-sessions--db))
+        (time (or time (rsr/agent-sessions--now))))
+    (sqlite-execute db "INSERT INTO attachments (owner_kind, owner_key, workspace_id, kind,
+                                                 target, label, attached_at, updated_at)
+                        VALUES (?, ?, 0, ?, ?, ?, ?, ?)"
+                    (list owner-kind owner-key kind
+                          (rsr/agent-sessions--canonical-target target) label time time))
+    (rsr/agent-attachments--changed)))
+
 (defun rsr/agent-jump-test--register (key kind path)
-  "Record that session KEY registered PATH as KIND, newer than the last."
-  (sqlite-execute (rsr/agent-sessions--db)
-                  "INSERT INTO registered_folders VALUES ('session', ?, ?, ?, ?)"
-                  (list key kind path (cl-incf rsr/agent-jump-test--clock))))
+  "Record that session KEY registered PATH as KIND, newer than the last.
+A registration is a plan or code folder attachment of the session."
+  (let ((dir (file-name-as-directory path)))
+    (rsr/agent-jump-test--seed
+     "session" key
+     (if (equal kind "plans") "plan"
+       (symbol-name (or (rsr/agent-sessions--checkout-kind dir) 'file)))
+     (concat "file:" dir) nil (cl-incf rsr/agent-jump-test--clock))))
 
 (defun rsr/agent-jump-test--place-in (dir)
   "The place of a plain buffer whose `default-directory' is DIR."
@@ -93,7 +110,7 @@ Afterwards the database must hold the same tables, schema version 3 and the
   (declare (indent 1) (debug t))
   `(let ,(mapcar (lambda (name)
                    `(,name (file-name-as-directory
-                            (make-temp-file ,(format "jump-%s-" name) t))))
+                            (file-truename (make-temp-file ,(format "jump-%s-" name) t)))))
                  names)
      (unwind-protect (progn ,@body)
        (dolist (dir (list ,@names)) (delete-directory dir t)))))
@@ -168,7 +185,7 @@ Afterwards the database must hold the same tables, schema version 3 and the
               (rsr/agent-jump-test--with-session "t1"
                   (list :buffer buf :agent-session-id "sid1"
                         :repo-root main :worktree-path main)
-                (let ((folder (rsr/agent-sessions--folder-create "Task" main)))
+                (let ((folder (rsr/agent-sessions--folder-create "Task" (rsr/agent-workspace--for-home main))))
                   (rsr/agent-sessions--folder-set session (plist-get folder :id))
                   (with-current-buffer buf
                     (let ((place (rsr/agent-jump--place)))
@@ -217,7 +234,7 @@ Afterwards the database must hold the same tables, schema version 3 and the
              entries)
         (unwind-protect
             (rsr/agent-jump-test--with-session "t1" session
-              (let ((folder (rsr/agent-sessions--folder-create "Task" main)))
+              (let ((folder (rsr/agent-sessions--folder-create "Task" (rsr/agent-workspace--for-home main))))
                 (rsr/agent-sessions--folder-set session (plist-get folder :id))
                 (setq entries (list (list :id "t1" :session session :title "Task")))
                 (with-current-buffer dashboard
@@ -249,7 +266,7 @@ Afterwards the database must hold the same tables, schema version 3 and the
                                        :repo "plain" :repo-root plain
                                        :worktree-path plain)))
                       (rsr/agent-jump-test--with-session "t2" other
-                        (let ((folder (rsr/agent-sessions--folder-create "Other" plain)))
+                        (let ((folder (rsr/agent-sessions--folder-create "Other" (rsr/agent-workspace--for-home plain))))
                           (rsr/agent-sessions--folder-set other (plist-get folder :id))
                           (setq entries (list (list :id "t2" :session other
                                                     :title "Other")))
@@ -345,14 +362,13 @@ Afterwards the database must hold the same tables, schema version 3 and the
       (should-not rsr/agent-sessions--shared-links)
       (should-not (rsr/agent-jump--attach "workspace" w "plan" "file:/p/" nil))
       (should (equal '((1)) (sqlite-select (rsr/agent-sessions--db)
-                                           "SELECT count(*) FROM shared_links")))
+                                           "SELECT count(*) FROM attachments")))
       (let ((rows (rsr/agent-jump--rows "workspace" (list w))))
         (should (= 1 (length rows)))
         (should (equal "plan" (plist-get (car rows) :kind)))
         (should (equal "file:/p/" (plist-get (car rows) :link)))
         (should (eq 'attachment (plist-get (car rows) :source))))
-      (sqlite-execute (rsr/agent-sessions--db)
-                      "INSERT INTO shared_links VALUES ('session', 'x', 'pr', 'https://pr/', NULL, 1, 1, NULL)")
+      (rsr/agent-jump-test--seed "session" "x" "pr" "https://pr/" nil 1)
       (should-not (rsr/agent-jump--rows "session" '("x")))
       (rsr/agent-jump--update "workspace" w "file:/p/" 'visited_at 42)
       (should (= 42 (plist-get (car (rsr/agent-jump--rows "workspace" (list w))) :time)))
@@ -409,13 +425,15 @@ Afterwards the database must hold the same tables, schema version 3 and the
          (kill-buffer (plist-get (plist-get entry :session) :buffer))))))
 
 (defun rsr/agent-jump-test--closed (sid main folder-id)
-  "Record a closed session SID in MAIN, in folder FOLDER-ID."
+  "Record a closed session SID in MAIN, in folder FOLDER-ID.
+Its row stays a member of the folder until it is removed."
   (let ((db (rsr/agent-sessions--db)))
     (sqlite-execute db "INSERT INTO sessions (emacs_sid, agent_type, agent_sid, worktree,
                                               repo, opened_at, closed_at)
                         VALUES ('e', 'claude', ?, ?, ?, 1, 1)"
                     (list sid main main))
-    (sqlite-execute db "INSERT INTO session_folders VALUES (?, ?)" (list sid folder-id))
+    (rsr/agent-workspace--member-set
+     sid (plist-get (rsr/agent-sessions--folder folder-id) :workspace-id) folder-id)
     (setq rsr/agent-sessions--folders-loaded-p nil)))
 
 (defun rsr/agent-jump-test--attach (owner-kind key kind link &optional time)
@@ -423,7 +441,8 @@ Afterwards the database must hold the same tables, schema version 3 and the
   (rsr/agent-jump--attach owner-kind key kind link nil)
   (when time
     (sqlite-execute (rsr/agent-sessions--db)
-                    "UPDATE shared_links SET shared_at = ? WHERE url = ?" (list time link))))
+                    "UPDATE attachments SET attached_at = ? WHERE target = ?"
+                    (list time (rsr/agent-sessions--canonical-target link)))))
 
 (defun rsr/agent-jump-test--candidates (place kind &optional all)
   "The candidates of PLACE's levels of KIND, groups flattened."
@@ -459,7 +478,7 @@ Afterwards the database must hold the same tables, schema version 3 and the
   (rsr/agent-jump-test--with-db
     (rsr/agent-jump-test--with-dirs (w)
       (let* ((w (rsr/agent-jump-test--checkout w))
-             (f (plist-get (rsr/agent-sessions--folder-create "F" w) :id))
+             (f (plist-get (rsr/agent-sessions--folder-create "F" (rsr/agent-workspace--for-home w)) :id))
              (at-s (list :self '("s1") :sessions '("s1") :folders (list f)
                          :workspaces (list w)))
              (at-f (list :folders (list f) :workspaces (list w)))
@@ -506,9 +525,9 @@ Afterwards the database must hold the same tables, schema version 3 and the
             (r1 (rsr/agent-jump--dir r1))
             (r2 (rsr/agent-jump--dir r2)))
         (rsr/agent-jump-test--closed
-         "s1" w (plist-get (rsr/agent-sessions--folder-create "F1" w) :id))
+         "s1" w (plist-get (rsr/agent-sessions--folder-create "F1" (rsr/agent-workspace--for-home w)) :id))
         (rsr/agent-jump-test--closed
-         "s2" w (plist-get (rsr/agent-sessions--folder-create "F2" w) :id))
+         "s2" w (plist-get (rsr/agent-sessions--folder-create "F2" (rsr/agent-workspace--for-home w)) :id))
         (rsr/agent-jump-test--register "s1" "code" w)
         (rsr/agent-jump-test--register "s1" "plans" r1)
         (rsr/agent-jump-test--register "s2" "code" w)
@@ -546,7 +565,7 @@ Afterwards the database must hold the same tables, schema version 3 and the
   (rsr/agent-jump-test--with-db
     (rsr/agent-jump-test--with-dirs (w)
       (let* ((w (rsr/agent-jump-test--checkout w))
-             (f (plist-get (rsr/agent-sessions--folder-create "F" w) :id))
+             (f (plist-get (rsr/agent-sessions--folder-create "F" (rsr/agent-workspace--for-home w)) :id))
              (keys '("sid1" "t1"))
              (at-s1 (list :self keys :sessions keys :folders (list f))))
         (rsr/agent-jump-test--with-live w '(("t1" "sid1" running)
@@ -589,7 +608,7 @@ Afterwards the database must hold the same tables, schema version 3 and the
   (rsr/agent-jump-test--with-db
     (rsr/agent-jump-test--with-dirs (w)
       (let* ((w (rsr/agent-jump-test--checkout w))
-             (f (plist-get (rsr/agent-sessions--folder-create "F" w) :id))
+             (f (plist-get (rsr/agent-sessions--folder-create "F" (rsr/agent-workspace--for-home w)) :id))
              (at-f (list :folders (list f))))
         (rsr/agent-jump-test--with-live w '(("t1" "sid1" running) ("t2" nil idle))
           (dolist (entry entries)
@@ -619,7 +638,7 @@ Afterwards the database must hold the same tables, schema version 3 and the
 
 (ert-deftest rsr/agent-jump-dead-links-are-marked ()
   (rsr/agent-jump-test--with-db
-    (let ((file (make-temp-file "jump-" nil ".txt")))
+    (let ((file (file-truename (make-temp-file "jump-" nil ".txt"))))
       (delete-file file)
       (rsr/agent-jump-test--attach "workspace" "/w/" "note" (concat "file:" file))
       (should (plist-get (car (rsr/agent-jump-test--candidates '(:workspaces ("/w/")) "note"))
@@ -628,20 +647,20 @@ Afterwards the database must hold the same tables, schema version 3 and the
 
 (ert-deftest rsr/agent-jump-dashboard-links-are-not-listed ()
   (rsr/agent-jump-test--with-db
-    (sqlite-execute (rsr/agent-sessions--db)
-                    "INSERT INTO shared_links VALUES ('session', 's1', 'pr', 'https://pr/', NULL, 1, 1, NULL)")
+    (rsr/agent-jump-test--seed "session" "s1" "pr" "https://pr/" nil 1)
+    (rsr/agent-jump-test--member "s1")
     (rsr/agent-jump-test--attach "session" "s1" "plan" "file:/p/")
     (should (equal '("file:/p/")
                    (rsr/agent-jump-test--links '(:self ("s1") :sessions ("s1")) nil)))
     (should (equal '((nil)) (sqlite-select (rsr/agent-sessions--db)
-                                           "SELECT visited_at FROM shared_links
-                                             WHERE url = 'https://pr/'")))))
+                                           "SELECT visited_at FROM attachments
+                                             WHERE target = 'https://pr/'")))))
 
 (ert-deftest rsr/agent-jump-listing-runs-no-process ()
   (rsr/agent-jump-test--with-db
     (rsr/agent-jump-test--with-dirs (w)
       (let* ((w (rsr/agent-jump-test--checkout w))
-             (f (plist-get (rsr/agent-sessions--folder-create "F" w) :id)))
+             (f (plist-get (rsr/agent-sessions--folder-create "F" (rsr/agent-workspace--for-home w)) :id)))
         (rsr/agent-jump-test--attach "workspace" w "plan" "file:/P1/")
         (rsr/agent-jump-test--closed "s1" w f)
         (rsr/agent-jump-test--register "sid1" "code" w)
@@ -676,15 +695,17 @@ Afterwards the database must hold the same tables, schema version 3 and the
 
 (defun rsr/agent-jump-test--visited (link)
   "The `visited_at' of LINK's row."
-  (caar (sqlite-select (rsr/agent-sessions--db)
-                       "SELECT visited_at FROM shared_links WHERE url = ?" (list link))))
+  (rsr/agent-sessions--attachment-time
+   (caar (sqlite-select (rsr/agent-sessions--db)
+                        "SELECT visited_at FROM attachments WHERE target = ?"
+                        (list (rsr/agent-sessions--canonical-target link))))))
 
 (ert-deftest rsr/agent-jump-one-opens-several-list ()
   (rsr/agent-jump-test--with-db
     (rsr/agent-jump-test--with-dirs (w)
       (let* ((w (rsr/agent-jump-test--checkout w))
-             (a (concat "file:" (make-temp-file "jump-" nil ".txt")))
-             (b (concat "file:" (make-temp-file "jump-" nil ".txt")))
+             (a (concat "file:" (file-truename (make-temp-file "jump-" nil ".txt"))))
+             (b (concat "file:" (file-truename (make-temp-file "jump-" nil ".txt"))))
              opened asked)
         (unwind-protect
             (cl-letf (((symbol-function 'org-link-open-from-string)
@@ -712,8 +733,8 @@ Afterwards the database must hold the same tables, schema version 3 and the
   (rsr/agent-jump-test--with-db
     (rsr/agent-jump-test--with-dirs (w)
       (let* ((w (rsr/agent-jump-test--checkout w))
-             (file (make-temp-file "jump-" nil ".txt"))
-             (other (make-temp-file "jump-" nil ".txt")))
+             (file (file-truename (make-temp-file "jump-" nil ".txt")))
+             (other (file-truename (make-temp-file "jump-" nil ".txt"))))
         ;; Each jump starts from W: an opened file's buffer is in another directory.
         (cl-flet ((jump () (with-temp-buffer (setq default-directory w) (rsr/agent-jump "note"))))
           (unwind-protect
@@ -775,7 +796,7 @@ Afterwards the database must hold the same tables, schema version 3 and the
   (rsr/agent-jump-test--with-db
     (rsr/agent-jump-test--with-dirs (w)
       (let* ((w (rsr/agent-jump-test--checkout w))
-             (link (concat "file:" (make-temp-file "jump-" nil ".txt")))
+             (link (concat "file:" (file-truename (make-temp-file "jump-" nil ".txt"))))
              (times (list 100 200)))
         (unwind-protect
             (progn
@@ -793,8 +814,8 @@ Afterwards the database must hold the same tables, schema version 3 and the
   (rsr/agent-jump-test--with-db
     (rsr/agent-jump-test--with-dirs (w)
       (let* ((w (rsr/agent-jump-test--checkout w))
-             (gone (make-temp-file "jump-" nil ".txt"))
-             (kept (make-temp-file "jump-" nil ".txt"))
+             (gone (file-truename (make-temp-file "jump-" nil ".txt")))
+             (kept (file-truename (make-temp-file "jump-" nil ".txt")))
              messages)
         (delete-file gone)
         (unwind-protect
@@ -812,8 +833,9 @@ Afterwards the database must hold the same tables, schema version 3 and the
                     (should (equal buffers (buffer-list))))))
               (should (string-match-p (regexp-quote gone) (car messages)))
               (should (equal '((nil)) (sqlite-select (rsr/agent-sessions--db)
-                                                     "SELECT visited_at FROM shared_links WHERE url = ?"
-                                                     (list (concat "file:" gone))))))
+                                                     "SELECT visited_at FROM attachments WHERE target = ?"
+                                                     (list (rsr/agent-sessions--canonical-target
+                                                            (concat "file:" gone)))))))
           (delete-file kept))))))
 
 (ert-deftest rsr/agent-jump-nothing-attached-here ()
@@ -831,7 +853,7 @@ Afterwards the database must hold the same tables, schema version 3 and the
     (rsr/agent-jump-test--with-dirs (w p)
       (let* ((w (rsr/agent-jump-test--checkout w))
              (p (rsr/agent-jump--dir p))
-             (link (concat "file:" (make-temp-file "jump-" nil ".txt")))
+             (link (concat "file:" (file-truename (make-temp-file "jump-" nil ".txt"))))
              calls)
         (unwind-protect
             (cl-letf (((symbol-function 'rsr/agent-workflow--select-main-window)
@@ -880,7 +902,7 @@ shown; `filed' is (REPO-ROOT FOLDER-ID) when it joined a folder."
   (rsr/agent-jump-test--with-db
     (rsr/agent-jump-test--with-dirs (w)
       (let* ((w (rsr/agent-jump-test--checkout w))
-             (f (plist-get (rsr/agent-sessions--folder-create "F" w) :id)))
+             (f (plist-get (rsr/agent-sessions--folder-create "F" (rsr/agent-workspace--for-home w)) :id)))
         (make-directory (expand-file-name "sub" w))
         (rsr/agent-jump-test--closed "s1" w f)
         (rsr/agent-jump-test--register "s1" "code" w)
@@ -895,8 +917,8 @@ shown; `filed' is (REPO-ROOT FOLDER-ID) when it joined a folder."
   (rsr/agent-jump-test--with-db
     (rsr/agent-jump-test--with-dirs (w)
       (let* ((w (rsr/agent-jump-test--checkout w))
-             (f (plist-get (rsr/agent-sessions--folder-create "F" w) :id))
-             (g (plist-get (rsr/agent-sessions--folder-create "G" w) :id))
+             (f (plist-get (rsr/agent-sessions--folder-create "F" (rsr/agent-workspace--for-home w)) :id))
+             (g (plist-get (rsr/agent-sessions--folder-create "G" (rsr/agent-workspace--for-home w)) :id))
              offered)
         (rsr/agent-jump-test--closed "s1" w f)
         (rsr/agent-jump-test--closed "s2" w g)
@@ -915,7 +937,7 @@ shown; `filed' is (REPO-ROOT FOLDER-ID) when it joined a folder."
   (rsr/agent-jump-test--with-db
     (rsr/agent-jump-test--with-dirs (w plain)
       (let ((w (rsr/agent-jump-test--checkout w)))
-        (rsr/agent-sessions--folder-create "F" w)
+        (rsr/agent-sessions--folder-create "F" (rsr/agent-workspace--for-home w))
         (rsr/agent-jump-test--new-terminal w
           (should (equal w created))
           (should-not filed))
@@ -934,10 +956,28 @@ shown; `filed' is (REPO-ROOT FOLDER-ID) when it joined a folder."
     said))
 
 (defun rsr/agent-jump-test--shared ()
-  "Every `shared_links' row as (OWNER-KIND OWNER-KEY KIND URL LABEL)."
-  (sqlite-select (rsr/agent-sessions--db)
-                 "SELECT owner_kind, owner_key, link_kind, url, label
-                    FROM shared_links ORDER BY rowid"))
+  "Every attachment as the jump names it: (OWNER-KIND OWNER-KEY KIND LINK LABEL).
+A workspace is its home, a kind the jump's name for it; a session's
+registered folder is not one of them."
+  (delq nil
+   (mapcar (lambda (row)
+            (pcase-let ((`(,owner-kind ,owner-key ,kind ,target ,label ,home) row))
+              (unless (rsr/agent-jump--registration-row-p
+                       owner-kind (list :kind (intern kind) :target target))
+                (list owner-kind (if (equal owner-kind "workspace") home owner-key)
+                      (rsr/agent-jump--row-kind (list :kind (intern kind)))
+                      target label))))
+          (sqlite-select (rsr/agent-sessions--db)
+                         "SELECT a.owner_kind, a.owner_key, a.kind, a.target, a.label, w.home
+                            FROM attachments a
+                            LEFT JOIN workspaces w ON a.owner_kind = 'workspace'
+                                                  AND w.id = CAST(a.owner_key AS INTEGER)
+                           WHERE a.category = 'attachment' ORDER BY a.id"))))
+
+(defun rsr/agent-jump-test--member (key)
+  "Make session KEY a member: what is attached to a session needs one."
+  (rsr/agent-workspace--member-set
+   key (rsr/agent-workspace--for-home temporary-file-directory)))
 
 (defmacro rsr/agent-jump-test--answering (answer &rest body)
   "Run BODY with `completing-read' returning ANSWER; `asked' counts the calls."
@@ -1062,7 +1102,7 @@ one is the one a vertical UI preselects."
     (rsr/agent-jump-test--with-dirs (w)
       (let* ((w (rsr/agent-jump-test--checkout w))
              (file (expand-file-name "x.el" w))
-             (folder (rsr/agent-sessions--folder-create "Task" w)))
+             (folder (rsr/agent-sessions--folder-create "Task" (rsr/agent-workspace--for-home w))))
         (write-region "(foo)\n" nil file)
         (rsr/agent-jump-test--answering (format "%s / Task" (rsr/agent-sessions--repo-name w))
           (rsr/agent-jump-test--in w
@@ -1078,7 +1118,7 @@ one is the one a vertical UI preselects."
       (let* ((w (rsr/agent-jump-test--checkout w))
              (file (expand-file-name "x.el" w)))
         (write-region "(foo)\n" nil file)
-        (rsr/agent-sessions--folder-create "Task" w)
+        (rsr/agent-sessions--folder-create "Task" (rsr/agent-workspace--for-home w))
         (rsr/agent-jump-test--accepting
           (rsr/agent-jump-test--in w
             (with-current-buffer (find-file-noselect file)
@@ -1152,14 +1192,14 @@ one is the one a vertical UI preselects."
   (rsr/agent-jump-test--with-db
     (rsr/agent-jump-test--with-dirs (w p d)
       (let* ((w (rsr/agent-jump-test--checkout w))
-             (file (make-temp-file "jump-" nil ".txt"))
+             (file (file-truename (make-temp-file "jump-" nil ".txt")))
              (link (concat "file:" file))
              (db (rsr/agent-sessions--db))
              choice kind label)
         (cl-flet ((attach ()
                     (rsr/agent-jump-test--attach "workspace" w "other" link)
-                    (sqlite-execute db "UPDATE shared_links SET visited_at = 7 WHERE url = ?"
-                                    (list link)))
+                    (sqlite-execute db "UPDATE attachments SET visited_at = 7 WHERE target = ?"
+                                    (list (rsr/agent-sessions--canonical-target link))))
                   (edit ()
                     (let ((line (rsr/agent-jump--line
                                  (car (rsr/agent-jump--rows "workspace" (list w))))))
@@ -1169,9 +1209,9 @@ one is the one a vertical UI preselects."
                                 ((symbol-function 'read-char-choice) (lambda (&rest _) choice))
                                 ((symbol-function 'read-string) (lambda (&rest _) label)))
                         (rsr/agent-jump-test--in w (rsr/agent-jump-edit)))))
-                  (row () (car (sqlite-select db "SELECT link_kind, label, visited_at
-                                                    FROM shared_links WHERE url = ?"
-                                              (list link)))))
+                  (row () (car (sqlite-select db "SELECT kind, label, CAST(visited_at AS INTEGER)
+                                                    FROM attachments WHERE target = ?"
+                                              (list (rsr/agent-sessions--canonical-target link))))))
           (unwind-protect
               (progn
                 (attach)
@@ -1193,17 +1233,23 @@ one is the one a vertical UI preselects."
                 ;; A registration is not listed, and is left alone.
                 (rsr/agent-jump-test--register "s1" "code" w)
                 (rsr/agent-jump-test--register "s1" "plans" (rsr/agent-jump--dir p))
-                (let ((registered (sqlite-select db "SELECT * FROM registered_folders")))
+                (let ((registered (sqlite-select db "SELECT * FROM attachments
+                                                      WHERE owner_kind = 'session'")))
                   (should-not (seq-find (lambda (line) (string-match-p
                                                         (regexp-quote (abbreviate-file-name p))
                                                         (cdr line)))
                                         (rsr/agent-jump-test--edit-list w)))
                   (should (equal registered
-                                 (sqlite-select db "SELECT * FROM registered_folders"))))
-                ;; The same thing on two levels is listed on both.
-                (let ((d (concat "file:" (rsr/agent-jump--dir d))))
-                  (rsr/agent-jump-test--attach "workspace" w "plan" d)
-                  (rsr/agent-jump-test--attach "session" "s1" "plan" d)
+                                 (sqlite-select db "SELECT * FROM attachments
+                                                     WHERE owner_kind = 'session'"))))
+                ;; The same thing on two levels is listed on both.  A file: a
+                ;; session's plan or code folder is its registration, which
+                ;; the jump lists apart and does not edit.
+                (let ((d (concat "file:" (expand-file-name "notes.org" (rsr/agent-jump--dir d)))))
+                  (write-region "" nil (substring d 5))
+                  (rsr/agent-jump-test--attach "workspace" w "note" d)
+                  (rsr/agent-jump-test--member "s1")
+                  (rsr/agent-jump-test--attach "session" "s1" "note" d)
                   (should (equal (list "session" (concat "workspace "
                                                          (rsr/agent-sessions--repo-name w)))
                                  (mapcar #'car
@@ -1249,10 +1295,7 @@ one is the one a vertical UI preselects."
                                :agent-type "codex" :status 'stopped)))
             (rsr/agent-jump-test--with-session "t1" session
               (dolist (row '(("pr" "https://example.com/1") ("plan" "file:/tmp/jump-plan/")))
-                (sqlite-execute (rsr/agent-sessions--db)
-                                "INSERT INTO shared_links (owner_kind, owner_key, link_kind, url,
-                                   shared_at, updated_at) VALUES ('session', 'x', ?, ?, 1, 1)"
-                                row))
+                (rsr/agent-jump-test--seed "session" "x" (car row) (cadr row) nil 1))
               (with-current-buffer dashboard
                 (rsr/agent-sessions-mode)
                 (cl-letf (((symbol-function 'rsr/agent-sessions--live-entries)
@@ -1273,14 +1316,14 @@ one is the one a vertical UI preselects."
 (ert-deftest rsr/agent-jump-folder-delete-takes-its-attachments ()
   (rsr/agent-jump-test--with-db
     (let* ((w "/tmp/jump-w/")
-           (f (rsr/agent-sessions--folder-create "F" w))
-           (count "SELECT COUNT(*) FROM shared_links WHERE owner_kind = 'folder' AND owner_key = ?"))
+           (f (rsr/agent-sessions--folder-create "F" (rsr/agent-workspace--for-home w)))
+           (count "SELECT COUNT(*) FROM attachments WHERE owner_kind = 'folder' AND owner_key = ?"))
       (dolist (url '("https://a.example/" "https://b.example/"))
         (rsr/agent-jump--attach "folder" (number-to-string (plist-get f :id)) "other" url nil))
       (rsr/agent-sessions--folder-delete f)
       (should (= 0 (caar (sqlite-select (rsr/agent-sessions--db) count
                                         (list (number-to-string (plist-get f :id)))))))
-      (let ((g (rsr/agent-sessions--folder-create "G" w)))
+      (let ((g (rsr/agent-sessions--folder-create "G" (rsr/agent-workspace--for-home w))))
         (should-not (rsr/agent-jump--rows "folder" (list (number-to-string (plist-get g :id)))))))))
 
 ;;; agent-jump-test.el ends here

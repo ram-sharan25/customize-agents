@@ -310,7 +310,8 @@ BATCH is the plist (:left :done :failures) its steps share."
 TITLE, the one its session log kept, becomes an override as for a resumed
 agent; without it, LOST's title labels BUF until its program sets one.  The
 note, workflow state, links and files kept under the old terminal id move
-to BUF's."
+to BUF's: the member row and attachments of a shell were under the lost
+terminal's owner (\"keel:ID\") or its old terminal id."
   (with-current-buffer buf
     (if title
         (setq-local rsr/agent-session-title-override title)
@@ -320,8 +321,12 @@ to BUF's."
          (old-id (plist-get lost :id))
          (keys (list (list "session" new-id) (list "session" old-id))))
     (when (and new-id old-id (not (equal new-id old-id)))
-      (rsr/agent-sessions--files-collapse keys)
-      (rsr/agent-sessions--links-collapse keys)
+      (let ((new-key (rsr/agent-workspace--session-key
+                      (or (gethash new-id rsr/agent-sessions) (list :buffer buf)))))
+        (dolist (old-key (delq nil (list (and (plist-get lost :owner-id)
+                                              (concat "keel:" (plist-get lost :owner-id)))
+                                         old-id)))
+          (rsr/agent-sessions--rekey-session old-key new-key)))
       (rsr/agent-sessions--shared-paths-invalidate)
       (let ((note (cdr (rsr/agent-sessions--note-find keys)))
             (state (seq-some (lambda (k) (gethash k (rsr/agent-sessions--states-table)))

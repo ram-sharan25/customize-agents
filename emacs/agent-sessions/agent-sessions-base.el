@@ -458,6 +458,49 @@ The name recorded in its git config when it is laid out as REPO/<branch>/
   (or (rsr/agent-sessions--recorded-repo-name root)
       (file-name-nondirectory (directory-file-name root))))
 
+(defun rsr/agent-sessions--workspace-name-variant (name home)
+  "NAME told apart by the folder HOME sits in: \"NAME (PARENT)\".
+For a repo laid out as REPO/<branch>/ the folder named NAME is HOME's parent,
+so the one above that is used; otherwise HOME's own parent."
+  (let* ((parent (file-name-directory (directory-file-name home)))
+         (above (if (equal (file-name-nondirectory (directory-file-name parent)) name)
+                    (file-name-directory (directory-file-name parent))
+                  parent)))
+    (format "%s (%s)" name (or (and above (file-name-nondirectory (directory-file-name above)))
+                               home))))
+
+(defun rsr/agent-sessions--canonical-target (target)
+  "TARGET, an Org link, with a `file:' path in its one canonical spelling.
+The path is expanded (`~' too) and made a true name, with a trailing slash
+for a directory, keeping any `::' search part; a remote path is left as
+given, since resolving it would connect to its host.  Other links are
+returned unchanged.  Two spellings of one path give one attachment."
+  (if (not (string-prefix-p "file:" target))
+      target
+    (let* ((split (string-search "::" target 5))
+           (path (substring target 5 split))
+           (search (and split (substring target split)))
+           (expanded (expand-file-name path)))
+      (if (file-remote-p expanded)
+          target
+        (let ((true (file-truename expanded)))
+          (concat "file:"
+                  (if (or (directory-name-p expanded) (file-directory-p true))
+                      (file-name-as-directory true)
+                    true)
+                  search))))))
+
+(defun rsr/agent-sessions--checkout-kind (dir)
+  "`codebase' when DIR is a main checkout's root, `worktree' when a linked
+worktree's, else nil.  Read from `.git', like `rsr/agent-sessions--checkout'."
+  (when-let* ((dir (and dir (rsr/agent-sessions--canonical-path dir)))
+              (checkout (and (file-directory-p dir) (rsr/agent-sessions--checkout dir))))
+    (when (equal dir (rsr/agent-sessions--canonical-path (nth 2 checkout)))
+      (if (equal (rsr/agent-sessions--canonical-path (nth 2 checkout))
+                 (rsr/agent-sessions--canonical-path (nth 3 checkout)))
+          'codebase
+        'worktree))))
+
 (defun rsr/agent-session--repo-info (dir)
   "Return session repo/worktree info for the git repo containing DIR.
 The plist has :repo NAME, :repo-root ROOT (the main worktree's directory),

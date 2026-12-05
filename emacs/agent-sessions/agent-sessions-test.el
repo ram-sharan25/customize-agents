@@ -18,7 +18,11 @@
           (rsr/agent-sessions--db nil)
           (rsr/agent-sessions--shared-files nil)
           (rsr/agent-sessions--shared-paths nil)
-          (rsr/agent-sessions--shared-links nil))
+          (rsr/agent-sessions--shared-links nil)
+          (rsr/agent-sessions--registered-folders nil)
+          (rsr/agent-sessions--folders-loaded-p nil)
+          (rsr/agent-sessions--folders nil)
+          (rsr/agent-sessions--folder-assignments nil))
      (unwind-protect
          (progn ,@body)
        (when (sqlitep rsr/agent-sessions--db)
@@ -1228,7 +1232,8 @@ drops, so the list is rebuilt here from `aw-ignored-p' alone."
 
 (ert-deftest rsr/agent-sessions-share-file-keeps-latest-two-submissions ()
   (rsr/agent-sessions-test--with-temp-db
-    (let* ((source (make-temp-file "agent-shared-file-" nil ".md"))
+    ;; A sent file is stored under its one canonical spelling, its true name.
+    (let* ((source (file-truename (make-temp-file "agent-shared-file-" nil ".md")))
            (session (list :agent-session-id "thread-1"))
            (key '("session" "thread-1")))
       (unwind-protect
@@ -1268,8 +1273,10 @@ drops, so the list is rebuilt here from `aw-ignored-p' alone."
         (delete-file source)))))
 
 (ert-deftest rsr/agent-sessions-file-snapshots-follow-durable-session-id ()
+  "The versions saved before the agent id was known stay with the file.
+The row moves to the durable id and keeps pointing at them."
   (rsr/agent-sessions-test--with-temp-db
-    (let ((source (make-temp-file "agent-shared-file-"))
+    (let ((source (file-truename (make-temp-file "agent-shared-file-")))
           (buffer (generate-new-buffer "agent-snapshot-terminal")))
       (unwind-protect
           (let ((terminal-session (list :buffer buffer)))
@@ -1278,10 +1285,14 @@ drops, so the list is rebuilt here from `aw-ignored-p' alone."
             (rsr/agent-sessions-test--write-file source "after id\n")
             (let* ((durable-session
                     (list :buffer buffer :agent-session-id "thread-2"))
-                   (durable-key '("session" "thread-2")))
-              (rsr/agent-sessions--share-file durable-session source nil)
+                   (file (progn (rsr/agent-sessions--share-file durable-session source nil)
+                                (car (rsr/agent-sessions--session-files durable-session)))))
+              (should (equal (list file)
+                             (gethash '("session" "thread-2")
+                                      (rsr/agent-sessions--shared-files-table))))
               (let ((snapshot (rsr/agent-sessions--file-snapshot-row
-                               (list durable-key) source)))
+                               (list (plist-get file :snapshot-key))
+                               (plist-get file :snapshot-path))))
                 (should (equal "before id\n"
                                (with-temp-buffer
                                  (insert-file-contents
@@ -1293,13 +1304,46 @@ drops, so the list is rebuilt here from `aw-ignored-p' alone."
                                   (plist-get snapshot :current-path))
                                  (buffer-string)))))
               (should
-               (equal '((0))
+               (equal '((1))
                       (sqlite-select
                        (rsr/agent-sessions--db)
-                       "SELECT COUNT(*) FROM shared_file_snapshots
-                         WHERE kind = 'session' AND key = ?"
-                       (list (buffer-name buffer)))))))
+                       "SELECT COUNT(*) FROM shared_file_snapshots")))))
         (kill-buffer buffer)
+        (delete-file source)))))
+
+;; Through the attachments store: a sent file is an inbox row of the session.
+
+(ert-deftest rsr/agent-sessions-k-on-a-file-row-detaches-its-inbox-row ()
+  "`k' on a sent file's row removes its inbox row and leaves the file."
+  (rsr/agent-sessions-test--with-temp-db
+    (let ((source (file-truename (make-temp-file "agent-detach-" nil ".md")))
+          (terminal (generate-new-buffer " *detach-terminal*"))
+          (dashboard (generate-new-buffer " *detach-dashboard*")))
+      (unwind-protect
+          (let ((session (list :buffer terminal :agent-session-id "thread-9"
+                               :agent-type "claude" :status 'stopped)))
+            (with-current-buffer terminal (setq-local rsr/agent-session-id "t-9"))
+            (puthash "t-9" session rsr/agent-sessions)
+            (rsr/agent-sessions--share-file session source "review")
+            (should (equal '((1)) (sqlite-select (rsr/agent-sessions--db)
+                                                 "SELECT COUNT(*) FROM attachments
+                                                   WHERE category = 'inbox'")))
+            (with-current-buffer dashboard
+              (rsr/agent-sessions-mode)
+              (cl-letf (((symbol-function 'rsr/agent-sessions--live-entries)
+                         (lambda () (list (list :id "t-9" :session session :title "T"))))
+                        ((symbol-function 'message) #'ignore))
+                (rsr/agent-sessions--refresh)
+                (goto-char (point-min))
+                (search-forward (file-name-nondirectory source))
+                (rsr/agent-sessions-kill)))
+            (should (equal '((0)) (sqlite-select (rsr/agent-sessions--db)
+                                                 "SELECT COUNT(*) FROM attachments")))
+            (should-not (rsr/agent-sessions--session-files session))
+            (should (file-exists-p source)))
+        (remhash "t-9" rsr/agent-sessions)
+        (kill-buffer terminal)
+        (kill-buffer dashboard)
         (delete-file source)))))
 
 ;; Briefs piled up under a reused buffer name
@@ -1330,7 +1374,7 @@ must not see each other's files."
 (ert-deftest rsr/agent-sessions-adopt-agent-id-moves-terminal-keyed-data ()
   "Learning the agent id moves files, links, note and state onto it at once."
   (rsr/agent-sessions-test--with-temp-db
-    (let ((source (make-temp-file "agent-brief-"))
+    (let ((source (file-truename (make-temp-file "agent-brief-")))
           (buffer (generate-new-buffer "implement-plan-keel"))
           (rsr/agent-sessions--notes nil)
           (rsr/agent-sessions--states nil))
@@ -1359,10 +1403,10 @@ must not see each other's files."
              (equal 0
               (caar (sqlite-select
                     (rsr/agent-sessions--db)
-                    "SELECT (SELECT COUNT(*) FROM shared_files WHERE key = 't-1')
+                    "SELECT (SELECT COUNT(*) FROM attachments WHERE owner_key = 't-1')
                           + (SELECT COUNT(*) FROM notes WHERE key = 't-1')
                           + (SELECT COUNT(*) FROM session_states WHERE key = 't-1')
-                          + (SELECT COUNT(*) FROM shared_links WHERE owner_key = 't-1')")))))
+                          + (SELECT COUNT(*) FROM members WHERE key = 't-1')")))))
         (kill-buffer buffer)
         (delete-file source)))))
 
@@ -1505,10 +1549,10 @@ must not see each other's files."
       (should (equal '((2))
                      (sqlite-select
                       (rsr/agent-sessions--db)
-                      "SELECT COUNT(*) FROM shared_links
+                      "SELECT COUNT(*) FROM attachments
                         WHERE owner_kind = 'session'
                           AND owner_key = 'thread-1'
-                          AND link_kind = 'linear'")))
+                          AND kind = 'issue'")))
       (should (rsr/agent-sessions--detach-link
                session "https://linear.app/issue/EX-2"))
       (should (= 3 (length (rsr/agent-sessions--session-links session))))
@@ -1516,27 +1560,50 @@ must not see each other's files."
                          :visited-at)))))
 
 (ert-deftest rsr/agent-sessions-shared-links-migrate-old-key ()
+  "Schema 2 made links one row per URL, keeping each one's visit.
+The step runs on a schema-1 database without the changeover to 4, which is
+`rsr/agent-workspace-changeover-*'s to test."
   (rsr/agent-sessions-test--with-temp-db
-    (let ((db (rsr/agent-sessions--db)))
-      (sqlite-execute db "DROP TABLE shared_links")
-      (sqlite-execute db "CREATE TABLE shared_links (
-        owner_kind TEXT NOT NULL, owner_key TEXT NOT NULL,
-        link_kind TEXT NOT NULL, url TEXT NOT NULL, label TEXT,
-        shared_at INTEGER NOT NULL, updated_at INTEGER NOT NULL,
-        visited_at INTEGER, PRIMARY KEY (owner_kind, owner_key, link_kind))")
-      (sqlite-execute db "INSERT INTO shared_links VALUES
-        ('session', 'thread-1', 'linear', 'https://linear.app/issue/EX-1',
-         'EX-1', 100, 100, 101)")
-      (sqlite-execute db "UPDATE meta SET value = '1' WHERE key = 'schema_version'")
-      (rsr/agent-sessions--db-migrate db)
-      (rsr/agent-sessions--share-link
-       (list :agent-session-id "thread-1") "linear"
-       "https://linear.app/issue/EX-2" "EX-2")
-      (should (equal '((2))
-                     (sqlite-select db "SELECT COUNT(*) FROM shared_links")))
-      (should (equal '((101))
-                     (sqlite-select db "SELECT visited_at FROM shared_links
-                       WHERE url = 'https://linear.app/issue/EX-1'"))))))
+    (let ((db (sqlite-open rsr/agent-sessions-db-file)))
+      (unwind-protect
+          (progn
+            (dolist (statement
+                     '("CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)"
+                       "INSERT INTO meta VALUES ('schema_version', '1')"
+                       "CREATE TABLE shared_links (
+                          owner_kind TEXT NOT NULL, owner_key TEXT NOT NULL,
+                          link_kind TEXT NOT NULL, url TEXT NOT NULL, label TEXT,
+                          shared_at INTEGER NOT NULL, updated_at INTEGER NOT NULL,
+                          visited_at INTEGER, PRIMARY KEY (owner_kind, owner_key, link_kind))"
+                       "INSERT INTO shared_links VALUES
+                          ('session', 'thread-1', 'linear', 'https://linear.app/issue/EX-1',
+                           'EX-1', 100, 100, 101)"
+                       "CREATE TABLE order_entries (
+                          kind TEXT NOT NULL, scope_repo TEXT NOT NULL DEFAULT '',
+                          scope_worktree TEXT NOT NULL DEFAULT '', member TEXT NOT NULL,
+                          position INTEGER NOT NULL,
+                          PRIMARY KEY (kind, scope_repo, scope_worktree, member))"
+                       "INSERT INTO order_entries VALUES ('links', 'thread-1', '', 'linear', 0)"
+                       "CREATE TABLE folders (id INTEGER PRIMARY KEY,
+                          name TEXT NOT NULL UNIQUE COLLATE NOCASE)"
+                       "CREATE TABLE session_folders (agent_sid TEXT PRIMARY KEY,
+                          folder_id INTEGER NOT NULL)"
+                       "CREATE TABLE sessions (id INTEGER PRIMARY KEY, agent_sid TEXT, repo TEXT)"))
+              (sqlite-execute db statement))
+            (rsr/agent-sessions--db-migrate db)
+            (should (equal "3" (rsr/agent-sessions--meta-get db "schema_version")))
+            (sqlite-execute db "INSERT INTO shared_links VALUES
+              ('session', 'thread-1', 'linear', 'https://linear.app/issue/EX-2',
+               'EX-2', 200, 200, NULL)")
+            (should (equal '((2))
+                           (sqlite-select db "SELECT COUNT(*) FROM shared_links")))
+            (should (equal '((101))
+                           (sqlite-select db "SELECT visited_at FROM shared_links
+                             WHERE url = 'https://linear.app/issue/EX-1'")))
+            ;; The manual order named the kind; it names the URL now.
+            (should (equal '(("https://linear.app/issue/EX-1"))
+                           (sqlite-select db "SELECT member FROM order_entries"))))
+        (sqlite-close db)))))
 
 (ert-deftest rsr/agent-sessions-reap-spares-live-emacs ()
   (rsr/agent-sessions-test--with-temp-db

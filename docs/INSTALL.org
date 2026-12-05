@@ -295,5 +295,5 @@ Restarting Emacs does not end the terminals: they are picked up again (see [[fil
    done
    #+end_src
 4. Remove =~/.customize-agents= (the checkout link and your =config=).  Your plans directory is yours; it stays.
-5. Optional: delete the dashboard's records, =~/.emacs.d/agent-sessions.db= (notes, order, session log, mail, folders), and the held-events folder =~/.emacs.d/agent-sessions-spool/=.  Both are under =user-emacs-directory=.
+5. Optional: delete the dashboard's records, =~/.emacs.d/agent-sessions.db= (notes, order, session log, mail, workspaces, folders, attachments), any copies the change to workspaces made beside it (=agent-sessions.db.v3-<time>.bak=), and the held-events folder =~/.emacs.d/agent-sessions-spool/=.  All are under =user-emacs-directory=.
 6. To remove keel as well, follow its =docs/INSTALL.md=, "Uninstalling".  That ends every terminal it holds.
