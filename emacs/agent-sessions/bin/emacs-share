@@ -2,18 +2,29 @@
 # Hand a file, an external work link, or a workflow state to the human through
 # agent-sessions.
 #
+#   emacs-share attach KIND TARGET [LABEL] [--to TERMINAL-ID]
+#   emacs-share history
 #   emacs-share file [--to TERMINAL-ID] FILE [DESCRIPTION]
-#   emacs-share link linear|pr URL [LABEL]
+#   emacs-share link linear|pr URL [LABEL] [--to TERMINAL-ID]
 #   emacs-share state STATE|--clear
 #   emacs-share folder plans|code PATH
-#   emacs-share history
 #
 # `history' prints what earlier workspaces of this session's workspace's name
 # held, oldest first, one tab-separated line per thing:
 # ENDED, OWNER, KIND, LABEL, TARGET; and "ENDED<TAB>folder NAME" per folder.
 # It prints "No history" when there is none.
 #
-# `file --to ID' attaches the file to another session's row instead of this
+# `attach' is the one verb: it attaches TARGET, a thing of KIND (plan,
+# codebase, worktree, agent, terminal, agenda, note, issue, pr, file or
+# other), to this session.  A thing you attach is a plain attachment, never
+# unread.  With `--to ID' it is an unread inbox item of that session instead
+# (a file has its versions kept): what an agent sends is inbox, what it
+# records is an attachment.  `file', `link' and `folder' are the older
+# spellings and keep their output: `file' is always inbox (the hand-over
+# verb), `link' attaches `linear' (an issue) or `pr', `folder plans' a plan
+# and `folder code' a codebase, a worktree or a file by the directory.
+#
+# `file --to ID' sends the file to another session's row instead of this
 # one's: an exploration child hands its summary to the parent that opened it
 # (ID is in $EMACS_AGENT_PARENT there).
 #
@@ -32,11 +43,12 @@ usage() {
   if [ "$program" = "emacs-share-file" ]; then
     echo "Usage: emacs-share-file FILE [DESCRIPTION]"
   else
-    echo "Usage: emacs-share file [--to TERMINAL-ID] FILE [DESCRIPTION]"
-    echo "       emacs-share link linear|pr URL [LABEL]"
+    echo "Usage: emacs-share attach KIND TARGET [LABEL] [--to TERMINAL-ID]"
+    echo "       emacs-share history"
+    echo "       emacs-share file [--to TERMINAL-ID] FILE [DESCRIPTION]"
+    echo "       emacs-share link linear|pr URL [LABEL] [--to TERMINAL-ID]"
     echo "       emacs-share state STATE|--clear"
     echo "       emacs-share folder plans|code PATH"
-    echo "       emacs-share history"
   fi
 }
 
@@ -66,6 +78,45 @@ call() {
   share_reply=$("$emacsclient" -e "$1" 2>&1) ||
     die "could not reach Emacs: $share_reply"
   unquote "$share_reply"
+}
+
+# Absolutize without depending on realpath/readlink -f, which differ across
+# platforms: the physical directory, then the name as given.  (A directory
+# keeps no trailing slash here; Emacs canonicalizes it.)
+absolute_path() {
+  if [ -d "$1" ]; then
+    (cd -- "$1" 2>/dev/null && pwd -P) || die "cannot resolve: $1"
+  else
+    file_dir=$(dirname -- "$1")
+    absolute_dir=$(cd -- "$file_dir" 2>/dev/null && pwd -P) ||
+      die "cannot resolve directory of: $1"
+    case "$absolute_dir" in
+      */) printf '%s%s\n' "$absolute_dir" "$(basename -- "$1")" ;;
+      *)  printf '%s/%s\n' "$absolute_dir" "$(basename -- "$1")" ;;
+    esac
+  fi
+}
+
+# The rest of `link' and `attach': an optional LABEL and a `--to ID', in
+# either order.  Sets label, to and share_sid, the durable id to pass: this
+# process's own (Codex) unless the thing goes to another session, which it
+# must not redirect back to the sender.
+take_label_and_to() {
+  message=$1; shift
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --to)
+        to=${2:-}
+        [ -n "$to" ] || die "--to needs a terminal id"
+        shift 2 ;;
+      *)
+        [ -z "$label" ] || die "$message"
+        label=$1
+        shift ;;
+    esac
+  done
+  share_sid=$agent_session_id
+  [ -z "$to" ] || share_sid=""
 }
 
 if [ "$program" = "emacs-share-file" ]; then
@@ -100,19 +151,11 @@ case "$mode" in
     target=${to:-${EMACS_AGENT_SESSION_ID:-}}
     [ -z "$to" ] || agent_session_id=""
 
-    # Absolutize without depending on realpath/readlink -f, which differ
-    # across platforms.  The dashboard outlives the caller's working directory.
-    file_dir=$(dirname -- "$file")
-    file_base=$(basename -- "$file")
-    absolute_dir=$(cd -- "$file_dir" 2>/dev/null && pwd -P) ||
-      die "cannot resolve directory of: $file"
-    case "$absolute_dir" in
-      */) absolute_path="$absolute_dir$file_base" ;;
-      *)  absolute_path="$absolute_dir/$file_base" ;;
-    esac
+    # The dashboard outlives the caller's working directory.
+    absolute=$(absolute_path "$file") || exit 1
 
     need_session
-    output=$(call "(rsr/agent-sessions-share-file \"$(esc "$target")\" \"$(esc "$absolute_path")\" \"$(esc "$label")\" \"$(esc "$agent_session_id")\")")
+    output=$(call "(rsr/agent-sessions-share-file \"$(esc "$target")\" \"$(esc "$absolute")\" \"$(esc "$label")\" \"$(esc "$agent_session_id")\")")
     case "$output" in
       Shared*) printf '%s\n' "$output" ;;
       *) die "$output" ;;
@@ -134,16 +177,56 @@ case "$mode" in
 
   link)
     [ $# -ge 2 ] || { usage >&2; exit 2; }
-    [ $# -le 3 ] || die "link accepts KIND, URL, and an optional LABEL"
     kind=$1
     url=$2
-    label=${3:-}
+    shift 2
+    label=""
+    to=""
+    take_label_and_to "link accepts KIND, URL, an optional LABEL and --to ID" "$@"
 
     need_session
-    output=$(call "(rsr/agent-sessions-share-link \"$(esc "$EMACS_AGENT_SESSION_ID")\" \"$(esc "$kind")\" \"$(esc "$url")\" \"$(esc "$label")\" \"$(esc "$agent_session_id")\")")
+    output=$(call "(rsr/agent-sessions-share-link \"$(esc "$EMACS_AGENT_SESSION_ID")\" \"$(esc "$kind")\" \"$(esc "$url")\" \"$(esc "$label")\" \"$(esc "$share_sid")\" \"$(esc "$to")\")")
     case "$output" in
       Linked*) printf '%s\n' "$output" ;;
       *) die "$output" ;;
+    esac
+    ;;
+
+  attach)
+    [ $# -ge 2 ] || { usage >&2; exit 2; }
+    kind=$1
+    target=$2
+    shift 2
+    label=""
+    to=""
+    take_label_and_to "attach accepts KIND, TARGET, an optional LABEL and --to ID" "$@"
+    # The kinds that name something on disk: made absolute here, since the
+    # dashboard outlives the caller's working directory.
+    case "$kind" in
+      plan|plans|codebase|worktree|file|agenda|note|code)
+        path_part=${target#file:}
+        search=""
+        case "$path_part" in *::*) search="::${path_part#*::}"; path_part=${path_part%%::*} ;; esac
+        [ -e "$path_part" ] || die "no such file: $path_part"
+        absolute=$(absolute_path "$path_part") || exit 1
+        target="$absolute$search" ;;
+    esac
+
+    need_session
+    output=$(call "(rsr/agent-sessions-share-attach \"$(esc "$EMACS_AGENT_SESSION_ID")\" \"$(esc "$kind")\" \"$(esc "$target")\" \"$(esc "$label")\" \"$(esc "$share_sid")\" \"$(esc "$to")\")")
+    case "$output" in
+      Attached*) printf '%s\n' "$output" ;;
+      *) die "$output" ;;
+    esac
+    ;;
+
+  history)
+    [ $# -eq 0 ] || { usage >&2; exit 2; }
+    need_session
+    output=$(call "(rsr/agent-sessions-share-history \"$(esc "$EMACS_AGENT_SESSION_ID")\" \"$(esc "$agent_session_id")\")")
+    case "$output" in
+      "No Emacs "*) die "$output" ;;
+      *) printf '%s\n' "$output" ;;
     esac
     ;;
 
@@ -158,17 +241,6 @@ case "$mode" in
     case "$output" in
       Folder*) printf '%s\n' "$output" ;;
       *) die "$output" ;;
-    esac
-    ;;
-
-  history)
-    [ $# -eq 0 ] || { usage >&2; exit 2; }
-
-    need_session
-    output=$(call "(rsr/agent-sessions-share-history \"$(esc "$EMACS_AGENT_SESSION_ID")\" \"$(esc "$agent_session_id")\")")
-    case "$output" in
-      "No Emacs"*) die "$output" ;;
-      *) printf '%s\n' "$output" ;;
     esac
     ;;
 

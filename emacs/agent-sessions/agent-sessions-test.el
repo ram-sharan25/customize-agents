@@ -1562,7 +1562,7 @@ must not see each other's files."
                 (durable '("session" "uuid-1")))
             (with-current-buffer buffer (setq-local rsr/agent-session-id "t-1"))
             (rsr/agent-sessions--share-file bare source "brief")
-            (rsr/agent-sessions--share-link bare "url" "https://example.com" "pr")
+            (rsr/agent-sessions-test--share-link bare "url" "https://example.com" "pr")
             (rsr/agent-sessions--note-set
              (rsr/agent-sessions--session-note-keys bare) "a note")
             (rsr/agent-sessions--state-set
@@ -1696,26 +1696,35 @@ must not see each other's files."
       (rsr/agent-sessions-submission-diff-or-detach-parent)
       (should (eq action 'detach)))))
 
+(defun rsr/agent-sessions-test--share-link (session kind url label)
+  "Attach URL of KIND (\"linear\", \"pr\" …) to SESSION as `emacs-share link'
+does, and return its row's plist from the links table."
+  (let ((id (rsr/agent-sessions--attach-to
+             session (if (equal kind "linear") 'issue (intern kind)) url label nil)))
+    (seq-find (lambda (link) (eql id (plist-get link :id)))
+              (gethash (list "session" (rsr/agent-workspace--session-key session))
+                       (rsr/agent-sessions--shared-links-table)))))
+
 (ert-deftest rsr/agent-sessions-shared-links-allow-multiple-per-kind ()
   (rsr/agent-sessions-test--with-temp-db
     (let* ((session (list :agent-session-id "thread-1"))
-           (first (rsr/agent-sessions--share-link
+           (first (rsr/agent-sessions-test--share-link
                    session "linear" "https://linear.app/issue/EX-1" "EX-1"))
            (shared-at (plist-get first :shared-at)))
       (should-not (plist-get first :visited-at))
       (should (rsr/agent-sessions--set-link-visited
                (lambda (link) (equal (plist-get link :url)
                                      "https://linear.app/issue/EX-1")) t))
-      (let ((same (rsr/agent-sessions--share-link
+      (let ((same (rsr/agent-sessions-test--share-link
                    session "linear" "https://linear.app/issue/EX-1" "EX-1")))
         (should (plist-get same :visited-at))
         (should (= shared-at (plist-get same :shared-at))))
-      (let ((second (rsr/agent-sessions--share-link
+      (let ((second (rsr/agent-sessions-test--share-link
                      session "linear" "https://linear.app/issue/EX-2" "EX-2")))
         (should-not (plist-get second :visited-at)))
-      (rsr/agent-sessions--share-link
+      (rsr/agent-sessions-test--share-link
        session "pr" "https://github.com/org/repo/pull/1" "PR 1")
-      (rsr/agent-sessions--share-link
+      (rsr/agent-sessions-test--share-link
        session "pr" "https://github.com/org/repo/pull/2" "PR 2")
       (should (= 4 (length (rsr/agent-sessions--session-links session))))
       (should (equal '("EX-1" "EX-2" "PR 1" "PR 2")
@@ -2959,6 +2968,155 @@ Each payload is camelCase with no event name, as agy sends it."
                          (get-buffer rsr/agent-sessions-buffer-name)
                          (get-buffer "*agent-sessions: working*")))
           (when (buffer-live-p b) (kill-buffer b)))))))
+
+;;;; emacs-share through the attachments core
+
+(defmacro rsr/agent-sessions-test--with-share-sessions (sessions &rest body)
+  "Run BODY with SESSIONS, an alist of terminal id to session plist, resolvable.
+Both the terminal id and the plist's :agent-session-id find its session."
+  (declare (indent 1) (debug t))
+  `(cl-letf (((symbol-function 'rsr/agent-sessions--session-for-id)
+              (lambda (id) (cdr (assoc id ,sessions))))
+             ((symbol-function 'rsr/agent-sessions--session-for-agent-id)
+              (lambda (id) (cdr (seq-find (lambda (s) (equal id (plist-get (cdr s) :agent-session-id)))
+                                          ,sessions))))
+             ((symbol-function 'rsr/agent-sessions--refresh-if-visible) #'ignore))
+     ,@body))
+
+(defun rsr/agent-sessions-test--attachments (key)
+  "Rows (KIND TARGET LABEL CATEGORY READ-AT) of session KEY, by target."
+  (sqlite-select (rsr/agent-sessions--db)
+                 "SELECT kind, target, label, category, read_at FROM attachments
+                   WHERE owner_kind = 'session' AND owner_key = ? ORDER BY target"
+                 (list key)))
+
+(ert-deftest rsr/agent-sessions-share-attach-folder-plans-is-a-plan-attachment ()
+  "`emacs-share folder plans P' is a `plan' attachment, not unread."
+  (rsr/agent-sessions-test--with-temp-db
+    (let ((plans (file-name-as-directory (file-truename (make-temp-file "share-plans-" t))))
+          (sessions (list (cons "t1" (list :agent-session-id "thread-1")))))
+      (rsr/agent-sessions-test--with-share-sessions sessions
+        (should (equal (format "Folder plans: %s" plans)
+                       (rsr/agent-sessions-share-folder "t1" "plans" plans))))
+      (should (equal (list (list "plan" (concat "file:" plans) nil "attachment" nil))
+                     (rsr/agent-sessions-test--attachments "thread-1"))))))
+
+(ert-deftest rsr/agent-sessions-share-attach-link-linear-is-an-issue ()
+  (rsr/agent-sessions-test--with-temp-db
+    (let ((sessions (list (cons "t1" (list :agent-session-id "thread-1")))))
+      (rsr/agent-sessions-test--with-share-sessions sessions
+        (should (equal "Linked linear: https://linear.app/x/issue/A-1"
+                       (rsr/agent-sessions-share-link
+                        "t1" "linear" "https://linear.app/x/issue/A-1" "A-1"))))
+      (should (equal '(("issue" "https://linear.app/x/issue/A-1" "A-1" "attachment" nil))
+                     (rsr/agent-sessions-test--attachments "thread-1"))))))
+
+(ert-deftest rsr/agent-sessions-share-attach-link-to-is-unread-on-the-receiver ()
+  "`link pr URL --to T' is an unread inbox row on T, with no snapshot."
+  (rsr/agent-sessions-test--with-temp-db
+    (let ((sessions (list (cons "sender" (list :agent-session-id "sender-thread"))
+                          (cons "t2" (list :agent-session-id "receiver-thread")))))
+      (rsr/agent-sessions-test--with-share-sessions sessions
+        (should (string-prefix-p
+                 "Linked pr:"
+                 (rsr/agent-sessions-share-link "sender" "pr" "https://x/pull/1" "PR" "sender-thread" "t2"))))
+      (should-not (rsr/agent-sessions-test--attachments "sender-thread"))
+      (should (equal '(("pr" "https://x/pull/1" "PR" "inbox" nil))
+                     (rsr/agent-sessions-test--attachments "receiver-thread")))
+      (should-not (caar (sqlite-select (rsr/agent-sessions--db)
+                                       "SELECT snapshot_key FROM attachments"))))))
+
+(ert-deftest rsr/agent-sessions-share-attach-file-to-is-unread-with-a-snapshot ()
+  "`attach file F --to T' is an unread inbox row on T whose versions are kept."
+  (rsr/agent-sessions-test--with-temp-db
+    (let ((source (file-truename (make-temp-file "share-attach-" nil ".md")))
+          (sessions (list (cons "sender" (list :agent-session-id "sender-thread"))
+                          (cons "t2" (list :agent-session-id "receiver-thread")))))
+      (unwind-protect
+          (rsr/agent-sessions-test--with-share-sessions sessions
+            (rsr/agent-sessions-test--write-file source "v1\n")
+            (should (equal (format "Attached file: file:%s" source)
+                           (rsr/agent-sessions-share-attach
+                            "sender" "file" source "notes" "sender-thread" "t2")))
+            (should-not (rsr/agent-sessions-test--attachments "sender-thread"))
+            (should (equal (list (list "file" (concat "file:" source) "notes" "inbox" nil))
+                           (rsr/agent-sessions-test--attachments "receiver-thread")))
+            (let ((snapshot (rsr/agent-sessions--file-snapshot-row
+                             (list (list "session" "receiver-thread")) source)))
+              (should (equal "v1\n" (with-temp-buffer
+                                      (insert-file-contents (plist-get snapshot :current-path))
+                                      (buffer-string))))))
+        (delete-file source)))))
+
+(ert-deftest rsr/agent-sessions-share-attach-file-without-to-is-an-attachment ()
+  "`attach file F' without --to is a plain attachment of the caller, never
+unread; `emacs-share file F' (the wrapper) stays an unread inbox row."
+  (rsr/agent-sessions-test--with-temp-db
+    (let ((source (file-truename (make-temp-file "share-attach-" nil ".md")))
+          (other (file-truename (make-temp-file "share-inbox-" nil ".md")))
+          (sessions (list (cons "t1" (list :agent-session-id "thread-1")))))
+      (unwind-protect
+          (rsr/agent-sessions-test--with-share-sessions sessions
+            (should (string-prefix-p "Attached file:"
+                                     (rsr/agent-sessions-share-attach "t1" "file" source "" "")))
+            (should (string-prefix-p "Shared " (rsr/agent-sessions-share-file "t1" other "why")))
+            (should (equal (sort (list (list "file" (concat "file:" source) nil "attachment" nil)
+                                       (list "file" (concat "file:" other) "why" "inbox" nil))
+                                 (lambda (a b) (string< (cadr a) (cadr b))))
+                           (rsr/agent-sessions-test--attachments "thread-1")))
+            ;; Only the inbox one has versions.
+            (should (equal '((1))
+                           (sqlite-select (rsr/agent-sessions--db)
+                                          "SELECT COUNT(*) FROM shared_file_snapshots"))))
+        (delete-file source) (delete-file other)))))
+
+(ert-deftest rsr/agent-sessions-share-attach-two-spellings-are-one-row ()
+  "The same plan folder as `~/…' and by its true name is one row."
+  (rsr/agent-sessions-test--with-temp-db
+    (let* ((home (file-name-as-directory (file-truename (make-temp-file "share-home-" t))))
+           (process-environment (cons (concat "HOME=" home) process-environment))
+           (plans (expand-file-name "Plans/task" home))
+           (sessions (list (cons "t1" (list :agent-session-id "thread-1")))))
+      (make-directory plans t)
+      (rsr/agent-sessions-test--with-share-sessions sessions
+        (rsr/agent-sessions-share-folder "t1" "plans" "~/Plans/task")
+        (rsr/agent-sessions-share-folder "t1" "plans" plans)
+        (rsr/agent-sessions-share-attach "t1" "plan" (concat "file:" plans "/") "" ""))
+      (should (equal (list (list "plan" (concat "file:" plans "/") nil "attachment" nil))
+                     (rsr/agent-sessions-test--attachments "thread-1"))))))
+
+(ert-deftest rsr/agent-sessions-share-attach-code-follows-the-directory ()
+  "`folder code D' is a `codebase' at a checkout's root and a `file' elsewhere."
+  (rsr/agent-sessions-test--with-temp-db
+    (rsr/agent-sessions-test--with-git-repo repo
+      (let ((plain (file-name-as-directory (file-truename (make-temp-file "share-code-" t))))
+            (repo (file-truename repo))
+            (sessions (list (cons "t1" (list :agent-session-id "thread-1")))))
+        (rsr/agent-sessions-test--with-share-sessions sessions
+          (rsr/agent-sessions-share-folder "t1" "code" repo)
+          (rsr/agent-sessions-share-folder "t1" "code" plain))
+        (should (equal (sort (list (list "codebase" (concat "file:" repo))
+                                   (list "file" (concat "file:" plain)))
+                             (lambda (a b) (string< (cadr a) (cadr b))))
+                       (mapcar (lambda (r) (list (nth 0 r) (nth 1 r)))
+                               (rsr/agent-sessions-test--attachments "thread-1"))))))))
+
+(ert-deftest rsr/agent-sessions-share-attach-refuses-bad-input ()
+  (rsr/agent-sessions-test--with-temp-db
+    (let ((sessions (list (cons "t1" (list :agent-session-id "thread-1")))))
+      (rsr/agent-sessions-test--with-share-sessions sessions
+        (should (string-prefix-p "Unknown kind `bogus'"
+                                 (rsr/agent-sessions-share-attach "t1" "bogus" "/tmp" "" "")))
+        (should (string-prefix-p "No such file: /no/such"
+                                 (rsr/agent-sessions-share-attach "t1" "plan" "/no/such" "" "")))
+        (should (string-prefix-p "Invalid link URL"
+                                 (rsr/agent-sessions-share-attach "t1" "pr" "not a url" "" "")))
+        (should (equal "No Emacs terminal registered for session id nobody"
+                       (rsr/agent-sessions-share-attach "t1" "pr" "https://x/1" "" "" "nobody")))
+        (should (equal "No Emacs agent session registered for agent id gone"
+                       (rsr/agent-sessions-share-attach "t1" "pr" "https://x/1" "" "gone")))
+        ;; A stale sender id never redirects to the terminal id's session.
+        (should-not (rsr/agent-sessions-test--attachments "thread-1"))))))
 
 (provide 'agent-sessions-test)
 ;;; agent-sessions-test.el ends here

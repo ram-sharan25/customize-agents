@@ -918,6 +918,29 @@ that keeps the row's label and read state: since schema 4 a link is a plain
 attachment of the session (`issue` or `pr`), and attaching the same thing
 again keeps the label it has. A new URL adds a new row.
 
+**`emacs-share attach KIND TARGET [LABEL] [--to ID]` is the one verb; `file`,
+`link` and `folder` are spellings of it.** All of them end in
+`rsr/agent-sessions-share-attach`, which resolves the session (the receiver
+`--to` names, by terminal id or agent id, else the caller by the durable agent
+id before the terminal id, never falling back from an unknown agent id to the
+terminal's session), checks the kind against the registry and the target
+against the disk or as a URL, and writes one attachment through the store.
+The rule that decides unread: *what an agent records is an attachment, what it
+sends is inbox*. So `attach` and `link` without `--to` are plain attachments of
+the caller, never unread; with `--to` they are unread inbox items of the
+receiver, and a file sent that way has its versions saved. `file` is the
+hand-over verb and stays inbox with or without `--to`. The old words map to the
+new kinds: `folder plans` is a `plan`, `folder code` a `codebase` or `worktree`
+at a checkout's root (else a `file`), `link linear` an `issue`. A target is
+the canonical spelling, so `~/Plans/x` and its true name are one row. The
+shell makes a path absolute before sending it (the dashboard outlives the
+caller's directory) and never clears the durable id of the *sender* except for
+a `--to`, where it would send the thing back to the caller. `emacs-share
+history` prints the history of the caller's workspace (the Lisp side is
+`rsr/agent-sessions-share-history`). The brief
+`agent-launch --attach` puts under the new row goes through the same function
+as a plain `file` attachment labelled `brief`, since nothing was sent.
+
 `emacs-share history` prints what earlier workspaces of the caller's
 workspace name held (see "History is the list over a name's ended
 workspaces").
@@ -941,8 +964,8 @@ id otherwise — and the file is an unread inbox attachment of that member. So r
 bare shell survives `claude` starting in it, and a session brought back with
 `R` gets them back. The *caller* passes the terminal id, because that is what
 the shell environment has; `rsr/agent-sessions-share-file` and
-`rsr/agent-sessions-share-link` resolve it to a session, the same split the hook
-path makes. Like a note, a row outlives the session that owned it and nothing
+`rsr/agent-sessions-share-link` resolve it to a session (through
+`rsr/agent-sessions-share-attach`), the same split the hook path makes. Like a note, a row outlives the session that owned it and nothing
 prunes it — the same trade, for the same reason.
 
 **Re-sharing a path means "I changed it, look again", not "add it twice".**
@@ -1086,7 +1109,7 @@ the Emacs that asked. It must stay asynchronous: under `call-process` Emacs
 cannot answer the script's `emacsclient`, and both wait forever.
 
 **Registered folders are stored, never derived.** `emacs-share folder plans|code
-PATH` attaches the folder to the session (a `plan`, or a `codebase` or
+PATH` (`emacs-share attach plan|codebase|worktree|file PATH` says the same) attaches the folder to the session (a `plan`, or a `codebase` or
 `worktree` at a checkout's root) under the same durable session identity as
 notes (`--member-keys`), so a folder registered on a bare terminal survives
 the agent getting an id. Registering only adds: a folder
@@ -1242,10 +1265,13 @@ id) to the new owner's.
 **The working view shares the mode.** `rsr/agent-sessions-working-view` opens `*agent-sessions: working*` through `rsr/agent-sessions--open-buffer` with buffer-local `rsr/agent-sessions--view-filter` set to `'working`. `rsr/agent-sessions--refresh` filters `--build-tree`'s workspace nodes against `rsr/agent-workspace--working-view` and inserts `"No workspace in the working view; W on a workspace adds it\n"` when none match. `rsr/agent-sessions--refresh-if-visible` refreshes both `*Agent Sessions*` and `*agent-sessions: working*`.
 
 **The old functions are adapters until their callers move.**
-`--session-files`, `--share-file`, `--share-link`, `--register-folder`,
+`--session-files`, `--share-file`, `--register-folder`,
 `--session-folder-paths`, `--detach-*`, `--set-*visited`, the `--shared-*-table`
 caches and `--folder-for-session` keep their signatures and return shapes
-over the new store. Historical records without a terminal
+over the new store. `--share-link` is gone: the CLI's `rsr/agent-sessions-share-*`
+entry points go through `rsr/agent-sessions-share-attach` (and
+`--attach-to`, which writes the row); `--share-file` stays as the step of that
+function that saves a sent file's versions. Historical records without a terminal
 can still reach the repository adapter (`rsr/agent-workspace--ensure-member`,
 `--for-home`); starting a live terminal uses the placement rules above.
 The caches the dashboard draws from are dropped by every write to the store

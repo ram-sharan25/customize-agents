@@ -909,12 +909,11 @@ text because emacsclient's printed value is the script's only channel back."
                                   (rsr/agent-sessions--session-short-label parent))))
               (when title
                 (setq-local rsr/agent-session-title-override title)))
-            ;; The brief is what the session was told; it belongs under its
-            ;; row, and reading it there clears it like any attachment.
+            ;; The brief is what the session was told; it is a plain `file'
+            ;; attachment of its row, not an unread item: nothing was sent.
             (when attach
-              (rsr/agent-sessions--share-file
-               (rsr/agent-sessions--session-for-id child-id) attach
-               (or attach-label "brief")))
+              (rsr/agent-sessions--share-attach
+               child-id "file" attach (or attach-label "brief") nil nil 'attachment))
             (rsr/agent-sessions--terminal-send buf command)
             (rsr/agent-sessions--refresh-if-visible)
             (format "Opened %s %s"

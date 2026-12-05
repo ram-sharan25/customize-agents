@@ -22,7 +22,9 @@
 #                  back, and a dashboard row nested under the parent
 #   --slug/--dir   the child's short name and output directory (findings go
 #                  there); required with --child
-#   --title        the dashboard row's title; --attach a file to show under it
+#   --title        the dashboard row's title; --attach a file to attach to its row
+#                  (a plain `file' attachment labelled --attach-label, default
+#                  `brief'; it is not unread, since nothing was sent)
 #   --model        run the agent on MODEL (its own --model flag)
 #   --effort       run it at effort LEVEL (claude, agy: --effort; pi: --thinking)
 #   --strength     let agent-pick choose agent, model and effort for work
@@ -43,7 +45,7 @@
 set -eu
 
 die() { printf 'agent-launch: %s\n' "$1" >&2; exit "${2:-1}"; }
-usage() { sed -n '6,33p' "$0" | sed -e 's/^# \{0,1\}//' >&2; }
+usage() { sed -n '6,35p' "$0" | sed -e 's/^# \{0,1\}//' >&2; }
 # Single-quote STRING for a POSIX shell.
 shq() { printf "'%s'" "$(printf '%s' "$1" | sed "s/'/'\\\\''/g")"; }
 

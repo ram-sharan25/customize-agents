@@ -1467,6 +1467,13 @@ the shared-file tables.  The parent is opened by hand, so the
   "START's `EMACS_AGENT_PARENT' value, or nil."
   (cdr (assoc "EMACS_AGENT_PARENT" (rsr/agent-keel-test--env-of start))))
 
+(defun rsr/agent-keel-test--attachments-of (terminal-id)
+  "The attachment rows of the session in terminal TERMINAL-ID, as plists."
+  (rsr/agent-attachments--rows
+   (list (rsr/agent-attachments--owner
+          'session (rsr/agent-workspace--session-key
+                    (rsr/agent-sessions--session-for-id terminal-id))))))
+
 (ert-deftest rsr/agent-keel-launch-spawn-child-is-titled-nested-and-briefed ()
   (rsr/agent-keel-test--with-launch
     (let* ((child (rsr/agent-keel-test--launched
@@ -1480,12 +1487,16 @@ the shared-file tables.  The parent is opened by hand, so the
                      "parent-sid"))
       (should (equal (buffer-local-value 'rsr/agent-session-title-override child)
                      "review-plan"))
-      (let ((files (rsr/agent-sessions--session-files
-                    (rsr/agent-sessions--session-for-id child-id))))
-        ;; Attached under its one canonical spelling.
-        (should (equal (mapcar (lambda (f) (plist-get f :path)) files) (list (file-truename brief))))
-        (should (equal (plist-get (car files) :label) "brief"))
-        (should-not (plist-get (car files) :visited-at))))))
+      ;; What the child was told is a plain `file' attachment of its row,
+      ;; under its one canonical spelling and not unread; only what an agent
+      ;; sends is inbox.
+      (let ((rows (rsr/agent-keel-test--attachments-of child-id)))
+        (should (equal (mapcar (lambda (r) (plist-get r :target)) rows)
+                       (list (concat "file:" (file-truename brief)))))
+        (should (eq (plist-get (car rows) :kind) 'file))
+        (should (eq (plist-get (car rows) :category) 'attachment))
+        (should (equal (plist-get (car rows) :label) "brief"))
+        (should-not (plist-get (car rows) :read-at))))))
 
 (ert-deftest rsr/agent-keel-launch-spawn-attach-label-is-the-callers ()
   (rsr/agent-keel-test--with-launch
@@ -1493,10 +1504,10 @@ the shared-file tables.  The parent is opened by hand, so the
                    (rsr/agent-sessions-launch-spawn
                     parent-id "" work "x" brief "" "claude" "" nil
                     "exploration brief")))
-           (files (rsr/agent-sessions--session-files
-                   (rsr/agent-sessions--session-for-id
-                    (buffer-local-value 'rsr/agent-session-id child)))))
-      (should (equal (plist-get (car files) :label) "exploration brief"))
+           (rows (rsr/agent-keel-test--attachments-of
+                  (buffer-local-value 'rsr/agent-session-id child))))
+      (should (equal (plist-get (car rows) :label) "exploration brief"))
+      (should (eq (plist-get (car rows) :category) 'attachment))
       ;; No title given: the row keeps its own.
       (should-not (buffer-local-value 'rsr/agent-session-title-override child)))))
 

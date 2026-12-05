@@ -496,7 +496,7 @@ reattaches, each giving it a new dashboard id."
             (should (equal '(("session" "keel:own-1") ("session" "e-1"))
                            (rsr/agent-sessions--session-note-keys session)))
             (rsr/agent-sessions--folder-set session (plist-get folder :id))
-            (rsr/agent-sessions--share-link session "pr" "https://example.com/pull/1" "PR")
+            (rsr/agent-sessions--attach-to session (quote pr) "https://example.com/pull/1" "PR" nil)
             (rsr/agent-sessions--share-file session file "notes")
             (dolist (ids '(("e-2" . "e-1") ("e-3" . "e-2")))
               (cl-letf (((symbol-function 'rsr/agent-keel-group-of) (lambda (_) "repo")))

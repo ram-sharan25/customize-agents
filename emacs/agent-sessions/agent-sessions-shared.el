@@ -265,33 +265,138 @@ Do not create a buffer for PATH, and never replace unsaved buffer changes."
       (unless (buffer-modified-p)
         (revert-buffer t t)))))
 
+;;;; `emacs-share attach': the one entry point of the CLI
+
+(defconst rsr/agent-sessions--share-path-kinds
+  '(plan codebase worktree file agenda note)
+  "The kinds whose target is a file or a directory on disk.")
+
+(defun rsr/agent-sessions--share-resolve (kind target)
+  "Resolve `emacs-share's KIND name and TARGET to (KIND-SYMBOL . TARGET).
+KIND is a registry kind (`rsr/agent-attachments-kinds') or one of the old
+words: `plans' is a `plan', `linear' an `issue', and `code' a `codebase' or
+a `worktree' at a checkout's root, else a `file'.  A path kind's TARGET must
+exist and is returned as its canonical `file:' link; a URL kind's must be
+HTTP(S).  Signal `user-error' with the message the caller prints."
+  (let ((name kind)
+        (kind (cond ((equal kind "plans") 'plan)
+                    ((equal kind "linear") 'issue)
+                    ((equal kind "code") 'code)
+                    (t (let ((symbol (and (stringp kind) (intern-soft kind))))
+                         (and symbol (rsr/agent-attachments--kind symbol) symbol))))))
+    (unless kind
+      ;; `format', not `user-error''s own: the printed text keeps its quotes.
+      (user-error "%s" (format "Unknown kind `%s'; expected %s" name
+                               (mapconcat (lambda (k) (symbol-name (plist-get k :kind)))
+                                          rsr/agent-attachments-kinds ", "))))
+    (cond
+     ((or (eq kind 'code) (memq kind rsr/agent-sessions--share-path-kinds))
+      (let* ((link (if (string-prefix-p "file:" target) target (concat "file:" target)))
+             (parts (rsr/agent-attachments--file-parts link))
+             (path (expand-file-name (car parts))))
+        (unless (file-exists-p path) (user-error "No such file: %s" path))
+        (cons (if (eq kind 'code) (or (rsr/agent-sessions--checkout-kind path) 'file) kind)
+              (rsr/agent-sessions--canonical-target (concat "file:" path (cdr parts))))))
+     ((memq kind '(issue pr))
+      (unless (string-match-p "\\`https?://[^[:space:]]+\\'" target)
+        (user-error "Invalid link URL: %s" target))
+      (cons kind target))
+     (t (cons kind target)))))
+
+(defun rsr/agent-sessions--attach-to (session kind target label category)
+  "Attach canonical TARGET of KIND (a symbol) to SESSION; return the row's id.
+SESSION becomes a member first when it is not one.  CATEGORY is `attachment'
+or `inbox'.  Attaching a plan or a code folder again makes it the one
+attached last, which a session's plan list puts first."
+  (let* ((key (plist-get (rsr/agent-workspace--ensure-member session) :key))
+         (id (plist-get (rsr/agent-attachments--attach
+                         (rsr/agent-attachments--owner 'session key)
+                         kind target label category)
+                        :id)))
+    (when (and (eq category 'attachment)
+               (memq kind '(plan codebase worktree file)))
+      (rsr/agent-attachments--touch id))
+    id))
+
+(defun rsr/agent-sessions--share-attach (terminal-id kind target label agent-sid to category)
+  "Attach TARGET of KIND, as `emacs-share' names them, to a session; return (KIND TARGET).
+The session is the one in terminal TO (or with agent id TO) when given, else
+the caller's: TERMINAL-ID and AGENT-SID resolve as in
+`rsr/agent-sessions--session-for-share', which prefers the agent id.  CATEGORY
+is `attachment' or `inbox'; by default an `inbox' row (unread) when TO names
+another session, else a plain attachment of the caller.  A file sent as inbox
+has its versions saved (`rsr/agent-sessions--share-file'); an unmodified
+buffer visiting it is refreshed from disk.  Signal `user-error' with the
+message the caller prints."
+  (let* ((to (and to (not (string-empty-p to)) to))
+         (agent-sid (and agent-sid (not (string-empty-p agent-sid)) agent-sid))
+         (session (if to
+                      (or (rsr/agent-sessions--session-for-id to)
+                          (rsr/agent-sessions--session-for-agent-id to))
+                    (rsr/agent-sessions--session-for-share terminal-id agent-sid))))
+    (unless session
+      (user-error (if (and agent-sid (not to))
+                      "No Emacs agent session registered for agent id %s"
+                    "No Emacs terminal registered for session id %s")
+                  (if to to (or agent-sid terminal-id))))
+    (pcase-let* ((`(,kind . ,target) (rsr/agent-sessions--share-resolve kind target))
+                 (category (or category (if to 'inbox 'attachment)))
+                 (label (and label (not (string-empty-p label)) label))
+                 (path (substring target 5)))
+      (if (and (eq kind 'file) (eq category 'inbox)
+               (not (string-search "::" target)) (file-regular-p path))
+          (progn
+            (rsr/agent-sessions--revert-shared-file-buffer path)
+            (rsr/agent-sessions--share-file session path label))
+        (rsr/agent-sessions--attach-to session kind target label category))
+      (list kind target))))
+
+;;;###autoload
+(defun rsr/agent-sessions-share-attach (terminal-id kind target &optional label
+                                                    agent-session-id to category)
+  "Attach TARGET of KIND to the session in terminal TERMINAL-ID.
+The `emacs-share attach' entry point, over emacsclient.  KIND is a name of
+`rsr/agent-attachments-kinds', or `plans', `code' or `linear' as the
+older verbs spell them; TARGET is a path (a file, a directory, or a
+`::*Heading' link into one) or a URL; LABEL is optional.  AGENT-SESSION-ID,
+when supplied, is the agent's durable thread identity and takes precedence
+over TERMINAL-ID.  TO names another session, by terminal id or agent id: the
+thing is then an unread inbox item of that session, and a file has its
+versions saved; with none it is a plain attachment of the caller.  CATEGORY
+\(`attachment' or `inbox') overrides that default.
+Returns a string for the caller to print: \"Attached KIND: TARGET\", or the
+refusal; emacsclient is the agent's only channel back, so a failure has to be
+reported in the value, not signalled."
+  (condition-case err
+      (pcase-let ((`(,kind ,target)
+                   (rsr/agent-sessions--share-attach
+                    terminal-id kind target label agent-session-id to category)))
+        (rsr/agent-sessions--refresh-if-visible)
+        (format "Attached %s: %s" kind target))
+    (user-error (error-message-string err))))
+
 ;;;###autoload
 (defun rsr/agent-sessions-share-file (session-id path &optional label
                                                 agent-session-id)
-  "Attach PATH to the agent session running in terminal SESSION-ID.
+  "Send PATH to the agent session running in terminal SESSION-ID, unread.
 The `emacs-share file' entry point calls over emacsclient, so SESSION-ID is
-the terminal's EMACS_AGENT_SESSION_ID — the id the shell has.  When
-AGENT-SESSION-ID is supplied, it is the agent's durable thread identity and
-takes precedence because a shared daemon can retain another terminal's id.
+the terminal's EMACS_AGENT_SESSION_ID — the id the shell has (with `--to',
+the receiver's).  When AGENT-SESSION-ID is supplied, it is the agent's
+durable thread identity and takes precedence because a shared daemon can
+retain another terminal's id.  It is `rsr/agent-sessions-share-attach' of
+kind `file', as an inbox item: the hand-over verb stays inbox with or
+without a receiver.
 If an unmodified buffer already visits PATH, refresh it from disk; modified
 buffers are left alone so sharing can never discard unsaved work.
 Returns a string for the caller to print: emacsclient is the agent's only
 channel back, so a failure has to be reported in the value, not signalled."
-  (let ((session (rsr/agent-sessions--session-for-share
-                  session-id agent-session-id)))
-    (cond
-     ((null session)
-      (if (and agent-session-id (not (string-empty-p agent-session-id)))
-          (format "No Emacs agent session registered for agent id %s"
-                  agent-session-id)
-        (format "No Emacs terminal registered for session id %s" session-id)))
-     ((not (file-exists-p path))
-      (format "No such file: %s" path))
-     (t
-      (rsr/agent-sessions--revert-shared-file-buffer path)
-      (rsr/agent-sessions--share-file session path label)
-      (rsr/agent-sessions--refresh-if-visible)
-      (format "Shared %s" (abbreviate-file-name (expand-file-name path)))))))
+  (condition-case err
+      (progn
+        (rsr/agent-sessions--share-attach session-id "file" path label
+                                          agent-session-id nil 'inbox)
+        (rsr/agent-sessions--refresh-if-visible)
+        (format "Shared %s" (abbreviate-file-name (expand-file-name path))))
+    (user-error (error-message-string err))))
 
 (defun rsr/agent-sessions--shared-links-table ()
   "Return the links attached to each owner, loading them once.
@@ -347,20 +452,6 @@ an `issue' is the dashboard's \"linear\" kind."
      (sort links (lambda (a b) (< (plist-get a :shared-at)
                                   (plist-get b :shared-at)))))))
 
-(defun rsr/agent-sessions--share-link (session kind url label)
-  "Attach KIND link URL with LABEL to SESSION; return the link plist.
-A plain attachment of SESSION (a `linear' link is an `issue'), which
-becomes a member first when it is not one.  Attaching it again keeps it as
-it is, label and visit included; a label is added only where there was none."
-  (let* ((key (plist-get (rsr/agent-workspace--ensure-member session) :key))
-         (id (plist-get (rsr/agent-attachments--attach
-                         (rsr/agent-attachments--owner 'session key)
-                         (if (equal kind "linear") 'issue (intern kind))
-                         url (and label (not (string-empty-p label)) label))
-                        :id)))
-    (seq-find (lambda (link) (eql id (plist-get link :id)))
-              (gethash (list "session" key) (rsr/agent-sessions--shared-links-table)))))
-
 (defun rsr/agent-sessions--detach-link (session url)
   "Remove the link at URL from SESSION; return non-nil if attached."
   (let (removed)
@@ -389,28 +480,24 @@ it is, label and visit included; a label is added only where there was none."
 
 ;;;###autoload
 (defun rsr/agent-sessions-share-link (session-id kind url &optional label
-                                                agent-session-id)
+                                                agent-session-id to)
   "Attach a typed external link to the session in terminal SESSION-ID.
 KIND is `linear' or `pr'; URL must be HTTP(S).  Re-registering the same value
 is idempotent.  AGENT-SESSION-ID, when supplied, is the durable agent thread
-identity and takes precedence over SESSION-ID.  Returns a printable status
-string for `emacs-share link'."
-  (let ((session (rsr/agent-sessions--session-for-share
-                  session-id agent-session-id)))
-    (cond
-     ((null session)
-      (if (and agent-session-id (not (string-empty-p agent-session-id)))
-          (format "No Emacs agent session registered for agent id %s"
-                  agent-session-id)
-        (format "No Emacs terminal registered for session id %s" session-id)))
-     ((not (assoc kind rsr/agent-sessions--link-kind-labels))
-      (format "Unknown link kind `%s'; expected linear or pr" kind))
-     ((not (string-match-p "\\`https?://[^[:space:]]+\\'" url))
-      (format "Invalid link URL: %s" url))
-     (t
-      (rsr/agent-sessions--share-link session kind url label)
-      (rsr/agent-sessions--refresh-if-visible)
-      (format "Linked %s: %s" kind url)))))
+identity and takes precedence over SESSION-ID.  With TO, a terminal id or
+agent id, the link is an unread inbox item of that session instead of a plain
+attachment of the caller.  Returns a printable status string for
+`emacs-share link'; it is `rsr/agent-sessions-share-attach' of kind `issue'
+or `pr'."
+  (cond
+   ((not (assoc kind rsr/agent-sessions--link-kind-labels))
+    (format "Unknown link kind `%s'; expected linear or pr" kind))
+   (t
+    (let ((reply (rsr/agent-sessions-share-attach
+                  session-id kind url label agent-session-id to)))
+      (if (string-prefix-p "Attached" reply)
+          (format "Linked %s: %s" kind url)
+        reply)))))
 
 (defun rsr/agent-sessions--registered-folders-table ()
   "Return each session's registered folders, loading them once.
@@ -494,27 +581,24 @@ first: \"ENDED<TAB>OWNER<TAB>KIND<TAB>LABEL<TAB>TARGET\", and a line
                                                   agent-session-id)
   "Register PATH as the KIND folder of the session in terminal SESSION-ID.
 The `emacs-share folder' entry point: a workflow stage tells the dashboard
-where its task's Plans folder and code live, so `O' can open them without
-guessing.  KIND is \"plans\" or \"code\".  SESSION-ID and AGENT-SESSION-ID
-resolve as in `rsr/agent-sessions-share-link'.  Returns a printable status."
-  (let ((session (rsr/agent-sessions--session-for-share
-                  session-id agent-session-id))
-        (path (and path (not (string-empty-p path))
+where its task's Plans folder and code live.  KIND is \"plans\" (a `plan'
+attachment) or \"code\" (a `codebase' or `worktree' at a checkout's root,
+else a `file').  SESSION-ID and AGENT-SESSION-ID resolve as in
+`rsr/agent-sessions-share-attach', which does the work.  Returns a
+printable status."
+  (let ((path (and path (not (string-empty-p path))
                    (file-name-as-directory (expand-file-name path)))))
     (cond
-     ((null session)
-      (if (and agent-session-id (not (string-empty-p agent-session-id)))
-          (format "No Emacs agent session registered for agent id %s"
-                  agent-session-id)
-        (format "No Emacs terminal registered for session id %s" session-id)))
      ((not (member kind rsr/agent-sessions--folder-kinds))
       (format "Unknown folder kind `%s'; expected plans or code" kind))
      ((or (null path) (not (file-directory-p path)))
       (format "No such directory: %s" (or path "")))
      (t
-      (rsr/agent-sessions--register-folder session kind path)
-      (rsr/agent-sessions--refresh-if-visible)
-      (format "Folder %s: %s" kind path)))))
+      (let ((reply (rsr/agent-sessions-share-attach
+                    session-id kind path nil agent-session-id)))
+        (if (string-prefix-p "Attached" reply)
+            (format "Folder %s: %s" kind path)
+          reply))))))
 
 (defun rsr/agent-sessions--file-at-point ()
   "Return (SESSION PATH FILE) for the shared-file row at point, or nil.
