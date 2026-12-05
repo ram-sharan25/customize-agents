@@ -1495,7 +1495,9 @@ category asks for it. Going up, down or narrowing calls the same function again,
 so the buffer, the offer to attach when a narrowed kind is empty, and the
 heading ("agent A1 in folder F in workspace W") have one path. The list's keys
 are `n`, `p` and the other kind letters, which replace Magit's motion keys in
-this buffer; `g` is agenda, so redraw is `G`.
+this buffer; `g` is agenda, so redraw is `G`. `RET` on a row opens it, on a level heading goes down into that level,
+and on a kind heading folds it. A narrowed list decides "nothing of this kind"
+from the attachments alone, since the inbox is hidden, and then offers to attach.
 
 **History is the list over a name's ended workspaces.** A workspace's past is
 kept by name, never by id (a new "W" starts empty, and two ended "W"s are two
