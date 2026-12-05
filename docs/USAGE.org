@@ -39,7 +39,7 @@ From the dashboard, =C-c i i= places the agent from point the same way =+= does 
 
 * Dashboard keys
 
-From =rsr/agent-sessions-mode-map= (=agent-sessions.el=) and the keys =agent-workflow.el= adds (=c=, =a=, =y=).  "Row" is a session row; "heading" a workspace or folder heading.
+From =rsr/agent-sessions-mode-map= (=agent-sessions.el=) and the keys =agent-workflow.el= adds (=c=, =a=).  "Row" is a session row; "heading" a workspace or folder heading.
 
 | Key           | Does                                                                                         |
 |---------------+----------------------------------------------------------------------------------------------|
