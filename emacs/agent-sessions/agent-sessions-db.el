@@ -1175,9 +1175,8 @@ caller goes through here rather than touching `rsr/agent-sessions--db'."
    (rsr/agent-sessions--db-failed (rsr/agent-sessions--db-refuse))
    (t
     (let ((db (sqlite-open rsr/agent-sessions-db-file)))
-      ;; WAL so a second Emacs reading the file can't block this one; the
-      ;; timeout so that if one does write, we wait rather than signalling.
-      (sqlite-execute db "PRAGMA journal_mode=WAL")
+      ;; The timeout so that if a second Emacs does write, we wait rather
+      ;; than signalling.
       (sqlite-execute db "PRAGMA busy_timeout=3000")
       ;; An old database that could not be changed over is closed unused:
       ;; this code would write it as the new schema, and the reap would
@@ -1185,6 +1184,10 @@ caller goes through here rather than touching `rsr/agent-sessions--db'."
       (unless (rsr/agent-sessions--db-install db)
         (sqlite-close db)
         (rsr/agent-sessions--db-refuse))
+      ;; WAL so a second Emacs reading the file can't block this one.  Only
+      ;; now: switching the journal mode rewrites the header, and a file that
+      ;; was refused must stay byte for byte as it was.
+      (sqlite-execute db "PRAGMA journal_mode=WAL")
       (setq rsr/agent-sessions--db db)
       (rsr/agent-sessions--db-reap db)
       db))))

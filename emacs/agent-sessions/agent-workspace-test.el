@@ -1634,5 +1634,33 @@ changeover closes that handle rather than leave it to the new code."
         (should (string-match-p "Injected failure" (car warnings)))
         (rsr/agent-workspace-test--fails-closed before)))))
 
+(ert-deftest rsr/agent-workspace-changeover-refused-leaves-a-delete-mode-file-byte-identical ()
+  "Only a database that is up to date is switched to WAL."
+  (rsr/agent-workspace-test--with-v3 rsr/agent-workspace-test--stale
+    (let* ((file rsr/agent-sessions-db-file)
+           (db (sqlite-open file)))
+      (sqlite-execute db "PRAGMA journal_mode=DELETE")
+      (sqlite-close db)
+      (dolist (side '("-wal" "-shm"))
+        (when (file-exists-p (concat file side)) (delete-file (concat file side))))
+      (let ((before (with-temp-buffer
+                      (set-buffer-multibyte nil)
+                      (insert-file-contents-literally file)
+                      (secure-hash 'sha256 (current-buffer)))))
+        (cl-letf (((symbol-function 'rsr/agent-sessions--db-backup-verified-p)
+                   (lambda (&rest _) nil))
+                  ((symbol-function 'display-warning) #'ignore))
+          (should-error (rsr/agent-sessions--db)))
+        (should (equal before (with-temp-buffer
+                                (set-buffer-multibyte nil)
+                                (insert-file-contents-literally file)
+                                (secure-hash 'sha256 (current-buffer)))))
+        (should-not (file-exists-p (concat file "-wal")))
+        (should-not (file-exists-p (concat file "-shm")))
+        ;; A reload that succeeds changes it over and keeps it in WAL.
+        (rsr/agent-sessions--db-reload)
+        (should (equal "wal" (caar (sqlite-select (rsr/agent-sessions--db)
+                                                  "PRAGMA journal_mode"))))))))
+
 (provide 'agent-workspace-test)
 ;;; agent-workspace-test.el ends here
