@@ -811,5 +811,294 @@ workspace by the usual landing rule and restores no screen."
             (rsr/agent-attachments--set id 'read_at now))))
       t))))
 
+;;;; Pickers
+
+;; One per kind, each reading one thing with `completing-read' or a file
+;; prompt, grouped as `rsr/agent-attachments--read' groups.  Each ends in the
+;; classifier, so a picked thing has the shape and identity of one captured at
+;; point; the picker's own kind stays, as the user asked for it.
+
+(declare-function rsr/agent-workflow--tasks "agent-workflow" ())
+(declare-function magit-list-repos "magit-repos")
+(declare-function org-roam-node-read "org-roam")
+(declare-function org-roam-node-id "org-roam")
+(declare-function org-roam-node-title "org-roam")
+(defvar projectile-known-projects)
+(defvar magit-repository-directories)
+(defvar rsr/agent-workflow-plans-directory)
+
+(defun rsr/agent-attachments--read (prompt groups &optional annotate default)
+  "The VALUE chosen among GROUPS, each (NAME . ((LINE . VALUE) ...)).
+A line repeated in a later group gets \" (N)\"; ANNOTATE maps a VALUE to its
+annotation.  The line of DEFAULT, a VALUE, is listed first and is what RET
+on empty input takes."
+  (let ((count (make-hash-table :test #'equal))
+        lines)
+    (pcase-dolist (`(,name . ,alist) groups)
+      (pcase-dolist (`(,line . ,value) alist)
+        (let ((n (puthash line (1+ (gethash line count 0)) count)))
+          (push (list (if (= n 1) line (format "%s (%d)" line n)) name value) lines))))
+    (setq lines (nreverse lines))
+    (let* ((first (and default (seq-find (lambda (l) (equal (nth 2 l) default)) lines)))
+           (lines (if first (cons first (remq first lines)) lines))
+           (metadata
+             `(metadata (category . agent-attachments)
+                        (group-function
+                         . ,(lambda (line transform)
+                              (if transform line (nth 1 (assoc line lines)))))
+                        (annotation-function
+                         . ,(lambda (line)
+                              (if annotate (funcall annotate (nth 2 (assoc line lines))) "")))
+                        (display-sort-function . identity)
+                        (cycle-sort-function . identity))))
+      (nth 2 (assoc (completing-read
+                     prompt
+                     (lambda (string pred action)
+                       (if (eq action 'metadata) metadata
+                         (complete-with-action action lines string pred)))
+                     nil t nil nil (car first))
+                    lines)))))
+
+(defun rsr/agent-attachments--thing (kind link &optional label)
+  "LINK classified, but of KIND, as asked for; nil for an empty LINK."
+  (unless (string-empty-p (string-trim (or link "")))
+    (plist-put (rsr/agent-attachments--classify link label) :kind kind)))
+
+(defun rsr/agent-attachments--owner-home (owner)
+  "The home repository of OWNER's workspace, or nil."
+  (when-let ((id (rsr/agent-attachments--owner-workspace owner)))
+    (plist-get (rsr/agent-workspace--get id) :home)))
+
+(defun rsr/agent-attachments--owner-session-buffer (owner)
+  "The live terminal buffer of session OWNER, or nil."
+  (when (eq (car owner) 'session)
+    (seq-some (lambda (e)
+                (let ((session (plist-get e :session)))
+                  (and (member (cdr owner) (rsr/agent-sessions--member-keys session))
+                       (buffer-live-p (plist-get session :buffer))
+                       (plist-get session :buffer))))
+              (rsr/agent-sessions--live-entries))))
+
+(defun rsr/agent-attachments--owner-directory (owner)
+  "Where a file picker for OWNER starts: the session's directory, the home of
+the folder's or workspace's repository, else `~/'."
+  (file-name-as-directory
+   (or (when-let ((buf (rsr/agent-attachments--owner-session-buffer owner)))
+         (buffer-local-value 'default-directory buf))
+       (rsr/agent-attachments--owner-home owner)
+       "~/")))
+
+(defun rsr/agent-attachments--worktrees (main)
+  "The linked worktrees of main checkout MAIN, as (DIR . BRANCH) conses.
+Read from MAIN/.git/worktrees/*/gitdir; no process runs, and a remote MAIN has none."
+  (let ((admin (and main (not (file-remote-p main))
+                    (expand-file-name ".git/worktrees/" main))))
+    (when (and admin (file-directory-p admin))
+      (delq nil
+            (mapcar (lambda (entry)
+                      (let ((file (expand-file-name "gitdir" entry)))
+                        (when (file-readable-p file)
+                          (let ((dir (file-name-directory
+                                      (string-trim (with-temp-buffer
+                                                     (insert-file-contents file)
+                                                     (buffer-string))))))
+                            (when (file-directory-p dir)
+                              (cons (rsr/agent-sessions--canonical-path dir)
+                                    (let ((branch (rsr/agent-sessions--head-branch dir)))
+                                      (and (stringp branch) branch))))))))
+                    (directory-files admin t "\\`[^.]"))))))
+
+(defun rsr/agent-attachments--pick-plan (_owner)
+  "Read a task folder of the Plans folder, or any file."
+  (require 'agent-workflow)
+  (let* ((plans (file-name-as-directory rsr/agent-workflow-plans-directory))
+         (choice (rsr/agent-attachments--read
+                  "Plan: "
+                  (list (cons "task" (mapcar (lambda (task) (cons task task))
+                                             (rsr/agent-workflow--tasks)))
+                        (cons "other" '(("[a file…]" . :file)))))))
+    (if (eq choice :file)
+        (rsr/agent-attachments--thing
+         'plan (concat "file:" (expand-file-name (read-file-name "Plan file: " plans nil t))))
+      (rsr/agent-attachments--thing
+       'plan (concat "file:" (file-name-as-directory (expand-file-name choice plans))) choice))))
+
+(defun rsr/agent-attachments--code-candidates ()
+  "Repositories to offer as a codebase, each once, as main checkouts.
+Projectile's known projects, magit's `magit-repository-directories' scan, the
+repositories of sessions on the dashboard, every codebase or worktree
+attached anywhere, and the home of every live workspace; a linked worktree is
+offered as its main checkout and a directory outside git not at all."
+  (let (dirs)
+    (dolist (dir (bound-and-true-p projectile-known-projects))
+      (push dir dirs))
+    (when (and (bound-and-true-p magit-repository-directories)
+               (require 'magit-repos nil t))
+      (dolist (dir (magit-list-repos)) (push dir dirs)))
+    (maphash (lambda (_id session)
+               (when-let* ((root (plist-get session :repo-root)))
+                 (push root dirs)))
+             rsr/agent-sessions)
+    (dolist (row (sqlite-select (rsr/agent-sessions--db)
+                                "SELECT DISTINCT target FROM attachments
+                                  WHERE kind IN ('codebase', 'worktree') AND target LIKE 'file:%'"))
+      (when-let ((path (car (rsr/agent-attachments--file-parts (car row)))))
+        (push path dirs)))
+    (dolist (workspace (rsr/agent-workspace--live))
+      (when-let ((home (plist-get workspace :home))) (push home dirs)))
+    (let (mains)
+      (dolist (dir (nreverse dirs))
+        (when-let* ((dir (file-name-as-directory (expand-file-name dir)))
+                    ((not (file-remote-p dir)))
+                    ((file-directory-p dir))
+                    (main (nth 3 (rsr/agent-sessions--checkout dir))))
+          (cl-pushnew (rsr/agent-sessions--canonical-path main) mains :test #'equal)))
+      (nreverse mains))))
+
+(defun rsr/agent-attachments--pick-codebase (_owner)
+  "Read a repository, as its main checkout, or any path."
+  (let ((choice (rsr/agent-attachments--read
+                 "Codebase: "
+                 (list (cons "repository"
+                             (mapcar (lambda (main)
+                                       (cons (format "%s  %s" (rsr/agent-sessions--repo-name main)
+                                                     (abbreviate-file-name main))
+                                             main))
+                                     (rsr/agent-attachments--code-candidates)))
+                       (cons "other" '(("[a path…]" . :path)))))))
+    (let ((dir (if (eq choice :path)
+                   (read-directory-name "Codebase: " nil nil t)
+                 choice)))
+      (rsr/agent-attachments--thing
+       'codebase (concat "file:" (file-name-as-directory (expand-file-name dir)))
+       (rsr/agent-sessions--repo-name (file-name-as-directory (expand-file-name dir)))))))
+
+(defun rsr/agent-attachments--pick-worktree (owner)
+  "Read a linked worktree of OWNER's workspace's repository.
+With no repository, the codebase is asked first."
+  (when-let ((main (or (rsr/agent-attachments--owner-home owner)
+                       (when-let ((thing (rsr/agent-attachments--pick-codebase owner)))
+                         (car (rsr/agent-attachments--file-parts (plist-get thing :target)))))))
+    (let ((worktrees (rsr/agent-attachments--worktrees main)))
+      (unless worktrees (user-error "No linked worktree in %s" (abbreviate-file-name main)))
+      (let ((dir (rsr/agent-attachments--read
+                  "Worktree: "
+                  (list (cons (rsr/agent-sessions--repo-name main)
+                              (mapcar (lambda (wt)
+                                        (let ((folder (file-name-nondirectory
+                                                       (directory-file-name (car wt)))))
+                                          (cons (if (cdr wt) (format "%s (%s)" folder (cdr wt)) folder)
+                                                (car wt))))
+                                      worktrees))))))
+        (rsr/agent-attachments--thing
+         'worktree (concat "file:" dir)
+         (file-name-nondirectory (directory-file-name dir)))))))
+
+(defun rsr/agent-attachments--pick-session (owner which)
+  "Read a live agent, shell or either (WHICH `agent', `terminal' or `both').
+OWNER itself, and a terminal that is not running, are never offered."
+  (let (groups)
+    (dolist (entry (rsr/agent-sessions--live-entries))
+      (let* ((session (plist-get entry :session))
+             (keys (rsr/agent-sessions--member-keys session))
+             (agent (and (plist-get session :agent-session-id) t)))
+        (unless (or (plist-get entry :lost)
+                    (and (eq (car owner) 'session) (member (cdr owner) keys))
+                    (not (or (eq which 'both) (eq agent (eq which 'agent)))))
+          (when-let ((target (rsr/agent-attachments--session-target session)))
+            (let* ((member (and keys (rsr/agent-workspace--member (car keys))))
+                   (workspace (plist-get (and member (rsr/agent-workspace--get
+                                                      (plist-get member :workspace-id)))
+                                         :name))
+                   (title (or (plist-get entry :title) (rsr/agent-sessions--session-title session)
+                              (buffer-name (plist-get session :buffer))))
+                   (cell (cons (format "%s%s" title (if agent "" "  (shell)"))
+                               (list target title)))
+                   (group (or workspace "(no workspace)")))
+              (if-let ((existing (assoc group groups)))
+                  (setcdr (last existing) (list cell))
+                (push (list group cell) groups)))))))
+    (unless groups (user-error "No live %s to attach" (if (eq which 'both) "agent or shell" (symbol-name which))))
+    (pcase (rsr/agent-attachments--read "Attach: " (nreverse groups))
+      (`(,target ,title) (rsr/agent-attachments--classify target title)))))
+
+(defun rsr/agent-attachments--pick-agent (owner)
+  (rsr/agent-attachments--pick-session owner 'agent))
+
+(defun rsr/agent-attachments--pick-terminal (owner)
+  (rsr/agent-attachments--pick-session owner 'terminal))
+
+(defun rsr/agent-attachments--pick-agenda (_owner)
+  "Read a TODO heading of `org-agenda-files'; its link is stored at the heading."
+  (let (candidates)
+    (dolist (file (org-agenda-files))
+      (when (file-readable-p file)
+        (let ((buf (find-file-noselect file t)))
+          (with-current-buffer buf
+            (org-with-wide-buffer
+             (org-map-entries
+              (lambda ()
+                (push (cons (format "%s / %s" (file-name-nondirectory file)
+                                    (mapconcat #'identity (org-get-outline-path t) " / "))
+                            (point-marker))
+                      candidates))
+              "/!" 'file))))))
+    (unless candidates (user-error "No TODO heading in the agenda files"))
+    (let* ((marker (rsr/agent-attachments--read
+                    "Agenda: " (list (cons "TODO" (nreverse candidates)))))
+           (stored (with-current-buffer (marker-buffer marker)
+                     (org-with-wide-buffer
+                      (goto-char marker)
+                      (org-store-link nil)))))
+      (rsr/agent-attachments--thing 'agenda (car (rsr/agent-attachments--split-stored stored))
+                                    (cdr (rsr/agent-attachments--split-stored stored))))))
+
+(defun rsr/agent-attachments--pick-note (_owner)
+  "Read a note: an `org-roam' node when it is loaded, else a file under the Notes folder."
+  (if (featurep 'org-roam)
+      (let ((node (org-roam-node-read)))
+        (rsr/agent-attachments--thing 'note (concat "id:" (org-roam-node-id node))
+                                      (org-roam-node-title node)))
+    (rsr/agent-attachments--thing
+     'note (concat "file:" (expand-file-name
+                            (read-file-name "Note: " (rsr/agent-attachments--notes-dir) nil t))))))
+
+(defun rsr/agent-attachments--pick-url (kind prompt what)
+  "Read a URL for KIND, which the registry's recogniser must accept as WHAT."
+  (let ((url (string-trim (read-string prompt))))
+    (unless (string-empty-p url)
+      (unless (funcall (plist-get (rsr/agent-attachments--kind kind) :at-point) url)
+        (user-error "Not %s: %s" what url))
+      (rsr/agent-attachments--thing kind url))))
+
+(defun rsr/agent-attachments--pick-issue (_owner)
+  (rsr/agent-attachments--pick-url 'issue "URL: " "a Linear issue URL"))
+
+(defun rsr/agent-attachments--pick-pr (_owner)
+  (rsr/agent-attachments--pick-url 'pr "URL: " "a GitHub pull request URL"))
+
+(defun rsr/agent-attachments--pick-file (owner)
+  "Read any file or directory, starting at OWNER's directory."
+  (let ((path (read-file-name "File: " (rsr/agent-attachments--owner-directory owner))))
+    (unless (string-empty-p path)
+      (rsr/agent-attachments--thing 'file (concat "file:" (expand-file-name path))))))
+
+(defun rsr/agent-attachments--pick-other (_owner)
+  "Read any Org link: a stored one, or one typed."
+  (rsr/agent-attachments--thing
+   'other (string-trim (completing-read "Link: " (mapcar #'car org-stored-links)))))
+
+(defun rsr/agent-attachments--pick (kind owner)
+  "Read one thing of KIND for OWNER through the kind's picker.
+Return (:kind :target :label), or nil on \\[keyboard-quit] or an empty answer.
+KIND is a registry kind, or `both' for an agent or a shell."
+  (condition-case nil
+      (funcall (if (eq kind 'both)
+                   (lambda (owner) (rsr/agent-attachments--pick-session owner 'both))
+                 (or (plist-get (rsr/agent-attachments--kind kind) :pick)
+                     (error "Unknown kind: %s" kind)))
+               owner)
+    (quit nil)))
+
 (provide 'agent-attachments)
 ;;; agent-attachments.el ends here

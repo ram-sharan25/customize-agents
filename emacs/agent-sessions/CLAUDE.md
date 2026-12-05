@@ -1382,6 +1382,23 @@ through `rsr/agent-sessions--open-url`, the same function the dashboard's `RET`
 on a link row uses: a Linear issue to its Org heading, else the app, else the
 browser.
 
+**A picker per kind, all through one reader.** `rsr/agent-attachments--pick
+KIND OWNER` runs the kind's `:pick` and returns `(:kind :target :label)`, or nil
+on `C-g` or an empty answer, writing nothing. Each picker is a `completing-read`
+through `--read`, which groups its lines (a workspace's agents under its name,
+a plan's tasks apart from "[a file…]"), numbers a repeated line and puts the
+default first. The picker names the kind the user asked for and the classifier
+supplies the canonical target, so a file picked with `P` outside the Plans
+folder is still a `plan`, while the same file captured at point would be a
+`file`; the URL pickers refuse a URL their kind does not recognise. A codebase
+is always offered as its main checkout (a worktree maps to it, a directory
+outside git is dropped), from Projectile, Magit's repository scan, the
+dashboard, every attached codebase or worktree and every live workspace's
+home. Worktrees come from the owner's workspace home: `MAIN/.git/worktrees/*/gitdir`
+read as files, so listing runs no process; with no home the codebase is asked
+first. An agent or shell is never offered to itself, and a terminal that is not
+running is not offered; `both` (the `A` key) lists agents and shells together.
+
 ## Editing
 
 **A schema addition needs the load-time re-migration to be reachable.**

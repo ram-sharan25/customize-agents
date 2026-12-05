@@ -6,6 +6,7 @@
 (require 'agent-sessions)
 (require 'org)
 (require 'org-id)
+(require 'agent-workflow)
 
 (defmacro rsr/agent-attachments-test--with-db (&rest body)
   "Run BODY in a temp directory with a fresh workspace W and session S."
@@ -652,3 +653,233 @@ Return (MAIN . WORKTREE), canonical directory names."
                        (app "https://linear.app/a/issue/ENG-2/x")
                        (heading "https://linear.app/a/issue/ENG-1/x"))
                      calls)))))
+
+;;;; The pickers
+
+(defvar rsr/agent-attachments-test--offered nil
+  "The candidates the last stubbed `completing-read' was offered.")
+
+(defmacro rsr/agent-attachments-test--choosing (regexp &rest body)
+  "Run BODY with `completing-read' taking the first candidate matching REGEXP.
+The candidates it was offered are left in `rsr/agent-attachments-test--offered'."
+  (declare (indent 1))
+  `(progn
+     (cl-letf (((symbol-function 'completing-read)
+                (lambda (_prompt table &rest _)
+                  (setq rsr/agent-attachments-test--offered (all-completions "" table))
+                  (or (seq-find (lambda (line) (string-match-p ,regexp line)) rsr/agent-attachments-test--offered)
+                      (ert-fail (format "No candidate matches %S among %S" ,regexp rsr/agent-attachments-test--offered))))))
+       ,@body)))
+
+(ert-deftest rsr/agent-attachments-pick-plan ()
+  (rsr/agent-attachments-test--with-db
+    (rsr/agent-attachments-test--with-dirs (plans other)
+      (let ((rsr/agent-workflow-plans-directory plans))
+        (make-directory (expand-file-name "task-a" plans))
+        (write-region "" nil (expand-file-name "task-a/plan.org" plans))
+        (let ((thing (rsr/agent-attachments-test--choosing "\\`task-a\\'"
+                       (rsr/agent-attachments--pick 'plan s))))
+          (should (member "task-a" rsr/agent-attachments-test--offered))
+          (should (member "[a file…]" rsr/agent-attachments-test--offered))
+          (should (equal (list 'plan (concat "file:" plans "task-a/") "task-a")
+                         (list (plist-get thing :kind) (plist-get thing :target)
+                               (plist-get thing :label)))))
+        (let ((file (expand-file-name "loose.org" other)))
+          (write-region "" nil file)
+          (cl-letf (((symbol-function 'read-file-name) (lambda (&rest _) file)))
+            (let ((thing (rsr/agent-attachments-test--choosing "file…"
+                           (rsr/agent-attachments--pick 'plan s))))
+              (should (eq 'plan (plist-get thing :kind)))
+              (should (equal (concat "file:" file) (plist-get thing :target))))))))))
+
+(ert-deftest rsr/agent-attachments-pick-codebase-and-worktree ()
+  (rsr/agent-attachments-test--with-db
+    (rsr/agent-attachments-test--with-dirs (base plain)
+      (let* ((repo (rsr/agent-attachments-test--repo base))
+             (main (car repo)) (wt (cdr repo))
+             (projectile-known-projects (list wt plain))
+             (home (rsr/agent-workspace--create "Home" main))
+             (owner (rsr/agent-attachments--owner 'workspace home)))
+        ;; The worktree is rsr/agent-attachments-test--offered as its main checkout, once; a plain
+        ;; directory is no checkout; the workspace's home is there too.
+        (let ((thing (rsr/agent-attachments-test--choosing "main"
+                       (rsr/agent-attachments--pick 'codebase owner))))
+          (should (= 1 (length (seq-filter (lambda (l) (string-search main l)) rsr/agent-attachments-test--offered))))
+          (should-not (seq-find (lambda (l) (string-search "feature" l)) rsr/agent-attachments-test--offered))
+          (should-not (seq-find (lambda (l) (string-search plain l)) rsr/agent-attachments-test--offered))
+          (should (member "[a path…]" rsr/agent-attachments-test--offered))
+          (should (equal (list 'codebase (concat "file:" main))
+                         (list (plist-get thing :kind) (plist-get thing :target)))))
+        ;; The worktree picker lists the owner's linked worktrees, not the main checkout.
+        (let ((thing (rsr/agent-attachments-test--choosing "feature"
+                       (rsr/agent-attachments--pick 'worktree owner))))
+          (should (= 1 (length rsr/agent-attachments-test--offered)))
+          (should (string-match-p "\\`feature (feature)\\'" (car rsr/agent-attachments-test--offered)))
+          (should (equal (list 'worktree (concat "file:" wt))
+                         (list (plist-get thing :kind) (plist-get thing :target)))))
+        ;; A typed path.
+        (cl-letf (((symbol-function 'read-directory-name) (lambda (&rest _) main)))
+          (let ((thing (rsr/agent-attachments-test--choosing "path…"
+                         (rsr/agent-attachments--pick 'codebase owner))))
+            (should (equal (concat "file:" main) (plist-get thing :target)))))))))
+
+(ert-deftest rsr/agent-attachments-pick-worktree-without-a-home-asks-for-the-codebase ()
+  (rsr/agent-attachments-test--with-db
+    (rsr/agent-attachments-test--with-dirs (base)
+      (let* ((repo (rsr/agent-attachments-test--repo base))
+             (asked nil))
+        (cl-letf (((symbol-function 'rsr/agent-attachments--pick-codebase)
+                   (lambda (_owner) (setq asked t)
+                     (list :kind 'codebase :target (concat "file:" (car repo))))))
+          (let ((thing (rsr/agent-attachments-test--choosing "feature"
+                         (rsr/agent-attachments--pick 'worktree s))))
+            (should asked)
+            (should (equal (concat "file:" (cdr repo)) (plist-get thing :target)))))))))
+
+(ert-deftest rsr/agent-attachments-pick-agents-and-shells ()
+  (rsr/agent-attachments-test--with-db
+    (let* ((self (generate-new-buffer " *att-self*"))
+           (other (generate-new-buffer " *att-other*"))
+           (shell (rsr/agent-attachments-test--shell "t3"))
+           (mk (lambda (buf sid)
+                 (list :buffer buf :agent-session-id sid :agent-type "claude" :worktree-path "/tmp/")))
+           (entries (list (list :id "t1" :title "Me" :session (funcall mk self "sid"))
+                          (list :id "t2" :title "Other" :session (funcall mk other "sid2"))
+                          (list :id "t3" :title "A shell"
+                                :session (list :buffer shell))
+                          (list :id "t4" :title "Lost" :lost t
+                                :session (list :buffer nil :agent-session-id "gone")))))
+      (unwind-protect
+          (cl-letf (((symbol-function 'rsr/agent-sessions--live-entries) (lambda () entries)))
+            ;; The owner itself ("sid") is never rsr/agent-attachments-test--offered.
+            (let ((thing (rsr/agent-attachments-test--choosing "Other"
+                           (rsr/agent-attachments--pick 'agent s))))
+              (should (= 1 (length rsr/agent-attachments-test--offered)))
+              (should (eq 'agent (plist-get thing :kind)))
+              (should (equal "agent-session:claude::sid2::/tmp/" (plist-get thing :target)))
+              (should (equal "Other" (plist-get thing :label))))
+            (let ((thing (rsr/agent-attachments-test--choosing "shell"
+                           (rsr/agent-attachments--pick 'terminal s))))
+              (should (= 1 (length rsr/agent-attachments-test--offered)))
+              (should (equal (list 'terminal "agent-terminal:t3")
+                             (list (plist-get thing :kind) (plist-get thing :target)))))
+            (rsr/agent-attachments-test--choosing "shell"
+              (rsr/agent-attachments--pick 'both s))
+            (should (= 2 (length rsr/agent-attachments-test--offered))))
+        (remhash "t3" rsr/agent-session-id->buffer)
+        (mapc #'kill-buffer (list self other shell))))))
+
+(ert-deftest rsr/agent-attachments-pick-agenda-and-note ()
+  (rsr/agent-attachments-test--with-db
+    (rsr/agent-attachments-test--with-dirs (dir notes)
+      (let* ((file (expand-file-name "todo.org" dir))
+             (note (expand-file-name "idea.org" notes))
+             (buf nil))
+        (write-region "* TODO One\n** Sub\n* DONE Closed\n* Plain\n* TODO Two\n" nil file)
+        (write-region "x" nil note)
+        (unwind-protect
+            (cl-letf (((symbol-function 'org-agenda-files) (lambda (&rest _) (list file)))
+                      ((symbol-function 'org-id-find) #'ignore))
+              (let ((thing (rsr/agent-attachments-test--choosing "One"
+                             (rsr/agent-attachments--pick 'agenda s))))
+                (should (equal '("todo.org / One" "todo.org / Two") rsr/agent-attachments-test--offered))
+                (should (equal (list 'agenda (concat "file:" (file-truename file) "::*One"))
+                               (list (plist-get thing :kind) (plist-get thing :target))))
+                (should (equal "One" (plist-get thing :label))))
+              (setq buf (get-file-buffer file))
+              ;; A note: files under NOTES_DIR without org-roam.
+              (rsr/agent-attachments-test--with-config dir notes
+                (cl-letf (((symbol-function 'read-file-name) (lambda (&rest _) note)))
+                  (let ((thing (rsr/agent-attachments--pick 'note s)))
+                    (should (eq 'note (plist-get thing :kind)))
+                    (should (equal (concat "file:" (file-truename note)) (plist-get thing :target)))))
+                ;; With org-roam loaded, its node reader decides.
+                (cl-letf (((symbol-function 'org-roam-node-read) (lambda (&rest _) 'node))
+                          ((symbol-function 'org-roam-node-id) (lambda (_) "ID-1"))
+                          ((symbol-function 'org-roam-node-title) (lambda (_) "An idea"))
+                          ((symbol-function 'featurep)
+                           (let ((orig (symbol-function 'featurep)))
+                             (lambda (f &rest r) (or (eq f 'org-roam) (apply orig f r))))))
+                  (let ((thing (rsr/agent-attachments--pick 'note s)))
+                    (should (equal (list 'note "id:ID-1" "An idea")
+                                   (list (plist-get thing :kind) (plist-get thing :target)
+                                         (plist-get thing :label))))))))
+          (when (get-file-buffer file) (kill-buffer (get-file-buffer file))))))))
+
+(ert-deftest rsr/agent-attachments-pick-urls-files-and-other ()
+  (rsr/agent-attachments-test--with-db
+    (rsr/agent-attachments-test--with-dirs (dir)
+      ;; A typed Linear URL comes back as kind issue; one that is not Linear is refused.
+      (cl-letf (((symbol-function 'read-string)
+                 (lambda (&rest _) "https://linear.app/acme/issue/ENG-2/x")))
+        (let ((thing (rsr/agent-attachments--pick 'issue s)))
+          (should (equal (list 'issue "https://linear.app/acme/issue/ENG-2/x")
+                         (list (plist-get thing :kind) (plist-get thing :target))))))
+      (cl-letf (((symbol-function 'read-string) (lambda (&rest _) "https://example.invalid/x")))
+        (should-error (rsr/agent-attachments--pick 'issue s) :type 'user-error)
+        (should-error (rsr/agent-attachments--pick 'pr s) :type 'user-error))
+      (cl-letf (((symbol-function 'read-string)
+                 (lambda (&rest _) "https://github.com/o/r/pull/4")))
+        (should (eq 'pr (plist-get (rsr/agent-attachments--pick 'pr s) :kind))))
+      (cl-letf (((symbol-function 'read-string) (lambda (&rest _) "")))
+        (should-not (rsr/agent-attachments--pick 'pr s)))
+      ;; A file is read at the owner's directory: the workspace's home.
+      (let* ((home (rsr/agent-workspace--create "Home" dir))
+             (owner (rsr/agent-attachments--owner 'workspace home))
+             (file (expand-file-name "f.txt" dir))
+             start)
+        (write-region "" nil file)
+        (cl-letf (((symbol-function 'read-file-name)
+                   (lambda (_prompt directory &rest _) (setq start directory) file)))
+          (let ((thing (rsr/agent-attachments--pick 'file owner)))
+            (should (equal dir (file-name-as-directory start)))
+            (should (equal (list 'file (concat "file:" file))
+                           (list (plist-get thing :kind) (plist-get thing :target))))))
+        ;; A directory picked as a file stays a file, whatever it looks like.
+        (cl-letf (((symbol-function 'read-file-name) (lambda (&rest _) dir)))
+          (should (eq 'file (plist-get (rsr/agent-attachments--pick 'file owner) :kind)))))
+      ;; Other: a typed link, or a stored one.
+      (cl-letf (((symbol-function 'completing-read) (lambda (&rest _) "man:ls")))
+        (let ((thing (rsr/agent-attachments--pick 'other s)))
+          (should (equal (list 'other "man:ls")
+                         (list (plist-get thing :kind) (plist-get thing :target)))))))))
+
+(ert-deftest rsr/agent-attachments-pick-quit-returns-nil-and-writes-nothing ()
+  (rsr/agent-attachments-test--with-db
+    (rsr/agent-attachments-test--with-dirs (base)
+      (let* ((repo (rsr/agent-attachments-test--repo base))
+             (home (rsr/agent-workspace--create "Home" (car repo)))
+             (owner (rsr/agent-attachments--owner 'workspace home))
+             (todo (expand-file-name "todo.org" base))
+             (buf (generate-new-buffer " *att-quit*"))
+             (entries (list (list :id "q1" :title "Other"
+                                  :session (list :buffer buf :agent-session-id "sid2"
+                                                 :agent-type "claude" :worktree-path "/tmp/"))
+                            (list :id "q2" :title "Shell" :session (list :buffer buf)))))
+        (write-region "* TODO One\n" nil todo)
+        (unwind-protect
+            (cl-letf (((symbol-function 'org-agenda-files) (lambda (&rest _) (list todo)))
+                      ((symbol-function 'rsr/agent-sessions--live-entries) (lambda () entries)))
+              (let ((before (rsr/agent-attachments--rows (list owner))))
+                (cl-letf (((symbol-function 'completing-read) (lambda (&rest _) (signal 'quit nil)))
+                          ((symbol-function 'read-string) (lambda (&rest _) (signal 'quit nil)))
+                          ((symbol-function 'read-file-name) (lambda (&rest _) (signal 'quit nil)))
+                          ((symbol-function 'read-directory-name) (lambda (&rest _) (signal 'quit nil))))
+                  (dolist (kind '(plan codebase worktree agent terminal both agenda note
+                                       issue pr file other))
+                    (should-not (rsr/agent-attachments--pick kind owner))))
+                (should (equal before (rsr/agent-attachments--rows (list owner))))))
+          (when (get-file-buffer todo) (kill-buffer (get-file-buffer todo)))
+          (kill-buffer buf))))))
+
+(ert-deftest rsr/agent-attachments-pick-read-groups-and-repeats ()
+  "The shared reader: groups, a repeated line gets (N), the default is first."
+  (let ((groups '(("one" ("same" . 1) ("other" . 2)) ("two" ("same" . 3))))
+        rsr/agent-attachments-test--offered)
+    (cl-letf (((symbol-function 'completing-read)
+               (lambda (_p table &rest args)
+                 (setq rsr/agent-attachments-test--offered (all-completions "" table))
+                 (should (equal "same (2)" (nth 4 args)))
+                 "same (2)")))
+      (should (= 3 (rsr/agent-attachments--read "Pick: " groups nil 3)))
+      (should (equal '("same (2)" "same" "other") rsr/agent-attachments-test--offered)))))

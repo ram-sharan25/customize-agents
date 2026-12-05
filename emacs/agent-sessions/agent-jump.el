@@ -606,37 +606,8 @@ groups of the nearest level that has any."
         ((plist-get candidate :status) (concat "  " (plist-get candidate :status)))
         (t "")))
 
-(defun rsr/agent-jump--read (prompt groups &optional annotate default)
-  "The VALUE chosen among GROUPS, each (NAME . ((LINE . VALUE) ...)).
-A line repeated in a later group gets \" (N)\"; ANNOTATE maps a VALUE to its
-annotation.  The line of DEFAULT, a VALUE, is listed first and is what RET
-on empty input takes."
-  (let ((count (make-hash-table :test #'equal))
-        lines)
-    (pcase-dolist (`(,name . ,alist) groups)
-      (pcase-dolist (`(,line . ,value) alist)
-        (let ((n (puthash line (1+ (gethash line count 0)) count)))
-          (push (list (if (= n 1) line (format "%s (%d)" line n)) name value) lines))))
-    (setq lines (nreverse lines))
-    (let* ((first (and default (seq-find (lambda (l) (equal (nth 2 l) default)) lines)))
-           (lines (if first (cons first (remq first lines)) lines))
-           (metadata
-             `(metadata (category . agent-jump)
-                        (group-function
-                         . ,(lambda (line transform)
-                              (if transform line (nth 1 (assoc line lines)))))
-                        (annotation-function
-                         . ,(lambda (line)
-                              (if annotate (funcall annotate (nth 2 (assoc line lines))) "")))
-                        (display-sort-function . identity)
-                        (cycle-sort-function . identity))))
-      (nth 2 (assoc (completing-read
-                     prompt
-                     (lambda (string pred action)
-                       (if (eq action 'metadata) metadata
-                         (complete-with-action action lines string pred)))
-                     nil t nil nil (car first))
-                    lines)))))
+(defalias 'rsr/agent-jump--read #'rsr/agent-attachments--read
+  "The reader moved to `rsr/agent-attachments--read'; the jump goes in Task 20.")
 
 (defun rsr/agent-jump--open (candidate)
   "Open CANDIDATE in the selected window; non-nil when something opened.

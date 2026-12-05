@@ -238,35 +238,7 @@ asked, as for a top-level key."
 (define-key rsr/agent-workflow-map (kbd "c") (cons "child..." rsr/agent-workflow-child-map))
 (define-key rsr/agent-workflow-map (kbd "y") (cons "bring in" #'rsr/agent-sessions-bring-in))
 
-;;;; Assigning a code folder (`agent-jump' / shared candidates)
-
-(defvar projectile-known-projects)
-(defvar magit-repository-directories)
-(declare-function magit-list-repos "magit-repos")
-
-(defun rsr/agent-workflow--code-candidates ()
-  "Repositories to offer as a code folder, each once, as directory names.
-Projectile's known projects, magit's `magit-repository-directories' scan,
-the repositories of sessions on the dashboard, and every code folder any
-session has registered.  Directories that no longer exist are dropped."
-  (let (dirs)
-    (dolist (dir (bound-and-true-p projectile-known-projects))
-      (push dir dirs))
-    (when (and (bound-and-true-p magit-repository-directories)
-               (require 'magit-repos nil t))
-      (dolist (dir (magit-list-repos)) (push dir dirs)))
-    (maphash (lambda (_id session)
-               (when-let* ((root (plist-get session :repo-root)))
-                 (push root dirs)))
-             rsr/agent-sessions)
-    (maphash (lambda (key paths)
-               (when (equal (cdr key) "code")
-                 (dolist (path paths) (push path dirs))))
-             (rsr/agent-sessions--registered-folders-table))
-    (seq-filter #'file-directory-p
-                (seq-uniq (mapcar (lambda (dir)
-                                    (file-name-as-directory (expand-file-name dir)))
-                                  (nreverse dirs))))))
+;;;; Showing a folder or file beside the dashboard
 
 (defun rsr/agent-workflow--select-main-window ()
   "Leave the dashboard's side window for the window beside it.
