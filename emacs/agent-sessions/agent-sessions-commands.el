@@ -615,7 +615,7 @@ placement, or the background rule; this constructor never uses point."
     ;; return the newly opened buffer here.
     (when (and (buffer-live-p buf) (not (rsr/agent-keel-pane-p buf)))
       (let ((default-directory (file-name-as-directory (expand-file-name dir))))
-        (rsr/agent-workspace--register-terminal buf)))
+        (rsr/agent-workspace--register-terminal buf t)))
     buf))
 
 (defun rsr/agent-sessions--goto-terminal-row (buf)

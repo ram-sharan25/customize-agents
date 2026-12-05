@@ -429,6 +429,45 @@ and (EVENT SID NAME) sends the terminal's hook NAME for agent session SID."
                                 (list (rsr/agent-attachments--owner 'session "sid-2"))))))
         (should (eql b rsr/agent-workspace-current))))))
 
+(ert-deftest rsr/agent-workspace-placement-variables-belong-to-the-opened-terminal ()
+  "A hook for another terminal inside a bound extent never uses its placement."
+  (rsr/agent-workspace-test--with-db
+    (rsr/agent-workspace-test--with-hook-terminal (other tid event)
+      (let* ((a (rsr/agent-workspace--create "A"))
+             (b (rsr/agent-workspace--create "B"))
+             (owner (rsr/agent-attachments--owner 'session "replaced"))
+             (fresh (generate-new-buffer " *replacement*")))
+        (unwind-protect
+            (progn
+              (rsr/agent-workspace--member-set "replaced" a)
+              (rsr/agent-attachments--attach owner 'file "file:/tmp/keep" "keep me")
+              (rsr/agent-workspace--member-set tid b)
+              (rsr/agent-workspace--set-current b)
+              (with-current-buffer fresh (setq-local rsr/agent-session-id "fresh-tid"))
+              (let ((rsr/agent-workspace--replace-key "replaced")
+                    (rsr/agent-workspace--resume-key "resumed")
+                    (rsr/agent-workspace--landing-override (list :workspace-id a)))
+                ;; The relocation waits for the owner; other agents' hooks run.
+                (event "sid-x" "SessionStart")
+                (should (equal (list :key "replaced" :workspace-id a :folder-id nil)
+                               (rsr/agent-workspace--member "replaced")))
+                (should (equal '("keep me")
+                               (mapcar (lambda (row) (plist-get row :label))
+                                       (rsr/agent-attachments--rows (list owner)))))
+                (should (eql b (plist-get (rsr/agent-workspace--member "sid-x") :workspace-id)))
+                (should-not (buffer-local-value 'rsr/agent-session--resuming-session-id other))
+                ;; The terminal being opened is the one that takes them.
+                (rsr/agent-workspace--register-terminal fresh t)
+                (should-not (rsr/agent-workspace--member "replaced"))
+                (should (eql a (plist-get (rsr/agent-workspace--member "resumed") :workspace-id)))
+                (should (equal "resumed" (buffer-local-value
+                                          'rsr/agent-session--resuming-session-id fresh)))
+                (should (equal '("keep me")
+                               (mapcar (lambda (row) (plist-get row :label))
+                                       (rsr/agent-attachments--rows
+                                        (list (rsr/agent-attachments--owner 'session "resumed"))))))))
+          (kill-buffer fresh))))))
+
 ;;;; The schema and the changeover from schema 3
 
 (ert-deftest rsr/agent-workspace-store-schema-is-version-4 ()

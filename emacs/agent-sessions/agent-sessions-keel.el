@@ -597,7 +597,7 @@ the owner has none for it, the shell starts fresh.  Returns the pane."
       (when (and rsr/agent-keel--seed (not rsr/agent-workspace--resume-key))
         (rsr/agent-sessions--rekey-session
          (rsr/agent-keel--owner-key rsr/agent-keel--seed) (rsr/agent-keel--owner-key id)))
-      (rsr/agent-workspace--register-terminal buf))
+      (rsr/agent-workspace--register-terminal buf t))
     (rsr/agent-sessions--log-open buf)
     (rsr/agent-keel--record buf)
     (unless (plist-get rsr/agent-sessions--open-options :silent)

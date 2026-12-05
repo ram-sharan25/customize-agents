@@ -313,10 +313,10 @@ to the terminal that actually owns the event."
             (rsr/agent-sessions--rekey-session
              (plist-get previous :agent-session-id) agent-session-id))
           (rsr/agent-sessions--adopt-agent-id (gethash session-id rsr/agent-sessions)))
-        ;; A hook never reads point.  Reuse the terminal's stored placement,
-        ;; or file one started outside our launchers by the background rule.
-        (let ((rsr/agent-workspace--landing-override nil))
-          (rsr/agent-workspace--register-terminal buf))
+        ;; A hook never reads point or a placement bound for another opening.
+        ;; Reuse the terminal's stored placement, or file one started outside
+        ;; our launchers by the background rule.
+        (rsr/agent-workspace--register-terminal buf)
         ;; Keep the restore log in step.  `SessionEnd' is the agent telling us
         ;; it is going away while its terminal stays; every other event just
         ;; describes a session that is still running.  Note this deliberately

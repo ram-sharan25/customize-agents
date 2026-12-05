@@ -536,11 +536,16 @@ Return nil when neither gives a workspace; terminal creation will fall back."
               (rsr/agent-workspace--working-view-set id t)
               (rsr/agent-workspace--set-current id)))))
 
-(defun rsr/agent-workspace--register-terminal (buf)
+(defun rsr/agent-workspace--register-terminal (buf &optional opening)
   "File terminal BUF by its durable key and apply its placement to the pane.
-Keep existing membership during adoption, restart and later hook events."
+Keep existing membership during adoption, restart and later hook events.
+OPENING is non-nil only where BUF has just been opened for the caller whose
+dynamic placement (`--landing-override', `--resume-key', `--replace-key')
+is bound.  That placement is for BUF alone: opening waits for the owner, and
+the hook and sync events of other terminals that run meanwhile must not
+read it."
   (with-current-buffer buf
-    (when rsr/agent-workspace--resume-key
+    (when (and opening rsr/agent-workspace--resume-key)
       (setq-local rsr/agent-session--resuming-session-id rsr/agent-workspace--resume-key))
     (let* ((session (or (and rsr/agent-session-id
                              (rsr/agent-sessions--session-for-id rsr/agent-session-id))
@@ -548,12 +553,12 @@ Keep existing membership during adoption, restart and later hook events."
            (keys (rsr/agent-sessions--member-keys session))
            (key (car keys))
            (member nil))
-      (dolist (old (delete-dups (delq nil (cons rsr/agent-workspace--replace-key (cdr keys)))))
+      (dolist (old (delete-dups (delq nil (cons (and opening rsr/agent-workspace--replace-key) (cdr keys)))))
         (when (rsr/agent-workspace--member old)
           (rsr/agent-sessions--rekey-session old key)))
       (setq member (rsr/agent-workspace--member key))
       (unless member
-        (setq member (or rsr/agent-workspace--landing-override
+        (setq member (or (and opening rsr/agent-workspace--landing-override)
                          (rsr/agent-workspace--landing-background)))
         (rsr/agent-workspace--member-set key (plist-get member :workspace-id)
                                         (plist-get member :folder-id)))

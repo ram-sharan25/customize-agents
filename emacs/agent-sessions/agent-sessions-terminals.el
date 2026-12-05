@@ -24,7 +24,7 @@
     (add-hook 'kill-buffer-hook #'rsr/agent-session--cleanup nil t))
   (rsr/agent-sessions--log-open buf)
   (when (fboundp 'rsr/agent-workspace--register-terminal)
-    (rsr/agent-workspace--register-terminal buf))
+    (rsr/agent-workspace--register-terminal buf t))
   (rsr/agent-sessions--refresh-if-visible))
 
 (defun rsr/agent-session--cleanup ()
