@@ -38,6 +38,17 @@ With none, the list offers to attach one."
         (rsr/agent-attachments--open (car rows))
       (rsr/agent-attachments-list owner kind))))
 
+(defun rsr/agent-jump--reach (owner key)
+  "How to find what was attached to OWNER with the find KEY, from where point is.
+A find looks at the level at point and below, so an owner above it needs
+\\[universal-argument]; one in another workspace is out of reach of either."
+  (let ((level (rsr/agent-attachments--level)))
+    (cond ((or (null level) (member owner (rsr/agent-attachments--below level)))
+           (format "C-c s %s opens it" key))
+          ((eql (rsr/agent-attachments--owner-workspace owner) rsr/agent-workspace-current)
+           (format "C-u C-c s %s opens it" key))
+          (t "it is in another workspace"))))
+
 (defun rsr/agent-jump--attach-thing (owner kind thing)
   "Attach THING, as (:kind :target :label), to OWNER, and say what was done.
 KIND is the kind of key pressed: it names the find key in the message."
@@ -48,7 +59,7 @@ KIND is the kind of key pressed: it names the find key in the message."
          (key (plist-get (rsr/agent-attachments--kind (if (eq kind 'both) attached-kind kind)) :key))
          (where (rsr/agent-attachments--owner-description owner)))
     (if (memq result '(added retyped))
-        (message "Attached %s to %s; C-c s %s opens it" attached-kind where key)
+        (message "Attached %s to %s; %s" attached-kind where (rsr/agent-jump--reach owner key))
       (message "Already attached to %s" where))
     result))
 

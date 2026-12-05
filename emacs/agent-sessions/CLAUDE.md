@@ -1196,7 +1196,11 @@ refused).
 **Attaching names the find key.** After `P` the message says "Attached plan to
 agent A1 in folder F in workspace W; C-c s p opens it", the key being the kind's
 own letter, and attaching what is already there says so instead of adding it
-again.
+again. A find looks down from the level at point, so when the owner chosen is
+above that level the message says "C-u C-c s p opens it", and when it is in
+another workspace it says so and names no key. (A find does not fall back to a
+level above, so a new repository workspace's first shell answers `C-c s c` with
+the offer to attach, not the home codebase one `C-u` away.)
 
 **Moving the terminal in view follows it.** `rsr/agent-workspace-move` lands on the
 destination (`--land`, no screen restored) when the selected window shows the

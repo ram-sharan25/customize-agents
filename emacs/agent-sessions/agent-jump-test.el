@@ -265,6 +265,26 @@ knowing all four.  Agents A1 and A2 are in F."
         (should (eq 'both (car picked)))
         (should (string-match-p "Attached terminal to .*; C-c s t opens it" (car messages)))))))
 
+(ert-deftest rsr/agent-jump-attach-message-names-the-key-that-reaches-the-owner ()
+  "A find looks down from the level at point, so an owner above needs C-u."
+  (rsr/agent-jump-test--with-tree
+    (let ((thing (list :kind 'plan :target "file:/zz/up/" :label "Up")) messages)
+      (cl-letf (((symbol-function 'message)
+                 (lambda (fmt &rest args) (push (apply #'format fmt args) messages)))
+                ((symbol-function 'rsr/agent-attachments--read-owner) (lambda (&optional _) ws)))
+        ;; Same level or below it: the plain key.
+        (rsr/agent-jump-test--at f (rsr/agent-jump--attach-thing a1 'plan thing))
+        (should (string-match-p "; C-c s p opens it" (car messages)))
+        ;; Above the level, in the current workspace: C-u reaches it.
+        (rsr/agent-jump-test--at a1 (rsr/agent-jump--attach-thing ws 'plan thing))
+        (should (string-match-p "; C-u C-c s p opens it" (car messages)))
+        ;; In another workspace: no key reaches it from here, and it says so.
+        (let ((other (rsr/agent-attachments--owner
+                      'workspace (rsr/agent-workspace--create "Other"))))
+          (rsr/agent-jump-test--at a1 (rsr/agent-jump--attach-thing other 'plan thing))
+          (should (string-match-p "in another workspace" (car messages)))
+          (should-not (string-match-p "opens it" (car messages))))))))
+
 (ert-deftest rsr/agent-jump-attach-the-thing-at-point-to-a-chosen-owner ()
   (rsr/agent-jump-test--with-tree
     (let* ((plans (file-name-as-directory (expand-file-name "plans" default-directory)))

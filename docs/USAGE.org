@@ -216,7 +216,7 @@ The whole model, the lifecycle and the upgrade are in [[file:WORKSPACES.org][WOR
 | =d= / =D=               | The working view / the full dashboard (=C-c i d= opens the same dashboard).            |
 | =T=                     | A new shell at the checkout's root, in the workspace and folder at point.              |
 
-=C-c S= is the find letters (and =SPC=) at the current workspace.  After an attach the message names the key that opens it ("=C-c s p= opens it").  The kinds: plan (=p=), codebase (=c=), worktree (=w=), agent (=a=), terminal (=t=), agenda (=g=, a TODO heading or an Area project file), note (=n=), issue (=i=, a Linear URL), pull request (=r=, a GitHub URL), file (=f=), other (=o=).  With no workspace alive, every key offers to create one.  The list buffer's own keys are under [[*The attachments list][The attachments list]].
+=C-c S= is the find letters (and =SPC=) at the current workspace.  After an attach the message names the key that opens it ("=C-c s p= opens it"; "=C-u C-c s p=" when you attached above the level you are at, since a find looks down from there).  The kinds: plan (=p=), codebase (=c=), worktree (=w=), agent (=a=), terminal (=t=), agenda (=g=, a TODO heading or an Area project file), note (=n=), issue (=i=, a Linear URL), pull request (=r=, a GitHub URL), file (=f=), other (=o=).  With no workspace alive, every key offers to create one.  The list buffer's own keys are under [[*The attachments list][The attachments list]].
 
 * Emacs restart, reboot, and =R=
 
