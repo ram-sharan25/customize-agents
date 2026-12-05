@@ -1726,6 +1726,8 @@ folder as its default, and is still not nested under it."
   (declare (indent 0) (debug t))
   `(let ((rsr/agent-keel--sync-timer nil)
          (rsr/agent-workspace--startup-state nil)
+         ;; Startup of an Emacs that is starting, not a package loaded late.
+         (after-init-time nil)
          (kill-emacs-hook kill-emacs-hook)
          (window-configuration-change-hook window-configuration-change-hook))
      (unwind-protect (progn ,@body)

@@ -418,6 +418,10 @@ After that, tracking and landing resume without restoring the saved screen."
 (defvar rsr/agent-workspace--startup-timer nil
   "The timer that ends a startup that never finishes.")
 
+(defvar rsr/agent-workspace--startup-live nil
+  "Non-nil when startup began in an Emacs that had already started.
+Its windows are the user's, so startup seeds tracking and restores no screen.")
+
 (defun rsr/agent-workspace--startup-give-up ()
   "End a startup still waiting: track again, leaving the saved screen alone."
   (setq rsr/agent-workspace--startup-timer nil)
@@ -433,6 +437,7 @@ never lasts past `rsr/agent-workspace-startup-timeout'."
   (unless rsr/agent-workspace--startup-state
     (rsr/agent-workspace--load-current)
     (setq rsr/agent-workspace--startup-state 'waiting
+          rsr/agent-workspace--startup-live (and after-init-time t)
           rsr/agent-workspace--startup-timer
           (run-at-time rsr/agent-workspace-startup-timeout nil
                        #'rsr/agent-workspace--startup-give-up))))
@@ -509,7 +514,9 @@ running Emacs holds it."
                               (format "Could not prune the workspace rows: %s"
                                       (error-message-string err)))))
     (condition-case err
-        (rsr/agent-workspace--arrive rsr/agent-workspace-current)
+        (if rsr/agent-workspace--startup-live
+            (rsr/agent-workspace--arrive-seed rsr/agent-workspace-current nil)
+          (rsr/agent-workspace--arrive rsr/agent-workspace-current))
       (error (display-warning 'agent-workspace
                               (format "Could not restore the workspace screen: %s"
                                       (error-message-string err)))))))

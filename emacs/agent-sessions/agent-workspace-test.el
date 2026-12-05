@@ -716,6 +716,30 @@ and (EVENT SID NAME) sends the terminal's hook NAME for agent session SID."
           (setq rsr/agent-workspace--screen-timer nil))
         (kill-buffer shell)))))
 
+(ert-deftest rsr/agent-workspace-setup-in-a-live-emacs-keeps-the-windows ()
+  "Loading the package into a running Emacs seeds tracking, never restores."
+  (rsr/agent-workspace-test--with-db
+    (let ((rsr/agent-workspace--startup-state nil)
+          (rsr/agent-workspace--startup-timer nil)
+          (rsr/agent-workspace--unrestored nil)
+          (after-init-time (current-time))
+          (a (rsr/agent-workspace--create "A"))
+          (note (generate-new-buffer " *live-note*")))
+      (unwind-protect
+          (save-window-excursion
+            (delete-other-windows)
+            (set-window-buffer (selected-window) note)
+            (rsr/agent-workspace--set-current a)
+            (rsr/agent-workspace--screen-save a '(root (buffer . "*scratch*")))
+            (should (rsr/agent-workspace--startup-begin))
+            (rsr/agent-workspace--startup-restore)
+            (should (eq note (window-buffer (selected-window))))
+            (should (eql a rsr/agent-workspace--state-workspace))
+            (should rsr/agent-workspace--state-now))
+        (when (timerp rsr/agent-workspace--startup-timer)
+          (cancel-timer rsr/agent-workspace--startup-timer))
+        (kill-buffer note)))))
+
 ;;;; The schema and the changeover from schema 3
 
 (ert-deftest rsr/agent-workspace-store-schema-is-version-4 ()
