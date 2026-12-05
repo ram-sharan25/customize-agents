@@ -38,6 +38,7 @@ for file in "${files[@]}"; do
     continue
   fi
   out=$(cd "$tmp" && "$EMACS_BIN" -Q --batch \
+    --eval "$TEST_EMACS_ISOLATE" \
     --eval '(progn (setq package-user-dir (getenv "EMACS_PACKAGE_DIR")) (package-initialize))' \
     -L "$tmp" --eval '(setq byte-compile-error-on-warn nil)' \
     -f batch-byte-compile "$file" 2>&1)

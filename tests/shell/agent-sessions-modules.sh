@@ -38,12 +38,14 @@ require_text "$repo/emacs/agent-sessions/CLAUDE.md" 'rsr/agent-sessions-reload'
 
 if test_emacs_check magit; then
   listed=$("$EMACS_BIN" -Q --batch \
+    --eval "$TEST_EMACS_ISOLATE" \
     --eval '(progn (setq package-user-dir (getenv "EMACS_PACKAGE_DIR")) (package-initialize))' \
     -L "$repo/emacs/agent-sessions" -l agent-sessions \
     --eval '(princ (mapconcat #'"'"'symbol-name rsr/agent-sessions--modules " "))' 2>/dev/null)
   [[ "$listed" == "${modules[*]}" ]] \
     || fail "rsr/agent-sessions--modules: '$listed' differs from '${modules[*]}'"
   "$EMACS_BIN" -Q --batch \
+    --eval "$TEST_EMACS_ISOLATE" \
     --eval '(progn (setq package-user-dir (getenv "EMACS_PACKAGE_DIR")) (package-initialize))' \
     -L "$repo/emacs/agent-sessions" -l agent-sessions \
     || fail 'agent-sessions: batch load failed'

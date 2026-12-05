@@ -38,6 +38,35 @@ fi
 EMACS_PACKAGE_DIR=${EMACS_PACKAGE_DIR:-}
 export EMACS_BIN EMACS_PACKAGE_DIR
 
+# Lisp for a test Emacs's first --eval, before any -l: it keeps the run off
+# the user's own agent-sessions database.  `emacs -Q --batch' still has
+# ~/.emacs.d as `user-emacs-directory', so a test that opened the database
+# without binding `rsr/agent-sessions-db-file' reached the live file (and a
+# schema change then migrated it).  So the directory is a fresh temporary
+# one, deleted at exit, the database file is set inside it before the package
+# loads (a defcustom keeps a value set first), and `sqlite-open' refuses the
+# real file.  Every file it opens is listed in $AGENT_SESSIONS_TEST_OPENED
+# when that is set, which run.sh checks after the run.
+TEST_EMACS_ISOLATE='(progn
+  (defvar rsr/agent-sessions-test--live-db
+    (file-truename (expand-file-name "agent-sessions.db" user-emacs-directory)))
+  (defvar rsr/agent-sessions-test--directory
+    (file-name-as-directory (make-temp-file "agent-sessions-test-ued-" t)))
+  (setq user-emacs-directory rsr/agent-sessions-test--directory)
+  (setq rsr/agent-sessions-db-file
+        (expand-file-name "agent-sessions.db" rsr/agent-sessions-test--directory))
+  (add-hook (quote kill-emacs-hook)
+            (lambda () (delete-directory rsr/agent-sessions-test--directory t)))
+  (advice-add (quote sqlite-open) :before
+              (lambda (&optional file)
+                (when file
+                  (let ((true (file-truename (expand-file-name file))))
+                    (when (getenv "AGENT_SESSIONS_TEST_OPENED")
+                      (write-region (concat true "\n") nil
+                                    (getenv "AGENT_SESSIONS_TEST_OPENED") t (quote silent)))
+                    (when (equal true rsr/agent-sessions-test--live-db)
+                      (error "A test opened the live agent-sessions database %s" true)))))))'
+
 if [ -n "${EMACSCLIENT:-}" ]; then
   EMACSCLIENT_BIN=$EMACSCLIENT
 elif [ -n "$EMACS_BIN" ] && [ -x "$(dirname "$EMACS_BIN")/bin/emacsclient" ]; then

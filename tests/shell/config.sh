@@ -42,7 +42,8 @@ cross() { # cross KEY VALUE EXPECTED|refused
     check test "ts $out" = "ts $3"
   fi
   if [ -n "$EMACS_BIN" ]; then
-    out=$(cd "$tmp" && HOME="$h" "$EMACS_BIN" -Q --batch -L "$repo/emacs/agent-sessions" \
+    out=$(cd "$tmp" && HOME="$h" "$EMACS_BIN" -Q --batch --eval "$TEST_EMACS_ISOLATE" \
+      -L "$repo/emacs/agent-sessions" \
       --eval "(progn (setq package-user-dir (getenv \"EMACS_PACKAGE_DIR\")) (package-initialize) (require 'agent-sessions)
                 (princ (condition-case nil (rsr/agent-sessions-config \"$1\") (error \"refused\"))))" 2>/dev/null)
     check test "el $out" = "el $3"
