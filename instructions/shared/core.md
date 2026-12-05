@@ -112,7 +112,11 @@ careful review. Add `--avoid <your own family>` when the session reviews
 your work, and `--only <families>` when I limited them ("only pi", "no
 claude" is `--avoid claude`). Tell me its one-line reason. When it refuses
 (nothing fits, or no fresh quota reading), nothing opens: tell me its
-message and ask; never pick by hand instead. An exploration
+message and ask; never pick by hand instead. When a worker or session
+reports a quota refusal (agy's "Individual quota reached ... Resets in 2h19m20s"
+is invisible to `agy usage` and CodexBar), record it with `agent-pick --block
+FAMILY --for DURATION` (or `--until TIME`) so the next pick skips that family
+until it resets. An exploration
 (`explore-session`) is not picked: it reports back through your own
 agent's channel, so it runs on your agent.
 

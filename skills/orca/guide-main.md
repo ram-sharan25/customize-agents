@@ -179,8 +179,23 @@ worker reviews your work, and `--only` when the human limited the families;
 a `--type` given with it stays the agent (the pick gives its model and
 effort, and refuses when `--avoid` or `--only` rule it out). When it refuses
 (exit 3, nothing fits; exit 5, no fresh quota reading), nothing is spawned:
-relay its message to the human. The rest of this section is for when you name the
-model yourself.
+relay its message to the human.
+
+**Record a quota refusal.** Some limits no reader can see (agy's per-user
+"Individual quota reached ... Resets in 2h19m20s" while `agy usage` and
+CodexBar still show the shared window mostly free). When a worker reports it
+was refused for quota, run, before the next spawn:
+
+    agent-pick --block agy --for 2h19m20s     # or --until 2026-12-06T03:00:00Z
+
+with the family the worker ran on (`claude`, `pi`, `agy`; a family or quota
+name also works) and the reset time from its message. `--for` takes the
+message's own form (`2h19m20s`, `90m`; spaces are fine). A worker refused
+before it could call `done` sends nothing: when you see a quota refusal in
+its terminal or log, block the family yourself. `agent-pick` then treats
+that family as empty until then, and the block lapses by itself;
+`agent-pick --unblock agy` forgets it. Never read or print a key to find out
+a limit. The rest of this section is for when you name the model yourself.
 
 `--model NAME` launches that worker on a specific model instead of the human's
 default. `NAME` is whatever the agent's own CLI accepts — for `claude`, an alias

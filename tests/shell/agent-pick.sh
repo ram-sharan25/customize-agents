@@ -7,6 +7,32 @@ source "$(dirname "$0")/../skills/lib.sh"
 pick="$repo/emacs/agent-sessions/bin/agent-pick"
 tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
 out="$tmp/out"; err="$tmp/err"
+mkdir -p "$tmp/bin"
+cat > "$tmp/bin/codexbar" <<'SH'
+#!/bin/sh
+printf '%s\n' "$3" >> "$CALLS"
+[ "${REFRESH_SLOW:-0}" = 1 ] && sleep 5
+[ -n "${REFRESH_SLEEP:-}" ] && sleep "$REFRESH_SLEEP"
+[ "${REFRESH_OK:-0}" = 1 ] || exit 42
+python3 - "$3" <<'PY'
+import datetime as dt, json, os, sys
+provider = sys.argv[1]
+usage = {"updatedAt": dt.datetime.now(dt.timezone.utc).isoformat(),
+         "primary": {"usedPercent": 99 if provider == "codex" else 10},
+         "secondary": {"usedPercent": 10}}
+if provider == "antigravity":  # what the real CLI sends: the week is only here
+    del usage["secondary"]
+    usage["extraRateWindows"] = [
+        {"id": "antigravity-quota-summary-gemini-5h", "window": {"windowMinutes": 300, "usedPercent": 1}},
+        {"id": "antigravity-quota-summary-gemini-weekly",
+         "window": {"windowMinutes": 10080, "usedPercent": float(os.environ.get("AGY_WEEK_USED", 7))}}]
+print(json.dumps([{"provider": provider, "usage": usage}]))
+PY
+SH
+chmod +x "$tmp/bin/codexbar"
+export PATH="$tmp/bin:$PATH" CALLS="$tmp/calls"
+# The user's own block file must never reach a test; $blocks starts absent.
+blocks="$tmp/blocks.json"; export AGENT_QUOTA_BLOCKS="$blocks"
 
 cat > "$tmp/catalog.json" <<'JSON'
 { "max_age_minutes": 15,
@@ -67,6 +93,7 @@ refuses() { # refuses CODE LABEL ARGS...
 said() { grep -qF -- "$1" "$err" || fail "$2: expected '$1' in: $(cat "$err")"; }
 
 snapshot 10 10 90
+rm -f "$CALLS"
 picks "--agent claude --model cheap-c --effort low" "cheapest" --strength 1
 picks "--agent pi --model terra --effort medium" "strength 3" --strength 3
 picks "--agent agy --model gem-high --effort high" "strength 4" --strength 4
@@ -76,6 +103,206 @@ picks "--agent claude --model big-c --effort medium" "trait" --strength 1 --trai
 picks "--agent claude --model big-c --effort medium" "named agent" --strength 3 --agent claude
 run --strength 3
 said "agent-pick: pi terra medium: strength 3 (needed 3), cost 3.75, codex 90% session / 95% week left" "reason line"
+[ ! -e "$CALLS" ] || fail "fresh readings must not invoke CLI"
+
+# Only the stale provider is fetched, and its new number changes the pick.
+snapshot 10 10 90
+patch 'by["codex"]["updatedAt"] = "2020-01-01T00:00:00Z"'
+REFRESH_OK=1 picks "--agent agy --model gem-high --effort high" "refresh changes pick" --strength 3
+[ "$(cat "$CALLS")" = codex ] || fail "refresh called wrong providers"
+snapshot 10 10 90 30
+refuses 5 "refresh failure" --strength 1 --only pi
+said "CodexBar CLI failed (exit 42)" "refresh failure reason"
+# A CLI that outlives the budget is cut off and the pick refuses.
+REFRESH_SLOW=1 REFRESH_OK=1 AGENT_PICK_REFRESH_TIMEOUT=1 refuses 5 "refresh timeout" --strength 1 --only pi
+said "CodexBar refresh timed out" "refresh timeout reason"
+# CodexBar not installed at all: same refusal, saying so.
+PATH="/usr/bin:/bin" refuses 5 "no CLI" --strength 1 --only pi
+said "CodexBar CLI not found on PATH" "no CLI reason"
+snapshot 10 10 90
+
+# Quota blocks: a refusal CodexBar cannot see (agy's per-user limit) is recorded
+# with --block, and the family counts as having nothing left until it resets.
+snapshot 10 10 90
+blocked_until() { python3 -I - "$blocks" "$1" <<'PY'
+import datetime as dt, json, sys
+d = json.load(open(sys.argv[1]))
+t = dt.datetime.fromisoformat(d[sys.argv[2]].replace("Z", "+00:00"))
+print(round((t - dt.datetime.now(dt.timezone.utc)).total_seconds()))
+PY
+}
+rm -f "$blocks"
+"$pick" --catalog "$tmp/catalog.json" --block agy --for 2h19m20s > "$out" 2> "$err" \
+  || fail "--block --for: exit $?: $(cat "$err")"
+[ ! -s "$out" ] || fail "--block printed on stdout: $(cat "$out")"
+said "agy blocked until" "block confirmation"
+left=$(blocked_until agy); [ "$left" -ge 8355 ] && [ "$left" -le 8365 ] || fail "block lasts $left s, want 8360"
+picks "--agent claude --model big-c --effort medium" "blocked agy is passed over" --strength 4
+refuses 3 "only a blocked family" --strength 2 --only agy
+said "agy blocked until" "blocked reason"
+said "quota refusal recorded" "blocked reason says why"
+run --strength 4 --explain
+said "gem-high" "explain lists the blocked option"
+# Blocked options are not read: no CLI call and no reading needed for agy.
+patch 'by["antigravity"]["primary"] = "x"'
+rm -f "$CALLS"
+picks "--agent claude --model big-c --effort medium" "blocked family needs no reading" --strength 4
+[ ! -e "$CALLS" ] || fail "a blocked family must not be refreshed"
+snapshot 10 10 90
+# A block matches the agent, the family or the quota provider.
+for name in google antigravity; do
+  rm -f "$blocks"
+  "$pick" --catalog "$tmp/catalog.json" --block $name --until 2999-01-01T00:00:00Z 2> "$err" \
+    || fail "--block $name: $(cat "$err")"
+  picks "--agent claude --model big-c --effort medium" "block by $name" --strength 4
+done
+[ "$(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1]))["antigravity"])' "$blocks")" = 2999-01-01T00:00:00Z ] \
+  || fail "--until not stored in UTC form"
+# --until with an offset is stored as UTC; a second block replaces the first
+# and keeps the others.
+"$pick" --catalog "$tmp/catalog.json" --block pi --until 2999-01-01T02:00:00+02:00 2> "$err" || fail "offset: $(cat "$err")"
+"$pick" --catalog "$tmp/catalog.json" --block antigravity --for 1h 2> "$err" || fail "replace: $(cat "$err")"
+left=$(blocked_until antigravity); [ "$left" -le 3605 ] || fail "block was not replaced: $left"
+[ "$(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1]))["pi"])' "$blocks")" = 2999-01-01T00:00:00Z ] \
+  || fail "offset time or other block lost"
+# Durations may be spaced or mixed case, as pasted from a refusal message.
+rm -f "$blocks"
+"$pick" --catalog "$tmp/catalog.json" --block agy --for "2h 19m 20S" 2> "$err" || fail "spaced duration: $(cat "$err")"
+left=$(blocked_until agy); [ "$left" -ge 8355 ] && [ "$left" -le 8365 ] || fail "spaced duration lasts $left s"
+# A block that has expired is ignored, and is dropped on the next write.
+printf '{"agy": "2020-01-01T00:00:00Z"}\n' > "$blocks"
+picks "--agent agy --model gem-high --effort high" "expired block" --strength 4
+"$pick" --catalog "$tmp/catalog.json" --block pi --for 1h 2> "$err" || fail "write after expiry: $(cat "$err")"
+grep -q agy "$blocks" && fail "expired block kept: $(cat "$blocks")"
+# --unblock clears one family and says nothing when it was not blocked.
+"$pick" --catalog "$tmp/catalog.json" --unblock pi 2> "$err" || fail "--unblock: $(cat "$err")"
+grep -q '"pi"' "$blocks" && fail "--unblock left it: $(cat "$blocks")"
+said "pi unblocked" "unblock confirmation"
+"$pick" --catalog "$tmp/catalog.json" --unblock pi 2> "$err" || fail "--unblock twice: $(cat "$err")"
+said "pi is not blocked" "unblock of a free family"
+# Mistakes are refused, and nothing is written.
+rm -f "$blocks"
+blockbad() { # blockbad LABEL ARGS...
+  local label=$1; shift
+  "$pick" --catalog "$tmp/catalog.json" "$@" > "$out" 2> "$err"
+  [ $? -eq 2 ] || fail "$label: expected exit 2: $(cat "$err")"
+  [ ! -e "$blocks" ] || fail "$label wrote a block file"
+}
+blockbad "unknown family" --block mistral --for 1h
+blockbad "no end" --block agy
+blockbad "both ends" --block agy --for 1h --until 2999-01-01T00:00:00Z
+blockbad "bad duration" --block agy --for soon
+blockbad "zero duration" --block agy --for 0s
+blockbad "huge duration" --block agy --for 999999999999d
+blockbad "huge 'until' year" --block agy --until 9999-12-31T23:59:59-23:00
+blockbad "bad time" --block agy --until tomorrow
+blockbad "past time" --block agy --until 2020-01-01T00:00:00Z
+blockbad "--for alone" --for 1h
+cat > "$tmp/many.json" <<'JSON'
+{ "effort_cost": { "high": 1 },
+  "models": [
+JSON
+for i in 1 2 3 4 5 6 7 8; do
+  sep=,; [ $i = 8 ] && sep=
+  printf '    { "agent": "fam%s", "family": "f%s", "quota": "q%s", "model": "m", "price": 1, "efforts": { "high": 3 } }%s\n' $i $i $i "$sep" >> "$tmp/many.json"
+done
+printf '  ] }\n' >> "$tmp/many.json"
+# Names that mean the same thing are one block: --unblock agy undoes --block
+# antigravity, and the reason quotes the block that lasts longest.
+rm -f "$blocks"
+"$pick" --catalog "$tmp/catalog.json" --block antigravity --for 1h 2> "$err" || fail "alias block: $(cat "$err")"
+"$pick" --catalog "$tmp/catalog.json" --unblock agy 2> "$err" || fail "alias unblock: $(cat "$err")"
+said "agy unblocked" "alias unblock says what it did"
+grep -q antigravity "$blocks" && fail "alias unblock left the block: $(cat "$blocks")"
+printf '{"agy": "2999-01-01T01:00:00Z", "antigravity": "2999-01-01T03:00:00Z", "google": "2999-01-01T02:00:00Z"}\n' > "$blocks"
+refuses 3 "several blocks on one family" --strength 2 --only agy
+said "blocked until 2999-01-01T03:00:00Z" "longest block quoted"
+"$pick" --catalog "$tmp/catalog.json" --unblock agy 2> "$err" || fail "unblock all aliases: $(cat "$err")"
+[ "$(python3 -I -c 'import json,sys; print(len(json.load(open(sys.argv[1]))))' "$blocks")" = 0 ] \
+  || fail "aliases left behind: $(cat "$blocks")"
+# A block on a wider name (a family with two agents) is not undone by naming one agent.
+cat > "$tmp/wide.json" <<'JSON'
+{ "effort_cost": { "high": 1 },
+  "models": [
+    { "agent": "agy", "family": "google", "quota": "antigravity", "model": "a", "price": 1, "efforts": { "high": 3 } },
+    { "agent": "gcli", "family": "google", "quota": "gemini", "model": "b", "price": 1, "efforts": { "high": 3 } } ] }
+JSON
+printf '{"google": "2999-01-01T00:00:00Z"}\n' > "$blocks"
+"$pick" --catalog "$tmp/wide.json" --unblock agy 2> "$err"; [ $? -eq 1 ] || fail "narrow unblock of a wide block: exit $?"
+said "still blocked via google until 2999-01-01T00:00:00Z" "wide block named"
+grep -q google "$blocks" || fail "wide block was dropped"
+printf '{"agy": "2999-01-01T00:00:00Z", "gcli": "2999-01-01T00:00:00Z", "unrelated": "2999-01-01T00:00:00Z"}\n' > "$blocks"
+"$pick" --catalog "$tmp/wide.json" --unblock google 2> "$err" || fail "wide unblock: $(cat "$err")"
+[ "$(python3 -I -c 'import json,sys; print(sorted(json.load(open(sys.argv[1]))))' "$blocks")" = "['unrelated']" ] \
+  || fail "wide unblock kept: $(cat "$blocks")"
+rm -f "$blocks"
+# Concurrent --block calls for different families all land: the read-modify-write
+# is serialised, and no temporary file is left behind.
+rm -f "$blocks"
+for i in 1 2 3 4 5 6 7 8; do
+  "$pick" --catalog "$tmp/many.json" --block "fam$i" --for 1h 2> /dev/null &
+done
+wait
+n=$(python3 -I -c 'import json,sys; print(len(json.load(open(sys.argv[1]))))' "$blocks")
+[ "$n" = 8 ] || fail "concurrent blocks: $n of 8 kept: $(cat "$blocks")"
+[ "$(ls "$tmp" | grep -c 'blocks.json.*tmp')" = 0 ] || fail "temporary block file left behind"
+# A damaged block file is an error, never silently no blocks.
+printf 'not json' > "$blocks"
+refuses 2 "damaged block file" --strength 1
+printf '{"agy": "whenever"}' > "$blocks"
+refuses 2 "damaged block entry" --strength 1
+rm -f "$blocks"
+# A link to nothing is a configured file that cannot be read, not "no blocks";
+# --block must not replace it either.
+ln -s "$tmp/nowhere.json" "$blocks"
+refuses 2 "dangling block file" --strength 1
+"$pick" --catalog "$tmp/catalog.json" --block agy --for 1h > "$out" 2> "$err"
+[ $? -eq 2 ] || fail "--block over a dangling link: expected exit 2: $(cat "$err")"
+[ -L "$blocks" ] || fail "--block replaced the dangling link"
+rm -f "$blocks"
+# The default place is ~/.customize-agents/quota-blocks.json.
+home2="$tmp/home2"; mkdir -p "$home2"
+env -u AGENT_QUOTA_BLOCKS HOME="$home2" "$pick" --catalog "$tmp/catalog.json" --block agy --for 1h 2> "$err" \
+  || fail "default location: $(cat "$err")"
+[ -s "$home2/.customize-agents/quota-blocks.json" ] || fail "block not written under HOME"
+
+# The week window of antigravity is only in extraRateWindows, in the snapshot
+# and in what the CLI returns; 10080 minutes is the week, 300 the session.
+snapshot 10 10 90
+patch 'e = by["antigravity"]; del e["usageRows"]; e["extraRateWindows"] = [{"id": "x", "window": {"windowMinutes": 300, "usedPercent": 1}}, {"id": "y", "window": {"windowMinutes": 10080, "usedPercent": 97}}]'
+refuses 3 "week in extraRateWindows" --strength 2 --only agy
+said "antigravity week 3% left (min 10)" "extraRateWindows week read"
+patch 'by["antigravity"]["extraRateWindows"][1]["window"]["usedPercent"] = 20'
+picks "--agent agy --model gem-high --effort high" "extraRateWindows week with room" --strength 2 --only agy
+snapshot 10 10 90 30
+rm -f "$CALLS"
+REFRESH_OK=1 AGY_WEEK_USED=95 refuses 3 "CLI week in extraRateWindows" --strength 2 --only agy
+said "antigravity week 5% left (min 10)" "CLI extraRateWindows week read"
+REFRESH_OK=1 AGY_WEEK_USED=7 picks "--agent agy --model gem-high --effort high" "CLI week with room" --strength 2 --only agy
+# With no snapshot at all, every provider that could win is asked of the CLI.
+rm -f "$CALLS" "$tmp/snap.json"
+REFRESH_OK=1 picks "--agent claude --model cheap-c --effort low" "no snapshot, refresh works" --strength 1
+[ "$(sort "$CALLS" | tr '\n' ' ')" = "antigravity claude codex " ] || fail "no snapshot asked: $(cat "$CALLS")"
+# The 30 s budget is shared: with 3 s and 2 s per call, the second provider
+# gets only the 1 s left and times out; the first call's success does not reset it.
+rm -f "$CALLS"
+REFRESH_OK=1 REFRESH_SLEEP=2 AGENT_PICK_REFRESH_TIMEOUT=3 refuses 5 "shared budget" --strength 1
+said "CodexBar refresh timed out" "shared budget reason"
+[ "$(wc -l < "$CALLS" | tr -d ' ')" = 2 ] || fail "budget: expected exactly 2 calls: $(cat "$CALLS")"
+snapshot 10 10 90
+# --until with no time zone is the caller's local time.
+rm -f "$blocks"
+naive=$(python3 -I -c 'import datetime as dt; print((dt.datetime.now() + dt.timedelta(hours=2)).strftime("%Y-%m-%dT%H:%M:%S"))')
+"$pick" --catalog "$tmp/catalog.json" --block agy --until "$naive" 2> "$err" || fail "naive --until: $(cat "$err")"
+left=$(blocked_until agy); [ "$left" -ge 7190 ] && [ "$left" -le 7205 ] || fail "naive time kept as $left s from now, want 7200"
+rm -f "$blocks"
+# Mixed commands and options that do not belong are refused.
+blockbad "block and unblock" --block agy --unblock agy --for 1h
+blockbad "unblock with a time" --unblock agy --for 1h
+blockbad "block with strength" --block agy --for 1h --strength 3
+blockbad "block with explain" --block agy --for 1h --explain
+blockbad "block with avoid" --block agy --for 1h --avoid claude
+refuses 2 "--for without --block" --strength 1 --for 1h
 
 # Ties: equal cost goes to the stronger option, then to catalog order.
 cat > "$tmp/ties.json" <<'JSON'
@@ -134,6 +361,11 @@ snapshot 10 10 90
 patch 'd["entries"] = [by["claude"], by["codex"]]'
 picks "--agent claude --model big-c --effort xhigh" "missing provider too weak to matter" --strength 5 --avoid openai
 
+# A bad refresh budget is a bad argument, not a traceback.
+for v in soon 0 -5 nan inf; do
+  AGENT_PICK_REFRESH_TIMEOUT=$v refuses 2 "refresh timeout $v" --strength 1
+  said "AGENT_PICK_REFRESH_TIMEOUT" "refresh timeout $v named"
+done
 # Bad arguments and catalogs: exit 2.
 snapshot 10 10 90
 refuses 2 "no strength" --only pi

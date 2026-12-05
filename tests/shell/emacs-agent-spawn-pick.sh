@@ -19,8 +19,17 @@ printf '%s\n' "\$2" > "$tmp/call"
 echo '"Spawned 9-9"'
 EOF
 chmod +x "$tmp/fake/emacsclient"
+cat > "$tmp/fake/codexbar" <<'SH'
+#!/bin/sh
+printf '%s\n' "$3" >> "$CALLS"
+[ "${REFRESH_OK:-0}" = 1 ] || exit 42
+printf '[{"provider":"%s","usage":{"updatedAt":"%s","primary":{"usedPercent":99},"secondary":{"usedPercent":10}}}]\n' "$3" "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+SH
+chmod +x "$tmp/fake/codexbar"
+export CALLS="$tmp/calls"
 
 fresh=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+export FRESH="$fresh"
 cat > "$tmp/snap.json" <<JSON
 {"entries": [
  {"provider": "claude", "updatedAt": "$fresh", "primary": {"usedPercent": 10}, "secondary": {"usedPercent": 10}},
@@ -36,7 +45,7 @@ JSON
 ea() {
   rm -f "$tmp/call"
   env -u EMACSCLIENT PATH="$tmp/fake:/usr/bin:/bin" EMACS_AGENT_SESSION_ID=1-2 \
-    CODEXBAR_SNAPSHOT="$tmp/snap.json" AGENT_MODELS="$tmp/models.json" \
+    AGENT_QUOTA_BLOCKS="$tmp/no-blocks.json" CODEXBAR_SNAPSHOT="$tmp/snap.json" AGENT_MODELS="$tmp/models.json" \
     sh "$bin" spawn --worktree "$tmp" --task T "$@" >/dev/null 2>"$tmp/err"
 }
 sent() { grep -qF -- "$1" "$tmp/call" 2>/dev/null; }
@@ -44,6 +53,18 @@ sent() { grep -qF -- "$1" "$tmp/call" 2>/dev/null; }
 ea --strength 5; check test $? -eq 0
 check sent '"1-2" "pi"'
 check sent '"T" "" "p5" "high")'
+check test ! -e "$CALLS"
+
+# A stale codex reading is refreshed and its low quota changes the spawn.
+perl -i -pe 's/("provider": "codex", "updatedAt": ")[^"]+/$1 . "2020-01-01T00:00:00Z"/e' "$tmp/snap.json"
+REFRESH_OK=1 ea --strength 5; check test $? -eq 0
+check sent '"c5" "high")'
+check grep -qx codex "$CALLS"
+ea --strength 5; rc=$?
+check test "$rc" -eq 5
+check test ! -e "$tmp/call"
+check grep -q 'CodexBar CLI failed (exit 42)' "$tmp/err"
+perl -i -pe 's/("provider": "codex", "updatedAt": ")[^"]+/$1 . $ENV{FRESH}/e' "$tmp/snap.json"
 
 ea --strength 5 --type claude; check test $? -eq 0
 check sent '"claude"'
