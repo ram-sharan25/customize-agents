@@ -1447,10 +1447,14 @@ worktree, that worktree.  Rows have `:id' nil and `:derived' t."
 
 (defun rsr/agent-attachments--collect (owners &optional kinds category)
   "The rows of OWNERS, optionally of KINDS and CATEGORY: the stored ones and
-the derived ones, a derived row dropped when a stored one has its target.
-Derived rows are attachments, so none come with the `inbox' category."
+the derived ones, a derived row dropped when a stored one is the same thing:
+the same kind and target.  Derived rows are attachments, so none come with the
+`inbox' category."
   (let* ((stored (rsr/agent-attachments--rows owners kinds category))
-         (have (mapcar (lambda (r) (rsr/agent-attachments--identity (plist-get r :target)))
+         ;; A thing is its kind and its target: the home attached as a file is
+         ;; not the codebase, so it does not hide the derived codebase row.
+         (have (mapcar (lambda (r) (cons (plist-get r :kind)
+                                         (rsr/agent-attachments--identity (plist-get r :target))))
                        (seq-filter (lambda (r) (eq (plist-get r :category) 'attachment)) stored)))
          ;; The members' rows are read from one list of entries, not one per member.
          (rsr/agent-attachments--entries
@@ -1460,8 +1464,9 @@ Derived rows are attachments, so none come with the `inbox' category."
          (derived (unless (eq category 'inbox)
                     (seq-filter (lambda (r)
                                   (and (or (null kinds) (memq (plist-get r :kind) kinds))
-                                       (not (member (rsr/agent-attachments--identity
-                                                     (plist-get r :target))
+                                       (not (member (cons (plist-get r :kind)
+                                                          (rsr/agent-attachments--identity
+                                                           (plist-get r :target)))
                                                     have))))
                                 (mapcan #'rsr/agent-attachments--derived owners)))))
     (append stored derived)))

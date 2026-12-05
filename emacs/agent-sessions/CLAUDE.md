@@ -1476,8 +1476,9 @@ and folders" and "jump to any of it" ask for. All are `:id` nil and `:derived`
 t, never stored, so a restart cannot lose them (a member row is `:member` t and
 reads "(member)", the repository's "(repository)"); a member nothing can open
 (no terminal, no directory to resume in) gives none. `--collect` is the stored
-rows plus the derived ones, a derived row dropped when a stored attachment names
-the same thing (`--identity`: the target, an agent by type and session id).
+rows plus the derived ones, a derived row dropped when a stored attachment is
+the same thing: the same kind and `--identity` (the target, an agent by type and
+session id), so the home attached as a `file` does not hide its codebase.
 Every list and find goes through it; `k`, `l`, `K` and `m` on a derived row
 refuse, and opening one stamps nothing; a member row opens as an attachment of
 its agent or shell does, showing just that terminal.

@@ -1480,6 +1480,25 @@ agent A2 (\"sid2\") in F; `f' is F's owner, `a1' and `a2' the agents' owners."
       ;; A member the dashboard does not know has no row.
       (should (= 1 (length (rsr/agent-attachments--collect (list f) '(agent))))))))
 
+(ert-deftest rsr/agent-attachments-collect-drops-a-derived-row-only-for-the-same-kind ()
+  "The home attached as a `file' does not hide its codebase, filtered or not."
+  (rsr/agent-attachments-test--with-db
+    (rsr/agent-attachments-test--with-dirs (base)
+      (let* ((main (car (rsr/agent-attachments-test--repo base)))
+             (home (rsr/agent-workspace--create "Repo" main))
+             (ws (rsr/agent-attachments--owner 'workspace home)))
+        (rsr/agent-attachments--attach ws 'file (concat "file:" main) "As a file")
+        (cl-flet ((kinds (&optional only)
+                    (mapcar (lambda (r) (plist-get r :kind))
+                            (seq-filter (lambda (r) (equal (concat "file:" main) (plist-get r :target)))
+                                        (rsr/agent-attachments--collect (list ws) only)))))
+          (should (equal '(file codebase) (seq-sort-by #'symbol-name #'string> (kinds))))
+          (should (equal '(codebase) (kinds '(codebase))))
+          ;; Attached as what it is, the stored row stands alone.
+          (rsr/agent-attachments--attach ws 'codebase (concat "file:" main) "Mine")
+          (should (equal '(file codebase) (seq-sort-by #'symbol-name #'string> (kinds))))
+          (should (= 1 (length (rsr/agent-attachments--collect (list ws) '(codebase))))))))))
+
 (ert-deftest rsr/agent-attachments-list-derived-rows-of-a-home ()
   (rsr/agent-attachments-test--with-db
     (rsr/agent-attachments-test--with-dirs (base)
