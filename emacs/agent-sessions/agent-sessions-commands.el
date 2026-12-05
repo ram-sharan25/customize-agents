@@ -141,7 +141,8 @@ are untouched."
 (defun rsr/agent-sessions--kill-session ()
   "Kill the session at point and move to a neighboring session row.
 A not-running row is forgotten: its record ends and its row goes."
-  (let* ((section (magit-current-section))
+  (let* ((dashboard (current-buffer))
+         (section (magit-current-section))
          (lost (and section (eq (oref section type) 'rsr/agent-session-row)
                     (rsr/agent-keel-lost-p (oref section value))))
          (session (rsr/agent-sessions--session-at-point))
@@ -151,10 +152,11 @@ A not-running row is forgotten: its record ends and its row goes."
     (cond
      (lost
       (rsr/agent-keel-forget-lost lost)
-      (rsr/agent-sessions--refresh)
-      (rsr/agent-sessions--refresh-if-visible (current-buffer))
-      (when nearby-id
-        (rsr/agent-sessions--goto-session-id nearby-id)))
+      (when (buffer-live-p dashboard)
+        (with-current-buffer dashboard
+          (rsr/agent-sessions--refresh)
+          (when nearby-id
+            (rsr/agent-sessions--goto-session-id nearby-id)))))
      ((not (buffer-live-p buf))
       (message "No session at point."))
      (t
@@ -163,10 +165,14 @@ A not-running row is forgotten: its record ends and its row goes."
         ;; the deleted section cannot be restored and that refresh lands at
         ;; point-min.  Re-render defensively (for terminals without the hook),
         ;; then select the adjacent surviving row by its stable session id.
-        (rsr/agent-sessions--refresh)
-        (rsr/agent-sessions--refresh-if-visible (current-buffer))
-        (when nearby-id
-          (rsr/agent-sessions--goto-session-id nearby-id)))))))
+        ;; Removing the workspace's last row ended it and restored the next
+        ;; screen, which may have made another buffer current: go back to the
+        ;; dashboard, or the render would erase that one.
+        (when (buffer-live-p dashboard)
+          (with-current-buffer dashboard
+            (rsr/agent-sessions--refresh)
+            (when nearby-id
+              (rsr/agent-sessions--goto-session-id nearby-id)))))))))
 
 (defun rsr/agent-sessions-mark-unread (&optional unmark)
   "Mark the session at point as unread — i.e. needing attention.

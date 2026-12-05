@@ -740,6 +740,31 @@ and (EVENT SID NAME) sends the terminal's hook NAME for agent session SID."
           (cancel-timer rsr/agent-workspace--startup-timer))
         (kill-buffer note)))))
 
+(ert-deftest rsr/agent-workspace-dashboard-kill-refreshes-the-dashboard-after-a-switch ()
+  "Ending the current workspace by `k' leaves another buffer current; refresh the dashboard."
+  (let ((dash (generate-new-buffer " *dash*"))
+        (victim (generate-new-buffer " *victim*"))
+        (other (generate-new-buffer " *other-workspace-file*"))
+        refreshed gone)
+    (unwind-protect
+        (cl-letf (((symbol-function 'magit-current-section) #'ignore)
+                  ((symbol-function 'rsr/agent-sessions--session-at-point)
+                   (lambda () (list :buffer victim)))
+                  ((symbol-function 'rsr/agent-sessions--nearby-session-id) (lambda () "near"))
+                  ((symbol-function 'kill-buffer)
+                   (lambda (&rest _)
+                     ;; The workspace ended; its successor's screen took the window.
+                     (set-buffer other)
+                     t))
+                  ((symbol-function 'rsr/agent-sessions--refresh)
+                   (lambda () (push (current-buffer) refreshed)))
+                  ((symbol-function 'rsr/agent-sessions--goto-session-id)
+                   (lambda (id) (push (cons id (current-buffer)) gone))))
+          (with-current-buffer dash (rsr/agent-sessions--kill-session))
+          (should (equal (list dash) refreshed))
+          (should (equal (list (cons "near" dash)) gone)))
+      (dolist (buf (list dash victim other)) (kill-buffer buf)))))
+
 ;;;; The schema and the changeover from schema 3
 
 (ert-deftest rsr/agent-workspace-store-schema-is-version-4 ()
