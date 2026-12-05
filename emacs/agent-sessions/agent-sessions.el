@@ -136,6 +136,8 @@ the keel adoption at startup, and starting the Emacs server
   ;; window runs only the second hook.
   (add-hook 'window-buffer-change-functions #'rsr/agent-sessions--mark-on-screen-soon)
   (add-hook 'window-configuration-change-hook #'rsr/agent-sessions--mark-on-screen-soon)
+  (add-hook 'window-configuration-change-hook #'rsr/agent-workspace--track)
+  (add-hook 'kill-emacs-hook #'rsr/agent-workspace--flush-screen)
   ;; Record that sessions still running at exit were *not* closed by the user.
   ;; This is the half of the close-detection scheme that runs when Emacs goes
   ;; away in an orderly fashion; `kill-buffer-hook' covers the other half, and

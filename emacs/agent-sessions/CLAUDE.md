@@ -1233,6 +1233,13 @@ agent sent). `shared_links`, `registered_folders`, `shared_files` and
 names its saved versions in its `snapshot_*` columns, so a row that moves
 keeps them.
 
+**A workspace screen includes the whole selected frame.** The workspace
+model tracks the current and previous window states and saves the current
+one after a short delay, on a package jump, and at shutdown. A workspace
+switch restores panes by keel owner id, reopens existing files by path, and
+skips missing buffers. Jumping to a terminal through `C-c s` shows just that
+terminal; dashboard `RET` still brings its keel split set.
+
 **A member is keyed by the most durable identity a terminal has.** The
 agent's session id (or the one it is resuming); else `keel:` and the keel
 owner's id, which outlives an Emacs restart where the dashboard id does not;

@@ -28,6 +28,7 @@
 (declare-function rsr/agent-sessions--buffer-for-agent-session "agent-sessions")
 (declare-function rsr/agent-sessions--display-buffer-here "agent-sessions")
 (declare-function rsr/agent-sessions--row-locations "agent-sessions")
+(declare-function rsr/agent-workspace--before-jump "agent-workspace")
 (declare-function ghostel "ghostel")
 (declare-function ghostel-send-key "ghostel")
 (declare-function magit-list-repos "magit-repos")
@@ -71,9 +72,9 @@
           (setq rest (cdr rest)))
         (nconc (nreverse out) rest)))))
 
-(defun rsr/agent-keel--state-get (root)
+(defun rsr/agent-keel--state-get (root &optional keep-duplicates)
   "The writable state of window ROOT, panes named \"keel:<owner-id>\".
-A pane shown twice is kept in its first window only."
+A pane shown twice is kept in its first window only unless KEEP-DUPLICATES."
   (let ((seen nil))
     (rsr/agent-keel--state-rename
      (window-state-get root t)
@@ -82,7 +83,7 @@ A pane shown twice is kept in its first window only."
          (if (not (rsr/agent-keel-pane-p buf))
              name
            (setq name (rsr/agent-keel--owner-key (buffer-local-value 'rsr/agent-keel--id buf)))
-           (if (member name seen)
+           (if (and (not keep-duplicates) (member name seen))
                "keel: shown twice"
              (push name seen)
              name)))))))
@@ -130,21 +131,22 @@ combination of its own, never joined to ROOT's parent's."
 
 (add-hook 'window-selection-change-functions #'rsr/agent-keel--note-selected)
 
-(defun rsr/agent-keel-show (buf &optional display)
+(defun rsr/agent-keel-show (buf &optional display single)
   "Show pane BUF and select it, unless DISPLAY; return its window.
 A pane already on screen keeps its window.  Otherwise it takes the selected
 window, or from a side window (the dashboard) the window beside it; a
 caller's `display-buffer-overriding-action' wins, and DISPLAY shows it in
 another window without selecting it.  A window inside a set's place stands
 for the whole place, and a member of a set brings the set as it was left,
-around a member already on screen when the set has its place there."
+around a member already on screen when the set has its place there.
+With SINGLE, do not bring other members of BUF's split set."
   (rsr/agent-keel-save-layout)
   (if-let* ((win (get-buffer-window buf)))
       (progn
         (unless display (select-window win))
         (rsr/agent-keel--note-used buf)
         win)
-    (let* ((set (rsr/agent-keel-set-of buf))
+    (let* ((set (and (not single) (rsr/agent-keel-set-of buf)))
            ;; A member on screen: the set comes back together in its place,
            ;; around that member, and no other window changes.  Members
            ;; scattered by plain Emacs have no place, and BUF goes in alone.
@@ -153,18 +155,18 @@ around a member already on screen when the set has its place there."
            (selected (selected-window))
            (w (if place
                   (rsr/agent-keel--put-set set buf place)
-                (rsr/agent-keel--show-in-window buf set display))))
+                (rsr/agent-keel--show-in-window buf set display single))))
       (if display
           (when (window-live-p selected) (select-window selected))
         (select-window w)
         (rsr/agent-keel--note-used buf))
       w)))
 
-(defun rsr/agent-keel--show-in-window (buf set display)
+(defun rsr/agent-keel--show-in-window (buf set display &optional single)
   "Show pane BUF by `display-buffer', bringing SET; return BUF's window.
-DISPLAY as for `rsr/agent-keel-show'."
-  (let* ((before (window-list nil 'nomini))
-         (places (rsr/agent-keel--places))
+DISPLAY and SINGLE as for `rsr/agent-keel-show'."
+  (let* ((before (unless single (window-list nil 'nomini)))
+         (places (unless single (rsr/agent-keel--places)))
          (w (let ((display-buffer-overriding-action
                    (if (or display (car display-buffer-overriding-action))
                        display-buffer-overriding-action
@@ -186,10 +188,13 @@ DISPLAY as for `rsr/agent-keel-show'."
       (delete-other-windows-internal w root))
     (if set (rsr/agent-keel--put-set set buf w) w)))
 
-(defun rsr/agent-keel--show-here (buf)
-  "Show pane BUF in the selected window, or where it already is."
+(defun rsr/agent-keel--show-here (buf &optional bring-set)
+  "Show pane BUF in the selected window, or where it already is.
+Only bring the other panes of its split set when BRING-SET is non-nil."
+  (when (fboundp 'rsr/agent-workspace--before-jump)
+    (rsr/agent-workspace--before-jump))
   (let ((display-buffer-overriding-action rsr/agent-keel--here-action))
-    (rsr/agent-keel-show buf)))
+    (rsr/agent-keel-show buf nil (not bring-set))))
 
 (defun rsr/agent-keel--live-panes ()
   "The panes whose terminal is running: a pane a restarted owner lost is not."
@@ -567,7 +572,8 @@ The shell comes first: if it cannot be opened, no window is split."
     (user-error "Not a keel pane"))
   (rsr/agent-keel--show-here
    (rsr/agent-keel--open-shell (rsr/agent-keel--group-dir rsr/agent-keel--group)
-                               rsr/agent-keel--group)))
+                               rsr/agent-keel--group)
+   t))
 
 (defun rsr/agent-keel--stop-of (buf)
   "The stop of pane BUF for C-b n and C-b p: its set's id, else BUF."
@@ -600,7 +606,7 @@ stop is the repository's only one."
     (if (or (null here) (< (length stops) 2))
         (progn (message "No other terminal in %s" group) nil)
       (rsr/agent-keel--show-here
-       (rsr/agent-keel--stop-buffer (nth (mod (+ here n) (length stops)) stops))))))
+       (rsr/agent-keel--stop-buffer (nth (mod (+ here n) (length stops)) stops)) t))))
 
 (defun rsr/agent-keel-next-terminal ()
   "Show the next terminal of this pane's repository in this window."
@@ -647,7 +653,7 @@ A terminal in a split set brings the set."
   (interactive)
   (let ((group (completing-read "Repository: " (rsr/agent-keel--groups) nil t)))
     (when-let* ((buf (rsr/agent-keel--last-used-in group)))
-      (rsr/agent-keel--show-here buf))))
+      (rsr/agent-keel--show-here buf t))))
 
 (defun rsr/agent-keel--known-projects ()
   "Magit's repositories, then the projects Projectile already knows, abbreviated.

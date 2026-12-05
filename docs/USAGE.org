@@ -125,6 +125,14 @@ Panes made from one another with =C-b %= and =C-b "= form a split set, the one t
 
 The arrangement is saved whenever every member is on screen, and survives an Emacs restart and a reboot (=R= puts a restarted terminal back in its set).  =C-b n= / =C-b p= treat a set as one stop.
 
+* Workspace screens
+
+A workspace's screen is the selected frame's entire layout, not just its
+terminals. When switching workspaces, Emacs can reopen its files and find
+its keel panes by durable id; missing buffers are skipped. A direct terminal
+jump with =C-c s a= or =C-c s t= shows just that terminal. Dashboard =RET=
+still brings its split set.
+
 * Switching repositories
 
 - =C-b n= / =C-b p= stay inside the current repository.

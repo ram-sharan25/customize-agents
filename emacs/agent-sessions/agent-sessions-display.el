@@ -12,6 +12,7 @@
 (require 'agent-sessions-store)
 (require 'agent-sessions-shared)
 (require 'agent-sessions-render)
+(require 'agent-workspace)
 
 (defun rsr/agent-sessions--session-at-point ()
   (let ((section (magit-current-section)))
@@ -77,11 +78,13 @@ replace; see `rsr/agent-sessions--display-buffer-ace-if-several'."
   "The body of `rsr/agent-sessions-jump', in whatever window `display-buffer' picks."
   (cond
    ((rsr/agent-sessions--link-at-point)
+    (rsr/agent-workspace--before-jump)
     (rsr/agent-sessions--open-link-at-point
      (lambda (url)
        (rsr/agent-sessions--show-linear-heading
         url #'rsr/agent-sessions--pop-to-other-window))))
    ((rsr/agent-sessions--file-at-point)
+    (rsr/agent-workspace--before-jump)
     (rsr/agent-sessions--open-file-at-point
      #'rsr/agent-sessions--pop-to-other-window))
    (t
@@ -125,20 +128,23 @@ external links open in the browser."
           (rsr/agent-sessions--show-terminal buf t)
         (message "No session at point."))))))
 
-(defun rsr/agent-sessions--show-terminal (buf &optional display)
+(defun rsr/agent-sessions--show-terminal (buf &optional display single)
   "Select session terminal BUF, or with DISPLAY only show it in another window.
-A keel pane is shown by `rsr/agent-keel-show', and counts as looking at the
-session.  The on-screen mark is moved here as well."
-  (prog1
-      (cond
-       ((rsr/agent-keel-pane-p buf)
-        (rsr/agent-keel-show buf display)
-        (rsr/agent-session--clear-attention buf))
-       (t
-        (if display
-            (display-buffer buf rsr/agent-sessions-other-window-action)
-          (rsr/agent-sessions--pop-to-other-window buf))))
-    (rsr/agent-sessions--mark-on-screen-soon)))
+A keel pane brings its split set unless SINGLE, and counts as looking at
+its session.  The on-screen mark is moved here as well."
+  (let ((pane (rsr/agent-keel-pane-p buf)))
+    (unless (and pane single (not display))
+      (rsr/agent-workspace--before-jump))
+    (prog1
+        (cond
+         (pane
+          (if (and single (not display))
+              (rsr/agent-keel--show-here buf)
+            (rsr/agent-keel-show buf display single))
+          (rsr/agent-session--clear-attention buf))
+         (display (display-buffer buf rsr/agent-sessions-other-window-action))
+         (t (rsr/agent-sessions--pop-to-other-window buf)))
+      (rsr/agent-sessions--mark-on-screen-soon))))
 
 (defun rsr/agent-sessions--last-agent-buffer ()
   "The agent viewed before the one in front of the user, or nil.

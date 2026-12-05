@@ -80,6 +80,68 @@
 
 ;;; States
 
+(ert-deftest rsr/agent-workspace-screen-round-trip ()
+  (rsr/agent-keel-layout-test--with
+    (let* ((file (make-temp-file "workspace-screen-"))
+           (pane (rsr/agent-keel-layout-test--pane "ws-pane" "workspace"))
+           (help (get-buffer-create "*workspace-help*"))
+           (scratch (get-buffer "*scratch*"))
+           (id (rsr/agent-workspace--create "Workspace Screen")))
+      (unwind-protect
+          (let* ((left (rsr/agent-keel-layout-test--a-over-b pane (find-file-noselect file)))
+                 (aux (split-window-below nil left)))
+            (set-window-buffer aux help)
+            (rsr/agent-workspace--leave id)
+            (let ((state (rsr/agent-workspace--screen id)))
+              (should (member (concat "file:" file) (flatten-tree state)))
+              (should (member "keel:ws-pane" (flatten-tree state))))
+            (kill-buffer (get-file-buffer file))
+            (kill-buffer help)
+            (delete-other-windows)
+            (set-window-buffer (selected-window) scratch)
+            (rsr/agent-workspace--arrive id)
+            (should (= 3 (length (window-list nil 'nomini))))
+            (should (get-buffer-window pane))
+            (should (get-buffer-window scratch))
+            (should (get-buffer-window (get-file-buffer file))))
+        (when-let ((buf (get-file-buffer file))) (kill-buffer buf))
+        (when (buffer-live-p help) (kill-buffer help))
+        (delete-file file)))))
+
+(ert-deftest rsr/agent-workspace-screen-direct-jump-does-not-bring-set ()
+  (rsr/agent-keel-layout-test--with
+    (let* ((a (rsr/agent-keel-layout-test--pane "ws-a" "workspace"))
+           (b (rsr/agent-keel-layout-test--pane "ws-b" "workspace"))
+           (scratch (get-buffer "*scratch*"))
+           (rsr/agent-workspace-current (rsr/agent-workspace--create "Jump From"))
+           (rsr/agent-workspace--state-now nil)
+           (rsr/agent-workspace--state-before nil)
+           (rsr/agent-workspace--state-frame nil)
+           (rsr/agent-workspace--state-workspace nil)
+           (rsr/agent-workspace--screen-timer nil))
+      (unwind-protect
+          (progn
+            (set-window-buffer (selected-window) a)
+            (set-window-buffer (split-window-right) b)
+            (let ((set (rsr/agent-keel--set-new)))
+              (rsr/agent-keel--set-join "ws-a" set)
+              (rsr/agent-keel--set-join "ws-b" set)
+              (rsr/agent-keel--set-capture set))
+            (delete-other-windows)
+            (set-window-buffer (selected-window) scratch)
+            (rsr/agent-keel--show-here b)
+            (should (eq (window-buffer) b))
+            (should-not (get-buffer-window a))
+            (should (= 1 (length (window-list nil 'nomini))))
+            (let ((saved (rsr/agent-workspace--screen rsr/agent-workspace-current)))
+              (should (member "*scratch*" (flatten-tree saved)))
+              (should-not (member "keel:ws-b" (flatten-tree saved)))
+              (rsr/agent-workspace--track)
+              (should (equal saved rsr/agent-workspace--state-before))
+              (should (member "keel:ws-b" (flatten-tree rsr/agent-workspace--state-now)))))
+        (when rsr/agent-workspace--screen-timer
+          (cancel-timer rsr/agent-workspace--screen-timer))))))
+
 (ert-deftest rsr/agent-keel-state-round-trip ()
   (rsr/agent-keel-layout-test--with
     (let* ((a (rsr/agent-keel-layout-test--pane "ta" "g1"))
@@ -738,7 +800,7 @@ A is the pane \"ta\"; b is made from it by C-b \"."
 (defun rsr/agent-keel-layout-test--from (window buf)
   "Show BUF from WINDOW, as a key pressed there does."
   (select-window window)
-  (rsr/agent-keel--show-here buf))
+  (rsr/agent-keel--show-here buf t))
 
 (defun rsr/agent-keel-layout-test--a ()
   "The picture's pane a."

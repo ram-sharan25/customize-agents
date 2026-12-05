@@ -5,6 +5,7 @@
 (require 'cl-lib)
 (require 'agent-sessions-db)
 (require 'agent-sessions-store)
+(require 'agent-sessions-keel-layout)
 
 (defconst rsr/agent-workspace--folders-table "folders"
   "The table of folders, each in one workspace (schema 4).")
@@ -173,6 +174,89 @@
                      ON CONFLICT(workspace_id) DO UPDATE SET state = excluded.state,
                                                             saved_at = excluded.saved_at"
                     (list id (prin1-to-string state) (rsr/agent-sessions--now)))))
+
+(defvar rsr/agent-workspace-current nil
+  "The current workspace's integer id, or nil when none is current.")
+(defvar rsr/agent-workspace--state-now nil)
+(defvar rsr/agent-workspace--state-before nil)
+(defvar rsr/agent-workspace--state-frame nil)
+(defvar rsr/agent-workspace--state-workspace nil)
+(defvar rsr/agent-workspace--screen-timer nil)
+(defvar rsr/agent-workspace--restoring nil)
+
+(defun rsr/agent-workspace--screen-capture (&optional frame)
+  "Capture FRAME's writable screen, naming file buffers by path and panes by id."
+  (rsr/agent-keel--state-rename
+   (rsr/agent-keel--state-get (frame-root-window frame) t)
+   (lambda (name)
+     (if-let* (((not (string-prefix-p "keel:" name)))
+               (file (buffer-file-name (get-buffer name))))
+         (concat "file:" file)
+       name))))
+
+(defun rsr/agent-workspace--screen-restore (state &optional frame)
+  "Restore STATE in FRAME, reopening existing files; skip missing buffers."
+  (let ((rsr/agent-workspace--restoring t))
+    (rsr/agent-keel--state-put
+     (rsr/agent-keel--state-rename
+      state
+      (lambda (name)
+        (if-let* (((string-prefix-p "file:" name))
+                  (file (substring name 5))
+                  ((file-exists-p file))
+                  (buf (condition-case nil (find-file-noselect file) (file-error nil))))
+            (buffer-name buf)
+          name)))
+     (frame-root-window frame))))
+
+(defun rsr/agent-workspace--leave (id &optional frame)
+  "Save the screen of FRAME for workspace ID before leaving it."
+  (when id
+    (rsr/agent-workspace--screen-save id (rsr/agent-workspace--screen-capture frame))))
+
+(defun rsr/agent-workspace--arrive (id &optional frame)
+  "Restore workspace ID's screen in FRAME, if saved, and seed tracking."
+  (when-let ((state (and id (rsr/agent-workspace--screen id))))
+    (rsr/agent-workspace--screen-restore state frame))
+  (setq rsr/agent-workspace--state-before nil
+        rsr/agent-workspace--state-workspace id
+        rsr/agent-workspace--state-frame (or frame (selected-frame))
+        rsr/agent-workspace--state-now (and id (rsr/agent-workspace--screen-capture frame))))
+
+(defun rsr/agent-workspace--flush-screen ()
+  "Persist the last tracked screen only if it still belongs to current."
+  (when (and rsr/agent-workspace--state-now
+             (not rsr/agent-workspace--restoring)
+             (eql rsr/agent-workspace--state-workspace rsr/agent-workspace-current))
+    (rsr/agent-workspace--screen-save rsr/agent-workspace-current rsr/agent-workspace--state-now)))
+
+(defun rsr/agent-workspace--save-screen-soon ()
+  "Clear the debounce timer and persist the most recent tracked screen."
+  (setq rsr/agent-workspace--screen-timer nil)
+  (rsr/agent-workspace--flush-screen))
+
+(defun rsr/agent-workspace--track ()
+  "Track the selected frame's last two screens for the current workspace."
+  (when (and rsr/agent-workspace-current (not rsr/agent-workspace--restoring))
+    (let ((frame (selected-frame)))
+      (with-selected-frame frame
+        (let ((state (rsr/agent-workspace--screen-capture frame)))
+          (unless (and (equal state rsr/agent-workspace--state-now)
+                       (eq frame rsr/agent-workspace--state-frame)
+                       (eql rsr/agent-workspace-current rsr/agent-workspace--state-workspace))
+            (setq rsr/agent-workspace--state-before rsr/agent-workspace--state-now
+                  rsr/agent-workspace--state-now state
+                  rsr/agent-workspace--state-frame frame
+                  rsr/agent-workspace--state-workspace rsr/agent-workspace-current)
+            (unless rsr/agent-workspace--screen-timer
+              (setq rsr/agent-workspace--screen-timer
+                    (run-at-time 1 nil #'rsr/agent-workspace--save-screen-soon)))))))))
+
+(defun rsr/agent-workspace--before-jump ()
+  "Save the current workspace's screen before a jump changes the windows."
+  (unless rsr/agent-workspace--restoring
+    (rsr/agent-workspace--track)
+    (rsr/agent-workspace--flush-screen)))
 
 (defun rsr/agent-workspace--current ()
   "Return the persisted current workspace id, or nil."

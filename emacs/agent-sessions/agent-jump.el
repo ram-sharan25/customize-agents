@@ -639,8 +639,11 @@ An attachment's visit is stamped after it opens: a failed open stamps none."
          (path (and link (car (rsr/agent-jump--file-link (rsr/agent-jump--normalise link))))))
     (cond
      ((plist-get candidate :missing) (message "Missing: %s" path) nil)
-     ((null link) (rsr/agent-sessions--show-terminal (plist-get candidate :buffer)) t)
+     ((null link)
+      (rsr/agent-sessions--show-terminal (plist-get candidate :buffer) nil t)
+      t)
      (t
+      (rsr/agent-workspace--before-jump)
       (if (and path (string-suffix-p "/" path))
           (rsr/agent-workflow--open-dir
            (if (equal (plist-get candidate :kind) "code") "code" "plans") path)
