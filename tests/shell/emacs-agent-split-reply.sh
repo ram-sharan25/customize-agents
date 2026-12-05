@@ -18,7 +18,10 @@ fi
 tmp="$(mktemp -d /tmp/ea-split.XXXXXX)"   # short: a unix socket path is limited
 pids=()
 cleanup() {
-  [ -n "${pids[*]:-}" ] && kill "${pids[@]}" 2>/dev/null
+  if [ -n "${pids[*]:-}" ]; then
+    kill "${pids[@]}" 2>/dev/null
+    wait "${pids[@]}" 2>/dev/null || true
+  fi
   rm -rf "$tmp"
 }
 trap cleanup EXIT

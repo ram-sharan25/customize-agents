@@ -12,7 +12,7 @@ if [ -z "${EMACS_BIN:-}" ] || [ -z "${EMACSCLIENT_BIN:-}" ]; then
 fi
 tmp="$(mktemp -d /tmp/ea-wf.XXXXXX)"   # short: a unix socket path is limited
 pid=
-trap '[ -z "$pid" ] || kill "$pid" 2>/dev/null; rm -rf "$tmp"' EXIT
+trap '[ -z "$pid" ] || { kill "$pid" 2>/dev/null; wait "$pid" 2>/dev/null; }; rm -rf "$tmp"' EXIT
 fail=0
 check() { if ! "$@"; then echo "FAIL: $*"; fail=1; fi; }
 

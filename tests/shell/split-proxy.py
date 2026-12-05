@@ -12,8 +12,11 @@ src, dst, chunk = sys.argv[1], sys.argv[2], int(sys.argv[3])
 if os.path.exists(dst):
     os.unlink(dst)
 listener = socket.socket(socket.AF_UNIX)
-listener.bind(dst)
+# DST appears only once it accepts connections, so a caller that waits for the
+# socket file never connects too early.
+listener.bind(dst + ".new")
 listener.listen(5)
+os.rename(dst + ".new", dst)
 
 
 def up(a, b):
@@ -22,6 +25,8 @@ def up(a, b):
             b.sendall(data)
     except OSError:
         pass
+    a.close()
+    b.close()
 
 
 def down(a, b):
@@ -32,6 +37,7 @@ def down(a, b):
                 time.sleep(0.002)
     except OSError:
         pass
+    a.close()
     b.close()
 
 
