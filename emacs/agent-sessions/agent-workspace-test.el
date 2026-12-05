@@ -889,6 +889,55 @@ and (EVENT SID NAME) sends the terminal's hook NAME for agent session SID."
       (should (eql other (plist-get landing :workspace-id)))
       (should (eql folder (plist-get landing :folder-id))))))
 
+(ert-deftest rsr/agent-workspace-move-follows-the-terminal-in-view ()
+  "Moving the terminal on screen to another workspace makes that workspace current,
+with the source still live and the screen left alone; moving one off screen does not."
+  (rsr/agent-workspace-test--with-db
+    (let ((a (rsr/agent-workspace--create "Source"))
+          (b (rsr/agent-workspace--create "Dest"))
+          (shell (generate-new-buffer " *move-shell*"))
+          (note (generate-new-buffer " *move-note*")))
+      (unwind-protect
+          (save-window-excursion
+            (delete-other-windows)
+            (with-current-buffer shell (setq-local rsr/agent-session-id "move-view"))
+            (rsr/agent-workspace--member-set "move-view" a)
+            (rsr/agent-workspace--member-set "move-stay" a)
+            (rsr/agent-workspace--member-set "move-away" a)
+            (rsr/agent-workspace--set-current a)
+            (set-window-buffer (selected-window) note)
+            (rsr/agent-workspace-move "move-away" b)
+            (should (eql a rsr/agent-workspace-current))
+            (set-window-buffer (selected-window) shell)
+            (rsr/agent-workspace-move "move-view" b)
+            (should (eql b rsr/agent-workspace-current))
+            (should (equal "Dest" rsr/agent-workspace--current-name))
+            (should (eq shell (window-buffer)))
+            (should-not (plist-get (rsr/agent-workspace--get a) :ended-at)))
+        (kill-buffer shell)
+        (kill-buffer note)))))
+
+(ert-deftest rsr/agent-workspace-move-of-the-last-terminal-in-view-lands-on-the-destination ()
+  "Ending the source by the move must not send Emacs to some other workspace."
+  (rsr/agent-workspace-test--with-db
+    (let ((a (rsr/agent-workspace--create "Source"))
+          (b (rsr/agent-workspace--create "Dest"))
+          (c (rsr/agent-workspace--create "Third"))
+          (shell (generate-new-buffer " *move-last*")))
+      (unwind-protect
+          (save-window-excursion
+            (delete-other-windows)
+            (with-current-buffer shell (setq-local rsr/agent-session-id "move-last"))
+            (rsr/agent-workspace--member-set "move-last" a)
+            (rsr/agent-workspace--set-current a)
+            (rsr/agent-workspace--touch c)
+            (set-window-buffer (selected-window) shell)
+            (rsr/agent-workspace-move "move-last" b)
+            (should (plist-get (rsr/agent-workspace--get a) :ended-at))
+            (should (eql b rsr/agent-workspace-current))
+            (should (eq shell (window-buffer))))
+        (kill-buffer shell)))))
+
 ;;;; The schema and the changeover from schema 3
 
 (ert-deftest rsr/agent-workspace-store-schema-is-version-4 ()

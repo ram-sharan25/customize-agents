@@ -786,6 +786,14 @@ An empty source workspace ends.  No attachments pass up during a move."
           (setq-local rsr/agent-session--folder-id folder-id)
           (when (rsr/agent-keel-pane-p buf)
             (setq rsr/agent-keel--group (plist-get dest :name))))))
+    ;; Moving the terminal in view takes the user with it: the destination is
+    ;; current, whether or not the source ended, and no screen is restored.
+    (when (and (not (eql source workspace-id))
+               (eql source rsr/agent-workspace-current)
+               (equal key (plist-get (rsr/agent-workspace--buffer-member
+                                      (window-buffer (selected-window)))
+                                     :key)))
+      (rsr/agent-workspace--land workspace-id))
     (if ended (rsr/agent-workspace--after-end source)
       (rsr/agent-sessions--refresh-if-visible))))
 
