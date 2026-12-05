@@ -1,7 +1,7 @@
 #!/bin/bash
 # AC22: the keys.  C-b % and C-b " split and open a new terminal in the same
 # directory, each with a dashboard row; C-b c, n and p make and cycle the
-# terminals of one repository; C-b s the workspace switch (live workspaces by
+# terminals of one workspace; C-b s the workspace switch (live workspaces by
 # name); C-b f the sessionizer, over the live workspaces and Magit's
 # repositories and Projectile's known projects, never a disk search (AC9); C-x 2, 3, 1; C-b C-b sends a literal
 # C-b; a user binding added to the prefix map works.  The keys are called through `key-binding' with the pane current,
@@ -11,8 +11,15 @@
 keel_begin AC22
 make_repo "$keel_dir/alpha"
 new_shell "$keel_dir/alpha" || fail AC22 "no shell"; o1=$oid; b1=$buf; s1=$sid
+ws_alpha=$(ev 'rsr/agent-workspace-current')
 mkdir -p "$keel_dir/beta"; make_repo "$keel_dir/beta"
-new_shell "$keel_dir/beta" || fail AC22 "no shell in beta"; bb=$buf
+before_b=$(keel_ids | sort)
+ev "(rsr/agent-workspace-from-repo \"$keel_dir/beta\")" >/dev/null || fail AC22 "no workspace for beta"
+wait_for '[ "$(keel_ids | sort | wc -l)" -gt "$(echo "$before_b" | grep -c .)" ]' 10 || fail AC22 "no shell in beta"
+ob=$(comm -13 <(echo "$before_b") <(keel_ids | sort) | head -1)
+bb=$(ev "(buffer-name (rsr/agent-keel--buffer-for-owner-id \"$ob\"))" | tr -d '"')
+sleep 1.5
+ev '(rsr/agent-workspace-switch "alpha")' >/dev/null || fail AC22 "could not switch back to alpha"
 
 # key BUF SEQ: run the command SEQ is bound to, in the pane BUF, selected.
 key() { ev_with "(progn (select-window (or (get-buffer-window \"@B@\" t) (progn (switch-to-buffer \"@B@\") (selected-window))))
@@ -25,9 +32,10 @@ for kb in "C-b %:rsr/agent-keel-split-right" 'C-b ":rsr/agent-keel-split-below' 
 done
 echo "AC22: the nine C-b keys are bound"
 
-# --- C-b c, n, p: the terminals of the repository -----------------------------
-# Three terminals of alpha (A, T2, T3) and one of beta.  The window-wise
-# checks run with the splits above gone: A beside notes.txt.
+# --- C-b c, n, p: the terminals of the workspace ------------------------------
+# Three terminals of alpha (A, T2, T3) in the first workspace and one of beta
+# in a second workspace.  The window-wise checks run with the splits above
+# gone: A beside notes.txt.
 new_shell "$keel_dir/alpha" || fail AC22 "no shell T2"; b2t=$buf
 new_shell "$keel_dir/alpha" || fail AC22 "no shell T3"; b3t=$buf
 echo notes > "$keel_dir/notes.txt"
@@ -44,9 +52,10 @@ for want in "$b2t" "$b3t" "$b1"; do
   [ "$(shown_panes)" = "$want" ] || fail AC22 "C-b n from $cur shows [$(shown_panes)], wanted $want"
   [ "$(notes_rec)" = "$notes0" ] || fail AC22 "C-b n changed the notes window"
   [ "$(shown_panes)" != "$bb" ] || fail AC22 "C-b n showed the beta pane"
+  [ "$(ev 'rsr/agent-workspace-current')" = "$ws_alpha" ] || fail AC22 "C-b n left workspace alpha ($ws_alpha)"
   cur=$want
 done
-echo "AC22: C-b n went T2, T3, A and never beta"
+echo "AC22: C-b n went T2, T3, A and never left alpha's workspace"
 # T2 already in a third window: C-b n from A jumps there.
 ev "(progn (set-window-buffer (split-window (get-buffer-window \"$b1\" t) nil 'below) (get-buffer \"$b2t\")) t)" >/dev/null
 rec0=$(win_record)
@@ -117,7 +126,7 @@ echo "AC22: C-b s offers the live workspaces by name"
 sess_cands() {
   ev_with "(let (seen) (switch-to-buffer \"@B@\")
    (cl-letf (((symbol-function (quote completing-read)) (lambda (_p coll &rest _) (setq seen (all-completions \"\" coll)) (seq-find (lambda (c) (string-match-p \"@P@\" c)) seen))))
-     (call-interactively (key-binding (kbd \"C-b f\"))))
+     (condition-case nil (call-interactively (key-binding (kbd \"C-b f\"))) (user-error nil)))
    (format \"%S\" seen))" B "$b1" P "$1"
 }
 [ "$(ev "(featurep 'projectile)")" = nil ] || fail AC22 "Projectile is loaded before the Projectile step"

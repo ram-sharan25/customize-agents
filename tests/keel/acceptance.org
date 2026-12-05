@@ -142,9 +142,8 @@ Run with =KEEL_TEST_GUI=1 bash tests/keel/<name>.sh=: =lib.sh='s =emacs_start= p
 - Earlier result (before the fluid-panes work): PASS on 2026-12-03 (Task 29, owner at f1f3604).
 
 - Graphical: not run (Task 31's graphical pass stopped at AC3).
-- Fluid panes: AC6 and AC9 of the fluid-panes requirements (the keys: =C-b c=, =n= and =p= as terminals of the repository; the sessionizer's lists from Magit's repositories and Projectile's known projects, no disk search, and its speed). The script was rewritten for them in Tasks 12 to 15.
-- Result: PASS on 2026-12-03 (Task 18, fluid-panes integration, owner at 8c7567b), against the chooser =rsr/agent-keel-choose=, which Task 20 deleted.
-- Updated, not re-run (review fix M3, 2026-12-05): =C-b s= is checked as =rsr/agent-workspace-switch= with the workspaces as candidates and =C-b f= for =workspace NAME= candidates. The result above is stale until the script is run again.
+- Fluid panes: AC6 and AC9 of the fluid-panes requirements (the keys: =C-b c=, =n= and =p= as terminals of the workspace, with =beta= in a second workspace via =rsr/agent-workspace-from-repo= and =C-b n= staying in =alpha='s workspace; the sessionizer's lists from Magit's repositories and Projectile's known projects, no disk search, and its speed). The script was rewritten for them in Tasks 12 to 15.
+- Result: PASS on 2026-12-05 (branch =fix/keel-ac-workspace=): =C-b s= is checked as =rsr/agent-workspace-switch= with the workspaces as candidates, =C-b f= for =workspace NAME= candidates, and =C-b n= cycles =alpha='s workspace without leaving it.
 * AC23. Side by side
 - Script: =tests/keel/ac23-side-by-side.sh=
 - Where: terminal Emacs (private tmux server =keel-test-tmux-<run>=), test owner, test Emacs =keel-test-<run>=.
@@ -157,11 +156,10 @@ Run with =KEEL_TEST_GUI=1 bash tests/keel/<name>.sh=: =lib.sh='s =emacs_start= p
 * AC24. Switching
 - Script: =tests/keel/ac24-switching.sh=
 - Where: terminal Emacs (private tmux server =keel-test-tmux-<run>=), test owner, test Emacs =keel-test-<run>=.
-- Terminal Emacs. Code window, dashboard and area in a row. RET on a row of the first group shows its pane in the area; =C-b c= adds an arrangement, =C-b p= and =C-b n= cycle between the two; RET on a row of the second group shows its pane; RET on the first group's row brings its set back as it was left (AC8's chooser step is retired: =C-b s= is the workspace switch); the code window and the dashboard are unchanged after every step. With no pane on screen RET puts a pane in the most recently used window other than the dashboard's, not in one chosen with ace-window (the script makes the area's window that one).
+- Terminal Emacs. Code window, dashboard and area in a row. =beta='s shell lives in a second workspace (=rsr/agent-workspace-from-repo=) while =alpha='s shells share the first workspace. RET on a row of the first group shows its pane in the area; =C-b c= adds an arrangement, =C-b p= and =C-b n= cycle within the workspace without leaving it; RET on a row of the second group shows its pane; RET on the first group's row brings its set back as it was left (AC8's chooser step is retired: =C-b s= is the workspace switch); the code window and the dashboard are unchanged after every step. With no pane on screen RET puts a pane in the most recently used window other than the dashboard's, not in one chosen with ace-window (the script makes the area's window that one).
 - Earlier result (before the fluid-panes work): PASS on 2026-12-03 (Task 29, owner at f1f3604).
 - Fluid panes: AC1, AC2, AC7, AC7a and AC8 of the fluid-panes requirements (the picture: one place, a set replaced whole and back as left, a hand-placed window, the rule for several members on screen). The script was rewritten for them in Tasks 12 to 15.
-- Result: PASS on 2026-12-03 (Task 18, fluid-panes integration, owner at 8c7567b). AC7 as built: after =C-x 0=, =RET= on the member still on screen only jumps to it; =RET= on the hidden member brings the pair back. AC7a: a window placed while a member is hidden is not saved; the set returns as last saved whole. AC7 and AC7a start from terminals of their own (S ended by =C-b x=; a new A).
-- Updated, not re-run (review fix M3, 2026-12-05): the AC8 step that called the deleted =rsr/agent-keel-choose= is replaced by RET on A's row. The result above is stale until the script is run again.
+- Result: PASS on 2026-12-05 (branch =fix/keel-ac-workspace=). AC7 as built: after =C-x 0=, =RET= on the member still on screen only jumps to it; =RET= on the hidden member brings the pair back, and =C-b n= cycles within =alpha='s workspace. AC7a: a window placed while a member is hidden is not saved; the set returns as last saved whole. AC7 and AC7a start from terminals of their own (S ended by =C-b x=; a new A).
 * AC25. Pi and Antigravity
 - Script: =tests/keel/ac25-pi-agy.sh=
 - Where: terminal Emacs (private tmux server =keel-test-tmux-<run>=), test owner, test Emacs =keel-test-<run>=. Real conversations on the user's account, in =$KEEL_PROJECT=; Pi's extension and agy's hooks are the user's installed ones.

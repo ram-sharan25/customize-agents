@@ -19,7 +19,15 @@ echo notes > "$keel_dir/notes.txt"
 echo code-file > "$keel_dir/alpha/code.txt"
 echo second-file > "$keel_dir/alpha/two.txt"
 new_shell "$keel_dir/alpha" || fail AC24 "no shell in alpha"; oa=$oid; ba=$buf; sa=$sid
-new_shell "$keel_dir/beta"  || fail AC24 "no shell in beta";  ob=$oid; bb=$buf; sb=$sid
+ws_alpha=$(ev 'rsr/agent-workspace-current')
+before_b=$(keel_ids | sort)
+ev "(rsr/agent-workspace-from-repo \"$keel_dir/beta\")" >/dev/null || fail AC24 "no workspace for beta"
+wait_for '[ "$(keel_ids | sort | wc -l)" -gt "$(echo "$before_b" | grep -c .)" ]' 10 || fail AC24 "no shell in beta"
+ob=$(comm -13 <(echo "$before_b") <(keel_ids | sort) | head -1)
+bb=$(ev "(buffer-name (rsr/agent-keel--buffer-for-owner-id \"$ob\"))" | tr -d '"')
+sb=$(ev "(buffer-local-value 'rsr/agent-session-id (get-buffer \"$bb\"))" | tr -d '"')
+sleep 1.5
+ev '(rsr/agent-workspace-switch "alpha")' >/dev/null || fail AC24 "could not switch back to alpha"
 pane_run "$ba" "echo AAAA-one"; pane_run "$bb" "echo BBBB-one"
 
 wcount() { ev '(length (window-list nil (quote nomini)))'; }
@@ -125,6 +133,7 @@ three=$(sorted_of "$ba" "$b1" "$b2")
 notes0=$(notes_rec); box0=$(place_box); n3=$(wcount)
 pane_key "$ba" "C-b n"; sleep 0.5
 [ "$(shown_panes)" = "$bt" ] || fail AC24 "AC7: C-b n shows [$(shown_panes)], wanted $bt alone"
+[ "$(ev 'rsr/agent-workspace-current')" = "$ws_alpha" ] || fail AC24 "AC7: C-b n left workspace alpha ($ws_alpha)"
 [ "$(place_box)" = "$box0" ] || fail AC24 "AC7: T is not in the set's whole place: $(place_box) vs $box0"
 [ "$(wcount)" = "$((n3 - 2))" ] || fail AC24 "AC7: window count after C-b n is $(wcount), wanted $((n3 - 2))"
 [ "$(notes_rec)" = "$notes0" ] || fail AC24 "AC7: C-b n changed the notes window"

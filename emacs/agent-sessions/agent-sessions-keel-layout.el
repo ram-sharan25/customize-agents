@@ -618,10 +618,10 @@ A stop is a pane in no set, or a set's id once, at its first member's place."
           (car panes)))))
 
 (defun rsr/agent-keel--step (n)
-  "Show the stop of this pane's repository N steps away, in this window.
+  "Show the stop of this pane's workspace N steps away, in this window.
 A set is one stop, and from inside a set the next takes its whole place.
 Steps follow the dashboard's order and wrap around.  Nil when this pane's
-stop is the repository's only one."
+stop is the workspace's only one."
   (let* ((group rsr/agent-keel--group)
          (stops (rsr/agent-keel--stops group))
          (here (seq-position stops (rsr/agent-keel--stop-of (current-buffer)))))
@@ -631,14 +631,14 @@ stop is the repository's only one."
        (rsr/agent-keel--stop-buffer (nth (mod (+ here n) (length stops)) stops)) t))))
 
 (defun rsr/agent-keel-next-terminal ()
-  "Show the next terminal of this pane's repository in this window."
+  "Show the next terminal of this pane's workspace in this window."
   (interactive)
   (unless (rsr/agent-keel-pane-p)
     (user-error "Not a keel pane"))
   (rsr/agent-keel--step 1))
 
 (defun rsr/agent-keel-previous-terminal ()
-  "Show the previous terminal of this pane's repository in this window."
+  "Show the previous terminal of this pane's workspace in this window."
   (interactive)
   (unless (rsr/agent-keel-pane-p)
     (user-error "Not a keel pane"))
