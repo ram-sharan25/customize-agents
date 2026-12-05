@@ -29,7 +29,7 @@
   "SQLite file holding the notes, the manual order, and the session log."
   :type 'file)
 
-(defconst rsr/agent-sessions--schema-version 3)
+(defconst rsr/agent-sessions--schema-version 4)
 
 (defconst rsr/agent-sessions--db-schema
   '("CREATE TABLE IF NOT EXISTS meta (
@@ -63,6 +63,53 @@
     "CREATE TABLE IF NOT EXISTS session_folders (
        agent_sid TEXT PRIMARY KEY,
        folder_id INTEGER NOT NULL)"
+
+    "CREATE TABLE IF NOT EXISTS workspaces (
+       id         INTEGER PRIMARY KEY,
+       name       TEXT NOT NULL,
+       home       TEXT,
+       created_at TEXT NOT NULL,
+       used_at    TEXT NOT NULL,
+       used_seq   INTEGER NOT NULL DEFAULT 0,
+       ended_at   TEXT)"
+    "CREATE UNIQUE INDEX IF NOT EXISTS workspaces_live_name
+       ON workspaces (name) WHERE ended_at IS NULL"
+
+    ;; Keep the repo-scoped `folders' table and its callers intact until the
+    ;; v4 migration can replace it with this workspace-scoped table.
+    "CREATE TABLE IF NOT EXISTS folders_v4 (
+       id           INTEGER PRIMARY KEY,
+       workspace_id INTEGER NOT NULL,
+       name         TEXT NOT NULL COLLATE NOCASE,
+       UNIQUE (workspace_id, name))"
+    "CREATE TABLE IF NOT EXISTS members (
+       key          TEXT PRIMARY KEY NOT NULL,
+       workspace_id INTEGER NOT NULL,
+       folder_id    INTEGER,
+       added_at     TEXT NOT NULL)"
+    "CREATE TABLE IF NOT EXISTS working_view (workspace_id INTEGER PRIMARY KEY)"
+    "CREATE TABLE IF NOT EXISTS screens (
+       workspace_id INTEGER PRIMARY KEY,
+       state        TEXT NOT NULL,
+       saved_at     TEXT NOT NULL)"
+    "CREATE TABLE IF NOT EXISTS attachments (
+       id            INTEGER PRIMARY KEY,
+       owner_kind    TEXT NOT NULL,
+       owner_key     TEXT NOT NULL,
+       workspace_id  INTEGER NOT NULL,
+       kind          TEXT NOT NULL,
+       target        TEXT NOT NULL,
+       label         TEXT,
+       category      TEXT NOT NULL DEFAULT 'attachment',
+       from_key      TEXT,
+       read_at       TEXT,
+       attached_at   TEXT NOT NULL,
+       updated_at    TEXT NOT NULL,
+       visited_at    TEXT,
+       snapshot_kind TEXT,
+       snapshot_key  TEXT,
+       snapshot_path TEXT,
+       UNIQUE (owner_kind, owner_key, target, category))"
 
     "CREATE TABLE IF NOT EXISTS notes (
        kind       TEXT NOT NULL,
@@ -242,8 +289,9 @@ caller goes through here rather than touching `rsr/agent-sessions--db'."
       (with-sqlite-transaction db
         (dolist (stmt rsr/agent-sessions--db-schema)
           (sqlite-execute db stmt))
-        (sqlite-execute db "INSERT OR IGNORE INTO meta VALUES ('schema_version', ?)"
-                        (list (number-to-string rsr/agent-sessions--schema-version)))
+        ;; The new tables are additive until the v4 migration lands.  Even a
+        ;; fresh database is still v3 on disk: old callers write v3 rows.
+        (sqlite-execute db "INSERT OR IGNORE INTO meta VALUES ('schema_version', '3')")
         (rsr/agent-sessions--db-migrate db))
       (setq rsr/agent-sessions--db db)
       (rsr/agent-sessions--db-reap db)

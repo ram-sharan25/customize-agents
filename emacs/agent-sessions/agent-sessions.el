@@ -48,6 +48,7 @@
 (require 'agent-sessions-db)
 (require 'agent-sessions-terminals)
 (require 'agent-sessions-store)
+(require 'agent-workspace)
 (require 'agent-sessions-shared)
 (require 'agent-sessions-render)
 (require 'agent-sessions-display)
