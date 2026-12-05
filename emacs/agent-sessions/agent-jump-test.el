@@ -357,6 +357,20 @@ knowing all four.  Agents A1 and A2 are in F."
         (should-error (call-interactively #'rsr/agent-jump-find-plan) :type 'user-error)
         (should (string-match-p "No workspace" prompt))))))
 
+(ert-deftest rsr/agent-jump-attach-and-move-with-no-workspace-offer-to-create-one ()
+  "Every workspace key says there is no workspace and opens the workspace list."
+  (rsr/agent-jump-test--with-tree
+    (rsr/agent-workspace--end w)
+    (setq rsr/agent-workspace-current nil)
+    (dolist (command '(rsr/agent-jump-attach rsr/agent-jump-move))
+      (let (prompt)
+        (cl-letf (((symbol-function 'rsr/agent-attachments--thing-at-point)
+                   (lambda () (list :kind 'plan :target "file:/zz/p/" :label "P")))
+                  ((symbol-function 'completing-read)
+                   (lambda (p &rest _) (setq prompt p) "")))
+          (should-error (call-interactively command) :type 'user-error)
+          (should (string-match-p "No workspace" (or prompt ""))))))))
+
 (ert-deftest rsr/agent-jump-history-shows-the-current-names-history ()
   (rsr/agent-jump-test--with-tree
     (rsr/agent-attachments--attach ws 'plan "file:/zz/past/" "Past plan")

@@ -124,9 +124,10 @@ With a prefix argument, start at the current workspace."
 The level at point is preselected; the thing is what the cursor is on: an agent
 or shell, a heading, a file, a URL."
   (interactive "P")
-  (let* ((thing (or (rsr/agent-attachments--thing-at-point)
+  (let* ((level (rsr/agent-jump--owner))
+         (thing (or (rsr/agent-attachments--thing-at-point)
                     (user-error "Nothing to attach here")))
-         (owner (rsr/agent-attachments--read-owner (rsr/agent-attachments--level))))
+         (owner (rsr/agent-attachments--read-owner level)))
     (rsr/agent-jump--attach-thing owner (plist-get thing :kind) thing)))
 
 (defun rsr/agent-jump-switch ()
@@ -138,7 +139,7 @@ or shell, a heading, a file, a URL."
   "Move the agent or shell at point, with what is attached to it, to another
 workspace or folder."
   (interactive)
-  (let ((owner (rsr/agent-attachments--level)))
+  (let ((owner (rsr/agent-jump--owner)))
     (unless (eq (car owner) 'session)
       (user-error "Point is not on an agent or a shell"))
     (rsr/agent-sessions--load-folders)
