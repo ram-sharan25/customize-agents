@@ -1488,6 +1488,12 @@ Return the rows drawn.  A history buffer draws its history."
       (rsr/agent-attachments--history-redraw)
     (rsr/agent-attachments--redraw-level)))
 
+(defun rsr/agent-attachments--redraw-and-refresh ()
+  "Draw the list again after the inbox changed, and refresh the dashboard.
+The dashboard's inbox badge counts what this list opened, removed or read."
+  (rsr/agent-attachments--redraw)
+  (rsr/agent-sessions--refresh-if-visible))
+
 (defun rsr/agent-attachments--redraw-level ()
   "Draw the list of a level."
   (let* ((inhibit-read-only t)
@@ -1597,7 +1603,7 @@ With nothing of KIND at any level, offer to attach one to OWNER."
       (let ((buf (current-buffer)))
         (when (rsr/agent-attachments--open row)
           (when (buffer-live-p buf)
-            (with-current-buffer buf (rsr/agent-attachments--redraw)))))
+            (with-current-buffer buf (rsr/agent-attachments--redraw-and-refresh)))))
     (if (and (not rsr/agent-attachments--history)
              (rsr/agent-attachments--section-value 'rsr/agent-attachments-owner))
         (rsr/agent-attachments-down)
@@ -1644,7 +1650,7 @@ The thing it points at is untouched."
       (if inbox
           (rsr/agent-attachments--dismiss (plist-get row :id))
         (rsr/agent-attachments--detach (plist-get row :id)))
-      (rsr/agent-attachments--redraw))))
+      (rsr/agent-attachments--redraw-and-refresh))))
 
 (defun rsr/agent-attachments-list-bring-in ()
   "Bring an inbox item in: the one at point, else one chosen among the inbox
@@ -1672,7 +1678,7 @@ item is its own session's."
                                   '(:display-sort-function identity :cycle-sort-function identity)))
                              (cdr (assoc (completing-read "Bring in: " choices nil t) choices)))))))))
     (rsr/agent-attachments-bring-in (plist-get row :id))
-    (rsr/agent-attachments--redraw)))
+    (rsr/agent-attachments--redraw-and-refresh)))
 
 (defun rsr/agent-attachments-relabel ()
   "Change the label of the attachment at point."
@@ -1820,7 +1826,7 @@ first version instead.  The item is marked read only once a diff is shown."
                           (format "Submitted versions of %s" (abbreviate-file-name path))))
             (when (null (plist-get row :read-at))
               (rsr/agent-attachments--set id 'read_at (rsr/agent-sessions--now)))
-            (rsr/agent-attachments--redraw)
+            (rsr/agent-attachments--redraw-and-refresh)
             (pop-to-buffer buffer rsr/agent-sessions-other-window-action)))))))
 
 ;;;; History

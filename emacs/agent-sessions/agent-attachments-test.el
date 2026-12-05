@@ -1585,6 +1585,61 @@ shows no diff, so stays unread."
     (rsr/agent-attachments-list s)
     (should-error (rsr/agent-attachments-test--diff) :type 'user-error)))
 
+;;; The dashboard's inbox counts follow the list's inbox changes
+
+(defmacro rsr/agent-attachments-test--counting-refreshes (var &rest body)
+  "Run BODY, adding one to VAR for each dashboard refresh it asks for."
+  (declare (indent 1))
+  `(cl-letf (((symbol-function 'rsr/agent-sessions--refresh-if-visible)
+              (lambda (&rest _) (setq ,var (1+ ,var)))))
+     ,@body))
+
+(ert-deftest rsr/agent-attachments-list-removing-an-inbox-item-refreshes-the-dashboard ()
+  (rsr/agent-attachments-test--with-tree
+    (let ((refreshes 0))
+      (rsr/agent-attachments--attach s 'other "https://example.invalid/r" "Removable" 'inbox "sender")
+      (rsr/agent-attachments-list s)
+      (rsr/agent-attachments-test--list-goto "Removable")
+      (rsr/agent-attachments-test--counting-refreshes refreshes
+        (cl-letf (((symbol-function 'y-or-n-p) (lambda (&rest _) t)))
+          (rsr/agent-attachments-test--press "k")))
+      (should (= 1 refreshes)))))
+
+(ert-deftest rsr/agent-attachments-list-opening-an-inbox-item-refreshes-the-dashboard ()
+  (rsr/agent-attachments-test--with-tree
+    (let ((refreshes 0))
+      (rsr/agent-attachments--attach s 'other "https://example.invalid/o" "Openable" 'inbox "sender")
+      (rsr/agent-attachments-list s)
+      (rsr/agent-attachments-test--list-goto "Openable")
+      (rsr/agent-attachments-test--counting-refreshes refreshes
+        (cl-letf (((symbol-function 'browse-url) #'ignore)
+                  ((symbol-function 'rsr/agent-workspace--before-jump) #'ignore))
+          (rsr/agent-attachments-test--press "RET")))
+      (should (= 1 refreshes)))))
+
+(ert-deftest rsr/agent-attachments-list-bringing-in-an-inbox-item-refreshes-the-dashboard ()
+  (rsr/agent-attachments-test--with-tree
+    (let ((refreshes 0))
+      (rsr/agent-attachments--attach s 'other "https://example.invalid/b" "Bringable" 'inbox "sender")
+      (rsr/agent-attachments-list s)
+      (rsr/agent-attachments-test--list-goto "Bringable")
+      (rsr/agent-attachments-test--counting-refreshes refreshes
+        (cl-letf (((symbol-function 'rsr/agent-attachments-bring-in) #'ignore))
+          (rsr/agent-attachments-test--press "y")))
+      (should (= 1 refreshes)))))
+
+(ert-deftest rsr/agent-attachments-diff-marking-read-refreshes-the-dashboard ()
+  (rsr/agent-attachments-test--with-versions
+    (let* ((file (expand-file-name "report.md"))
+           (path (progn (rsr/agent-attachments-test--save-version '("session" "sid") file "one\n")
+                        (rsr/agent-attachments-test--save-version '("session" "sid") file "two\n")))
+           (refreshes 0))
+      (rsr/agent-attachments-test--sent-file s path '(("session" "sid")))
+      (rsr/agent-attachments-list s)
+      (rsr/agent-attachments-test--counting-refreshes refreshes
+        (should (rsr/agent-attachments-test--diff)))
+      (should (= 1 refreshes)))))
+
 (ert-deftest rsr/agent-attachments-diff-key-is-bound-in-the-list-and-history ()
   (rsr/agent-attachments-test--with-tree
     (rsr/agent-attachments-list (rsr/agent-attachments--owner 'workspace w))
