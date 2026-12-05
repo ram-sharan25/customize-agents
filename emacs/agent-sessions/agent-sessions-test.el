@@ -3274,9 +3274,6 @@ its label, and reports `retyped', which is neither a new row nor a repeat."
           (should (equal (list (list "plan" (concat "file:" dir) "mine" "attachment" nil))
                          (rsr/agent-sessions-test--attachments "thread-1"))))))))
 
-(provide 'agent-sessions-test)
-;;; agent-sessions-test.el ends here
-
 (ert-deftest rsr/agent-sessions-w-copies-the-session-link ()
   (let ((kill-ring nil)
         (session nil))
@@ -3312,3 +3309,6 @@ its label, and reports `retyped', which is neither a new row nor a repeat."
       (when (search-forward (concat "(delete-directory " "(file-name-directory rsr/") nil t)
         (ert-fail (format "%s:%d deletes a directory derived from a global"
                           (file-name-nondirectory file) (line-number-at-pos)))))))
+
+(provide 'agent-sessions-test)
+;;; agent-sessions-test.el ends here
