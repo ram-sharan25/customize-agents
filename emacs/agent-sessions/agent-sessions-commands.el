@@ -541,8 +541,32 @@ it.  On a workspace heading, renames the workspace."
                (or (plist-get (oref ws value) :name) "Workspace")
                (if in-view "removed from" "added to")))))
 
-(defun rsr/agent-sessions--inbox-owner-at-point ()
-  "Return the attachment owner cons for the row, folder, or workspace at point."
+(defun rsr/agent-sessions--folder-by-id (id)
+  "Return the folder plist with ID, or nil."
+  (rsr/agent-sessions--load-folders)
+  (seq-find (lambda (f) (eql id (plist-get f :id))) rsr/agent-sessions--folders))
+
+(defun rsr/agent-sessions--workspace-inbox-owners (workspace-id &optional folder-id)
+  "Return the owners holding the inbox of WORKSPACE-ID, or of FOLDER-ID in it.
+For a folder: the folder and every member in it.  For a workspace: the
+workspace, each of its folders, and every member.  This is the set the
+heading's unread mark counts."
+  (let ((members (rsr/agent-workspace--members workspace-id)))
+    (if folder-id
+        (cons (rsr/agent-attachments--owner 'folder folder-id)
+              (cl-loop for m in members
+                       when (eql folder-id (plist-get m :folder-id))
+                       collect (rsr/agent-attachments--owner 'session (plist-get m :key))))
+      (append (list (rsr/agent-attachments--owner 'workspace workspace-id))
+              (mapcar (lambda (f) (rsr/agent-attachments--owner 'folder (plist-get f :id)))
+                      (rsr/agent-sessions--folders-for-workspace workspace-id))
+              (mapcar (lambda (m) (rsr/agent-attachments--owner 'session (plist-get m :key)))
+                      members)))))
+
+(defun rsr/agent-sessions--inbox-owners-at-point ()
+  "Return the attachment owner conses of the level at point.
+A row is its session; a folder is the folder and its members; a workspace is
+everything in it."
   (if (derived-mode-p 'rsr/agent-sessions-mode)
       (let ((section (magit-current-section)))
         (when (and section (eq (oref section type) 'rsr/agent-session-note))
@@ -556,32 +580,61 @@ it.  On a workspace heading, renames the workspace."
                              (lost (rsr/agent-keel--workspace-member-key
                                     (plist-get lost :owner-id)
                                     (plist-get lost :agent-sid))))))
-             (and key (rsr/agent-attachments--owner 'session key))))
+             (and key (list (rsr/agent-attachments--owner 'session key)))))
           ('rsr/agent-session-folder
-           (when (integerp (oref section value))
-             (rsr/agent-attachments--owner 'folder (oref section value))))
+           (when-let* (((integerp (oref section value)))
+                       (folder (rsr/agent-sessions--folder-by-id (oref section value))))
+             (rsr/agent-sessions--workspace-inbox-owners
+              (plist-get folder :workspace-id) (plist-get folder :id))))
           ('rsr/agent-session-workspace
-           (rsr/agent-attachments--owner 'workspace (plist-get (oref section value) :id)))))
+           (rsr/agent-sessions--workspace-inbox-owners
+            (plist-get (oref section value) :id)))))
     (when-let ((session (and rsr/agent-session-id
                              (gethash rsr/agent-session-id rsr/agent-sessions)))
                (key (rsr/agent-workspace--session-key session)))
-      (rsr/agent-attachments--owner 'session key))))
+      (list (rsr/agent-attachments--owner 'session key)))))
+
+(defun rsr/agent-sessions--inbox-owner-label (owner)
+  "Return a short name for attachment OWNER: an agent's title, a folder or workspace name."
+  (let ((key (cdr owner)))
+    (pcase (car owner)
+      ('session (or (car (seq-keep (lambda (e)
+                                     (and (equal key (rsr/agent-attachments--entry-key e))
+                                          (plist-get e :title)))
+                                   (rsr/agent-sessions--live-entries)))
+                    (caar (sqlite-select (rsr/agent-sessions--db)
+                                         "SELECT title FROM sessions WHERE agent_sid = ? ORDER BY id DESC LIMIT 1"
+                                         (list key)))
+                    key))
+      ('folder (or (plist-get (rsr/agent-sessions--folder-by-id (string-to-number key)) :name)
+                   "folder"))
+      ('workspace (or (plist-get (rsr/agent-workspace--get (string-to-number key)) :name)
+                      "workspace"))
+      (_ key))))
 
 (defun rsr/agent-sessions-bring-in ()
-  "Bring an inbox item at point into an agent's session as an attachment.
-On a row, sends to that session; on a folder or workspace, asks which live
-agent in that workspace should read it.  Marks the item read, moves it to
-attachments, and refreshes the dashboard."
+  "Bring an inbox item of the level at point into an agent's session.
+On a row, that session's items; on a folder, the folder's and its members';
+on a workspace, everything in it.  An item of a member goes to that agent; an
+item of a folder or workspace asks which live agent in the workspace should
+read it.  Marks the item read, moves it to attachments, and refreshes."
   (interactive)
-  (let* ((owner (rsr/agent-sessions--inbox-owner-at-point))
-         (rows (and owner (rsr/agent-attachments--rows (list owner) nil 'inbox))))
+  (let* ((owners (rsr/agent-sessions--inbox-owners-at-point))
+         (rows (and owners (rsr/agent-attachments--rows owners nil 'inbox))))
     (unless rows
       (user-error "Nothing in inbox at point"))
     (let* ((ordered (append (seq-filter (lambda (r) (null (plist-get r :read-at))) rows)
                             (seq-filter (lambda (r) (plist-get r :read-at)) rows)))
+           (several-owners (cdr owners))
            (chosen (if (cdr ordered)
                        (let ((choices (mapcar (lambda (r)
-                                                (cons (format "%s  (%s)"
+                                                (cons (format "%s%s  (%s)"
+                                                              (if several-owners
+                                                                  (format "%s: "
+                                                                          (rsr/agent-sessions--inbox-owner-label
+                                                                           (cons (plist-get r :owner-kind)
+                                                                                 (plist-get r :owner-key))))
+                                                                "")
                                                               (or (plist-get r :label)
                                                                   (plist-get r :target))
                                                               (plist-get r :target))

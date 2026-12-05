@@ -187,6 +187,100 @@ plan folder attached by hand: it keeps its label, and the list edits it."
         (mapc #'kill-buffer (list buf dashboard))
         (delete-file file)))))
 
+(defun rsr/agent-workflow-test--y-on-heading (heading-type)
+  "Press `y' on a HEADING-TYPE heading whose only unread item is on a member.
+HEADING-TYPE is `folder' or `workspace'.  Return the read line the agent got."
+  (rsr/agent-workflow-test--with-db
+    (let* ((w (rsr/agent-workspace--create "HeadingBringWS"))
+           (f (rsr/agent-sessions--folder-create "Tasks" w))
+           (fid (plist-get f :id))
+           (buf (generate-new-buffer " *heading-y-buf*"))
+           (dashboard (generate-new-buffer " *heading-y-dash*"))
+           (file (file-truename (make-temp-file "heading-y-")))
+           (rsr/agent-sessions (make-hash-table :test 'equal))
+           (session (list :buffer buf :agent-session-id "sid-hy" :agent-type "claude"
+                          :status 'stopped))
+           (entry (list :id "thy" :title "Worker" :session session))
+           sent)
+      (unwind-protect
+          (progn
+            (puthash "thy" session rsr/agent-sessions)
+            (rsr/agent-workspace--member-set "sid-hy" w fid)
+            (rsr/agent-attachments--attach
+             (rsr/agent-attachments--owner 'session "sid-hy")
+             'file (concat "file:" file) "Findings" 'inbox)
+            (with-current-buffer dashboard
+              (rsr/agent-sessions-mode)
+              (let ((inhibit-read-only t))
+                (magit-insert-section (rsr/agent-sessions-root)
+                  (magit-insert-section (rsr/agent-session-workspace
+                                         (list :id w :name "HeadingBringWS"))
+                    (magit-insert-heading "HeadingBringWS\n")
+                    (magit-insert-section (rsr/agent-session-folder fid)
+                      (magit-insert-heading "Tasks\n")
+                      (magit-insert-section (rsr/agent-session-row "thy")
+                        (magit-insert-heading "Worker\n"))))))
+              (goto-char (point-min))
+              (search-forward (if (eq heading-type 'folder) "Tasks" "HeadingBringWS"))
+              (beginning-of-line)
+              (cl-letf (((symbol-function 'rsr/agent-sessions--live-entries)
+                         (lambda () (list entry)))
+                        ((symbol-function 'rsr/agent-sessions--prompt-agent-p)
+                         (lambda (_) t))
+                        ((symbol-function 'rsr/agent-sessions--terminal-send)
+                         (lambda (b text) (setq sent (list b text))))
+                        ((symbol-function 'rsr/agent-sessions--refresh-if-visible) #'ignore))
+                (rsr/agent-sessions-bring-in)))
+            (should (eq (car sent) buf))
+            (should-not (rsr/agent-attachments--rows
+                         (list (rsr/agent-attachments--owner 'session "sid-hy"))
+                         nil 'inbox))
+            (cadr sent))
+        (mapc #'kill-buffer (list buf dashboard))
+        (delete-file file)))))
+
+(ert-deftest rsr/agent-sessions-y-on-a-folder-heading-reaches-its-members ()
+  "An unread item only on a member is reachable from the folder heading."
+  (should (string-match-p "Findings" (rsr/agent-workflow-test--y-on-heading 'folder))))
+
+(ert-deftest rsr/agent-sessions-y-on-a-workspace-heading-reaches-everything-in-it ()
+  "An unread item only on a member is reachable from the workspace heading."
+  (should (string-match-p "Findings" (rsr/agent-workflow-test--y-on-heading 'workspace))))
+
+(ert-deftest rsr/agent-sessions-y-on-a-heading-labels-each-choice-by-owner ()
+  "With items on several owners, the picker names the owner of each."
+  (rsr/agent-workflow-test--with-db
+    (let* ((w (rsr/agent-workspace--create "LabelWS"))
+           (dashboard (generate-new-buffer " *label-y-dash*"))
+           (rsr/agent-sessions (make-hash-table :test 'equal))
+           choices)
+      (unwind-protect
+          (progn
+            (rsr/agent-workspace--member-set "sid-lab" w)
+            (rsr/agent-attachments--attach
+             (rsr/agent-attachments--owner 'session "sid-lab")
+             'file "file:/tmp/lab-a" "Findings" 'inbox)
+            (rsr/agent-attachments--attach
+             (rsr/agent-attachments--owner 'workspace w)
+             'file "file:/tmp/lab-b" "Overview" 'inbox)
+            (with-current-buffer dashboard
+              (rsr/agent-sessions-mode)
+              (let ((inhibit-read-only t))
+                (magit-insert-section (rsr/agent-sessions-root)
+                  (magit-insert-section (rsr/agent-session-workspace
+                                         (list :id w :name "LabelWS"))
+                    (magit-insert-heading "LabelWS\n"))))
+              (goto-char (point-min))
+              (cl-letf (((symbol-function 'completing-read)
+                         (lambda (_prompt cs &rest _)
+                           (setq choices (mapcar #'car cs))
+                           (user-error "stop here")))
+                        ((symbol-function 'rsr/agent-sessions--live-entries) #'ignore))
+                (should-error (rsr/agent-sessions-bring-in) :type 'user-error)))
+            (should (cl-some (lambda (c) (string-match-p "^LabelWS: Overview" c)) choices))
+            (should (cl-some (lambda (c) (string-match-p "^sid-lab: Findings" c)) choices)))
+        (kill-buffer dashboard)))))
+
 (ert-deftest rsr/agent-sessions-y-on-a-folder-asks-which-agent ()
   "`y' on a folder asks which live agent should read a folder inbox item."
   (rsr/agent-workflow-test--with-db

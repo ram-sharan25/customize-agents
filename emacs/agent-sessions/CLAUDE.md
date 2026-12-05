@@ -1075,7 +1075,9 @@ an explicit `M-x`. Point users there rather than editing the JSON by hand.
 map (bound in `~/.emacs.d/modules/personal/ai-sessions-config.el`), the
 dashboard's `c` (child of the row's session) and `a` (review in Plannotator),
 while `y` (`rsr/agent-sessions-bring-in`, in `agent-sessions-commands.el`) is
-bound in both the dashboard and `agent-workflow-map`. The dashboard's old
+bound in both the dashboard and `agent-workflow-map`. On a folder heading `y`
+offers the inbox of the folder and its members, on a workspace heading everything
+in it (the set the heading's `✉N` counts), each choice named by its owner. The dashboard's old
 menu of attach keys was retired in favor of the workspace jump (`C-c s`). It is a separate file because it only *uses*
 the dashboard: everything it needs from `agent-sessions.el` is a public
 entry point or a small helper, and keeping it out stops the 6,800-line
