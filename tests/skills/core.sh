@@ -22,6 +22,12 @@ require_text "$f" "PLANS_DIR"
 require_text "$f" "~/.customize-agents/config"
 require_text "$f" "workflow-conventions.md"
 
+# The code-folder rule names the key that opens the folder, not the retired O menu.
+require_heading "$f" "## Code folder in the Emacs dashboard"
+require_text "$f" '`emacs-share folder code <that repository'"'"'s root>`'
+require_text "$f" '`C-c s c`'
+forbid_text "$f" '`O c`'
+
 # Explaining code: only a pointer; the rule and its model reply live in the skill.
 require_heading "$f" "## Explaining code"
 require_text "$f" "skills/explain-code/SKILL.md"
