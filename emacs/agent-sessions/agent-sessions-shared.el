@@ -506,7 +506,6 @@ folder registered on a bare terminal is still found once the agent has an id."
     paths))
 
 ;;;###autoload
-;;;###autoload
 (defun rsr/agent-sessions-share-history (terminal-id &optional agent-session-id)
   "The history of the workspace the calling session is in, as text.
 The `emacs-share history' entry point: an agent in a workspace can read what
@@ -526,6 +525,7 @@ first: \"ENDED<TAB>OWNER<TAB>KIND<TAB>LABEL<TAB>TARGET\", and a line
             (rsr/agent-attachments--history-lines (plist-get workspace :name))
           "No history")))))
 
+;;;###autoload
 (defun rsr/agent-sessions-share-folder (session-id kind path &optional
                                                   agent-session-id)
   "Register PATH as the KIND folder of the session in terminal SESSION-ID.
