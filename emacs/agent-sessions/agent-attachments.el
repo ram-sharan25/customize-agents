@@ -244,6 +244,17 @@ pointer, unless it is TO's, and FROM's other histories become TO's others."
                          WHERE owner_kind = ? AND owner_key = ? AND category = 'inbox' AND read_at IS NULL"
                        (list (symbol-name (car owner)) (cdr owner)))))
 
+(defun rsr/agent-attachments--unread-table ()
+  "Return a hash of owner cons to its unread inbox count, for every owner, in one query."
+  (let ((table (make-hash-table :test 'equal)))
+    (pcase-dolist (`(,kind ,key ,count)
+                   (sqlite-select (rsr/agent-sessions--db)
+                                  "SELECT owner_kind, owner_key, COUNT(*) FROM attachments
+                                    WHERE category = 'inbox' AND read_at IS NULL
+                                    GROUP BY owner_kind, owner_key"))
+      (puthash (cons (intern kind) key) count table))
+    table))
+
 (defun rsr/agent-attachments--latest (a b)
   "Return the later of nullable SQLite integer timestamps A and B."
   (cond ((null a) b)

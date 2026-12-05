@@ -246,7 +246,7 @@ indentation conveys the relationship."
                       (propertize title 'font-lock-face 'shadow)
                     title)))
          (inbox-unread (if-let ((key (rsr/agent-workspace--session-key session)))
-                           (rsr/agent-attachments--unread-count
+                           (rsr/agent-sessions--unread-of
                             (rsr/agent-attachments--owner 'session key))
                          0))
          (branched-from (plist-get session :branched-from))
@@ -540,6 +540,15 @@ Workspaces are in manual order, else most recently used first (`used_at')."
            (rsr/agent-sessions--workspace-key (plist-get node :workspace)))
          nodes)))))
 
+(defvar rsr/agent-sessions--unread-table nil
+  "During a render, owner cons to unread inbox count, read in one query; else nil.")
+
+(defun rsr/agent-sessions--unread-of (owner)
+  "Return the unread inbox count of OWNER, from the render's table when it has one."
+  (if rsr/agent-sessions--unread-table
+      (gethash owner rsr/agent-sessions--unread-table 0)
+    (rsr/agent-attachments--unread-count owner)))
+
 (defun rsr/agent-sessions--workspace-unread-count (id folders entries)
   "Return unread inbox count over workspace ID, FOLDERS, and ENTRIES' members."
   (let ((keys (delete-dups
@@ -550,13 +559,13 @@ Workspaces are in manual order, else most recently used first (`used_at')."
                                        (rsr/agent-workspace--session-key
                                         (plist-get e :session)))
                                      entries))))))
-    (+ (rsr/agent-attachments--unread-count
+    (+ (rsr/agent-sessions--unread-of
         (rsr/agent-attachments--owner 'workspace id))
        (cl-loop for f in folders
-                sum (rsr/agent-attachments--unread-count
+                sum (rsr/agent-sessions--unread-of
                      (rsr/agent-attachments--owner 'folder (plist-get f :id))))
        (cl-loop for k in keys
-                sum (rsr/agent-attachments--unread-count
+                sum (rsr/agent-sessions--unread-of
                      (rsr/agent-attachments--owner 'session k))))))
 
 (defun rsr/agent-sessions--insert-workspace (node)
@@ -609,11 +618,11 @@ Workspaces are in manual order, else most recently used first (`used_at')."
 
 (defun rsr/agent-sessions--folder-unread-count (folder workspace-id)
   "Return the unread inbox count of FOLDER's own items and its members'."
-  (+ (rsr/agent-attachments--unread-count
+  (+ (rsr/agent-sessions--unread-of
       (rsr/agent-attachments--owner 'folder (plist-get folder :id)))
      (cl-loop for m in (rsr/agent-workspace--members workspace-id)
               when (eql (plist-get folder :id) (plist-get m :folder-id))
-              sum (rsr/agent-attachments--unread-count
+              sum (rsr/agent-sessions--unread-of
                    (rsr/agent-attachments--owner 'session (plist-get m :key))))))
 
 (defun rsr/agent-sessions--insert-folder (folder entries &optional workspace-id home)
@@ -679,7 +688,8 @@ folder (sessions in no folder) gets no heading and is skipped when empty."
     (setq rsr/agent-sessions--row-status nil
           rsr/agent-sessions--row-buffers nil)
     (magit-insert-section (rsr/agent-sessions-root)
-      (let* ((entries (rsr/agent-sessions--live-entries))
+      (let* ((rsr/agent-sessions--unread-table (rsr/agent-attachments--unread-table))
+             (entries (rsr/agent-sessions--live-entries))
              (nodes (rsr/agent-sessions--build-tree entries))
              (working-p (eq rsr/agent-sessions--view-filter 'working))
              (working-ids (and working-p (rsr/agent-workspace--working-view)))

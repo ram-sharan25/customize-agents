@@ -580,6 +580,43 @@ it groups by its keel group."
                 (should (string-match-p "Other (0) +✉1" (buffer-string))))))
         (mapc #'kill-buffer (list buf dashboard))))))
 
+(ert-deftest rsr/agent-sessions-tree-reads-unread-counts-once-per-render ()
+  "A render counts unread inbox rows in one query, however many rows it draws."
+  (rsr/agent-sessions-test--with-temp-db
+    (let* ((w (rsr/agent-workspace--create "CountWS"))
+           (f (plist-get (rsr/agent-sessions--folder-create "Tasks" w) :id))
+           (buf (generate-new-buffer " *count-once*"))
+           (dashboard (generate-new-buffer " *count-once-dash*"))
+           (rsr/agent-sessions-icons nil)
+           (count-queries 0)
+           (select (symbol-function 'sqlite-select))
+           entries)
+      (dolist (n '(1 2 3 4))
+        (let ((sid (format "sid-co-%d" n)))
+          (rsr/agent-workspace--member-set sid w (and (cl-evenp n) f))
+          (rsr/agent-attachments--attach
+           (rsr/agent-attachments--owner 'session sid) 'file (format "file:/tmp/co-%d" n)
+           "x" 'inbox)
+          (push (list :id sid :title sid
+                      :session (list :buffer buf :agent-session-id sid
+                                     :agent-type "claude" :status 'stopped))
+                entries)))
+      (unwind-protect
+          (with-current-buffer dashboard
+            (rsr/agent-sessions-mode)
+            (cl-letf (((symbol-function 'rsr/agent-sessions--live-entries)
+                       (lambda () entries))
+                      ((symbol-function 'sqlite-select)
+                       (lambda (db query &rest args)
+                         (when (string-match-p "FROM attachments" query)
+                           (cl-incf count-queries))
+                         (apply select db query args))))
+              (rsr/agent-sessions--refresh))
+            (should (= 1 count-queries))
+            (should (string-match-p "CountWS +✉4" (buffer-string)))
+            (should (string-match-p "Tasks (2) +✉2" (buffer-string))))
+        (mapc #'kill-buffer (list buf dashboard))))))
+
 (ert-deftest rsr/agent-sessions-tree-says-when-a-terminal-has-no-workspace ()
   "A live terminal with no member row is named in the buffer, and no row is written."
   (rsr/agent-sessions-test--with-temp-db
