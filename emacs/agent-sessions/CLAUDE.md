@@ -5,8 +5,36 @@ code says *what* it does; this file records *why*, so the intent survives edits.
 
 ## Orientation (just enough to navigate)
 
-- `agent-sessions.el` — the dashboard, the session log and orchestration; the
-  keel backend (`agent-sessions-keel.el`), its layouts
+- `agent-sessions.el` — the entry: it requires the library packages, the
+  thirteen modules below in this order, the keel backend, its layouts and the
+  spool, then binds the dashboard's keys and defines `rsr/agent-session-setup`,
+  `rsr/agent-sessions-list` and `rsr/agent-sessions-reload`. The modules sit
+  beside it, each requiring only the ones before it (an upward call is a
+  `declare-function`); every `defvar`, `defcustom` and `defconst` is in the
+  base, apart from the db's and wiring's own:
+  - `agent-sessions-base.el` — config and paths, identity and buffer-local
+    variables, options, the status table, repo and worktree facts, and all data.
+  - `agent-sessions-wiring.el` — hook wiring and `rsr/agent-sessions-install`.
+  - `agent-sessions-db.el` — the SQLite store, schema, migrations, meta, reap,
+    heartbeat and the session log.
+  - `agent-sessions-terminals.el` — terminal introspection and lookups, fork
+    detection, `--live-entries`, the terminal advice and primitives, the mail
+    model.
+  - `agent-sessions-store.el` — notes, manual order, folders, workflow states.
+  - `agent-sessions-shared.el` — shared files and links, registered folders,
+    Linear and the openers.
+  - `agent-sessions-render.el` — row faces, icons, the row insert, the tree
+    build, the render entry and the help.
+  - `agent-sessions-display.el` — row navigation, jump and display, the ace
+    helpers, the major mode.
+  - `agent-sessions-commands.el` — the folder picker, terminal creation, the
+    session commands, the note editor, rename, spawn, start, open, Org links.
+  - `agent-sessions-restore.el` — the log rows and the `R` picker.
+  - `agent-sessions-orchestration.el` — delivery, spawn, the `emacs-agent` verbs.
+  - `agent-sessions-worktrees.el` — worktree migration and `Z`.
+  - `agent-sessions-hooks.el` — desktop notification and the hook ingest.
+
+  The keel backend (`agent-sessions-keel.el`), its layouts
   (`agent-sessions-keel-layout.el`), held events (`agent-sessions-spool.el`)
   and the workflow keys (`agent-workflow.el`) are separate files.
   `agent-sessions-claude-hook.sh`, `agent-sessions-codex-hook.sh` and
@@ -1198,6 +1226,12 @@ URL in version 2; `--db-migrate` handles existing databases, including reloads
 into a running Emacs.
 
 Reload into the running server after any change (definitions don't hot-swap):
-`emacsclient -e '(load-file ".../agent-sessions/agent-sessions.el")'`. A
+`emacsclient -e '(rsr/agent-sessions-reload)'`, or `(load-file
+".../agent-sessions/agent-sessions.el")`, which is the same thing. A `require`
+of a feature already provided does nothing, so the entry itself loads again, in
+`rsr/agent-sessions--modules` order, every module already provided, before its
+`require`s; without that the modules would stay stale and the schema re-run
+in `agent-sessions-db.el` would never reach the open handle. Do not load one
+module on its own after changing several: load the entry. A
 `-L modules` batch byte-compile mis-resolves `(require 'magit)` against the
 sibling `modules/magit.el` config file, so trust the live load for validation.

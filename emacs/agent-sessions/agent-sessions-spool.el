@@ -9,8 +9,8 @@
 (require 'subr-x)
 (require 'seq)
 
-(declare-function rsr/agent-hook-notify "agent-sessions")
-(declare-function rsr/agent-orchestration-send "agent-sessions")
+(declare-function rsr/agent-hook-notify "agent-sessions-hooks")
+(declare-function rsr/agent-orchestration-send "agent-sessions-orchestration")
 
 (defcustom rsr/agent-sessions-spool-directory
   (or (getenv "EMACS_AGENT_SPOOL")

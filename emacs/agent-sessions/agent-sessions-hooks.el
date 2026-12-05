@@ -1,0 +1,366 @@
+;;; agent-sessions-hooks.el --- Desktop notification and hook ingest for agent-sessions
+
+;;; Code:
+
+(require 'cl-lib)
+(require 'seq)
+(require 'agent-sessions-base)
+(require 'agent-sessions-wiring)
+(require 'agent-sessions-db)
+(require 'agent-sessions-terminals)
+(require 'agent-sessions-store)
+(require 'agent-sessions-shared)
+(require 'agent-sessions-render)
+(require 'agent-sessions-display)
+(require 'agent-sessions-commands)
+(require 'agent-sessions-restore)
+(require 'agent-sessions-orchestration)
+(require 'agent-sessions-worktrees)
+
+(defun rsr/agent-session-focus-from-notification (name)
+  "Raise Emacs and show the session terminal buffer called NAME.
+The click action of a `terminal-notifier' notification, run via emacsclient."
+  (let ((buf (get-buffer name)))
+    (select-frame-set-input-focus (selected-frame))
+    (if (buffer-live-p buf)
+        (rsr/agent-sessions--show-terminal buf)
+      (message "Session %s is gone." name))))
+
+(defun rsr/agent-sessions--emacsclient ()
+  "The emacsclient program to reach this Emacs with, or nil.
+$EMACSCLIENT when set (the only one tried then), else `emacsclient' on
+`exec-path', else the one installed with this Emacs, else the first in
+/Applications/Emacs.app/Contents/MacOS/bin, /opt/homebrew/bin and
+/usr/local/bin, as emacsclient.sh looks.  An Emacs started from the Dock
+has only the system PATH, and Emacs.app keeps emacsclient inside the app.
+Terminals get the answer as EMACSCLIENT, so their scripts use the same one."
+  (let ((env (getenv "EMACSCLIENT")))
+    (if (and env (not (string-empty-p env)))
+        (if (string-search "/" env)
+            (and (file-executable-p env) env)
+          (executable-find env))
+      (or (executable-find "emacsclient")
+          (seq-find #'file-executable-p
+                    (mapcar (lambda (dir) (expand-file-name "emacsclient" dir))
+                            (list (expand-file-name "bin" invocation-directory)
+                                  invocation-directory
+                                  "/Applications/Emacs.app/Contents/MacOS/bin"
+                                  "/opt/homebrew/bin" "/usr/local/bin")))))))
+
+(defun rsr/agent-session--notify-click-command (buf)
+  "Shell command that focuses BUF when its notification is clicked, or nil.
+Needs emacsclient and a running server, which the click talks to."
+  (let ((client (rsr/agent-sessions--emacsclient)))
+    (when (and client (buffer-live-p buf)
+               (fboundp 'server-running-p) (server-running-p))
+      (format "%s -n -e %s"
+              (shell-quote-argument client)
+              (shell-quote-argument
+               (format "(rsr/agent-session-focus-from-notification %S)"
+                       (buffer-name buf)))))))
+
+(defun rsr/agent-session--desktop-notify (title body &optional buf)
+  "Show a desktop notification with TITLE and BODY.
+On macOS, `terminal-notifier' is used when installed so that clicking the
+notification jumps to session terminal BUF; otherwise `osascript', whose
+notifications only open Script Editor when clicked.  D-Bus
+`notifications-notify' where available, and the echo area otherwise.  Always
+non-blocking."
+  (let ((notifier (and (eq system-type 'darwin)
+                       (file-executable-p rsr/agent-session-terminal-notifier)
+                       rsr/agent-session-terminal-notifier))
+        (click (and buf (rsr/agent-session--notify-click-command buf))))
+    (cond
+     (notifier
+      ;; One group per buffer, so a newer notice replaces the stale one.
+      (apply #'call-process notifier nil 0 nil
+             "-title" title "-message" body
+             "-group" (format "agent-session:%s" (if buf (buffer-name buf) title))
+             (and click (list "-execute" click))))
+     ((eq system-type 'darwin)
+      (call-process "osascript" nil 0 nil
+                    "-e" (format "display notification %S with title %S"
+                                 body title)))
+     ((fboundp 'notifications-notify)
+      (notifications-notify :title title :body body))
+     (t (message "%s: %s" title body)))))
+
+(defun rsr/agent-session--notify-attention (buf agent-type info status)
+  "Notify that BUF's AGENT-TYPE session needs attention.
+INFO is the repo plist from `rsr/agent-session--repo-info'; STATUS is the new
+\(attention-worthy) status.  The notification title is `<repo> - <worktree>';
+the body names the agent type, state, and its terminal title (task summary)."
+  (let* ((repo (plist-get info :repo))
+         (wt (plist-get info :worktree))
+         (where (cond ((and repo wt) (format "%s - %s" repo wt))
+                      (wt wt)
+                      (repo repo)
+                      (t (buffer-name buf))))
+         (title (or (buffer-local-value 'rsr/agent-session-title buf)
+                    (buffer-name buf))))
+    (rsr/agent-session--desktop-notify
+     where
+     (format "%s %s: %s"
+             agent-type
+             (if (eq status 'error) "error" "needs attention")
+             title)
+     buf)))
+
+(defun rsr/agent-sessions--taken-over-p (existing agent-type buf)
+  "Non-nil when a new AGENT-TYPE session has replaced EXISTING in terminal BUF.
+Either the old agent reported `SessionEnd', or the program now running in BUF
+is AGENT-TYPE while EXISTING recorded another type (an agent killed without
+saying so).  A stray event from a daemon with a stale environment meets
+neither, so it is still turned away.  An exited agent is gone from the
+dashboard for good; its own resume menu brings it back."
+  (and existing
+       (or (equal (plist-get existing :last-event) "SessionEnd")
+           (and (not (equal agent-type (plist-get existing :agent-type)))
+                (equal agent-type
+                       (rsr/agent-sessions--foreground-command buf))))))
+
+(defun rsr/agent-sessions--follow-agent-dir (buf canonical-cwd)
+  "Non-nil when CANONICAL-CWD, a hook's `cwd', is where BUF's agent runs.
+That is the directory BUF's terminal was opened in."
+  (equal canonical-cwd
+         (ignore-errors
+           (rsr/agent-sessions--canonical-path
+            (buffer-local-value 'default-directory buf)))))
+
+(defun rsr/agent-sessions--hook-buffer (transport-id agent-type payload)
+  "Resolve a hook PAYLOAD to its terminal buffer.
+TRANSPORT-ID is the `EMACS_AGENT_SESSION_ID' inherited by the hook process.
+Normally it names the terminal directly.  A shared agent daemon can retain an
+older terminal's environment, however, so prefer an already-known agent
+session id and reject a direct buffer that belongs to a different session.
+As a final fallback, return the unique unresolved AGENT-TYPE terminal whose
+directory matches PAYLOAD's `cwd'; return nil rather than guess if ambiguous."
+  (let* ((agent-sid (or (and payload (gethash "session_id" payload))
+                        (and payload (gethash "conversation_id" payload))
+                        (and payload (gethash "conversationId" payload))
+                        (and payload (gethash "thread_id" payload))))
+         (cwd (and payload (gethash "cwd" payload)))
+         (canonical-cwd (and cwd (ignore-errors
+                                   (rsr/agent-sessions--canonical-path cwd))))
+         (direct (gethash transport-id rsr/agent-session-id->buffer))
+         (known
+          (and agent-sid
+               (catch 'found
+                 (maphash
+                  (lambda (_id session)
+                    (when (equal agent-sid
+                                 (plist-get session :agent-session-id))
+                      (let ((buf (plist-get session :buffer)))
+                        (when (buffer-live-p buf)
+                          (throw 'found buf)))))
+                  rsr/agent-sessions)
+                 nil))))
+    (or known
+        (and (buffer-live-p direct)
+             (let ((existing (gethash transport-id rsr/agent-sessions)))
+               (and (or (null agent-sid)
+                        (null (plist-get existing :agent-session-id))
+                        (equal agent-sid
+                               (plist-get existing :agent-session-id))
+                        (rsr/agent-sessions--taken-over-p
+                         existing agent-type direct))
+                    (or (null canonical-cwd)
+                        (rsr/agent-sessions--follow-agent-dir
+                         direct canonical-cwd))
+                    direct)))
+        (and canonical-cwd
+             (let (candidates)
+               (maphash
+                (lambda (id buf)
+                  (when (buffer-live-p buf)
+                    (let ((existing (gethash id rsr/agent-sessions)))
+                      (when (and
+                             ;; A terminal already owned by another durable
+                             ;; session cannot be this hook's origin.
+                             (or (null (plist-get existing :agent-session-id))
+                                 (equal agent-sid
+                                        (plist-get existing :agent-session-id)))
+                             (equal canonical-cwd
+                                    (ignore-errors
+                                      (rsr/agent-sessions--canonical-path
+                                       (buffer-local-value 'default-directory
+                                                           buf))))
+                             (equal agent-type
+                                    (or (plist-get existing :agent-type)
+                                        (rsr/agent-sessions--foreground-command
+                                         buf))))
+                        (push buf candidates)))))
+                rsr/agent-session-id->buffer)
+               (and (= (length candidates) 1) (car candidates)))))))
+
+(defun rsr/agent-hook-notify (session-id agent-type payload-file)
+  "Entry point called via emacsclient from the Claude/Codex hook scripts.
+SESSION-ID is the terminal id inherited by the hook process.  The payload's
+agent session id and working directory can reroute a stale daemon environment
+to the terminal that actually owns the event."
+  (let* ((payload (unwind-protect
+                      (ignore-errors
+                        (json-parse-string (with-temp-buffer
+                                              (insert-file-contents payload-file)
+                                              (buffer-string))))
+                    (ignore-errors (delete-file payload-file))))
+         (buf (rsr/agent-sessions--hook-buffer session-id agent-type payload))
+         ;; From here onward SESSION-ID must mean the actual terminal being
+         ;; updated, not the possibly stale environment value the hook used.
+         (session-id (or (and (buffer-live-p buf)
+                              (buffer-local-value 'rsr/agent-session-id buf))
+                         session-id))
+         (event-name (or (and payload (gethash "hook_event_name" payload))
+                         (and payload (gethash "type" payload))
+                         "unknown"))
+         (existing (let ((old (gethash session-id rsr/agent-sessions))
+                         (sid (and payload
+                                   (or (gethash "session_id" payload)
+                                       (gethash "conversation_id" payload)
+                                       (gethash "conversationId" payload)
+                                       (gethash "thread_id" payload)))))
+                     ;; A new agent in the same terminal starts fresh rather
+                     ;; than inheriting the exited one's parent, prompt or id.
+                     (unless (and old sid (plist-get old :agent-session-id)
+                                  (not (equal sid (plist-get old :agent-session-id)))
+                                  (buffer-live-p buf)
+                                  (rsr/agent-sessions--taken-over-p
+                                   old agent-type buf))
+                       old)))
+         ;; Whether a turn is in progress: opened by the prompt, closed by
+         ;; anything that ends one.  Only the status table's own events move
+         ;; it, so a straggler cannot reopen a turn that has ended.
+         (turn-open (pcase event-name
+                      ((or "UserPromptSubmit" "PreInvocation") t)
+                      ((or "Stop" "StopFailure" "SessionEnd" "SessionStart"
+                           "agent-turn-complete")
+                       nil)
+                      (_ (and existing (plist-get existing :turn-open)))))
+         (status (or (rsr/agent-session--status-for agent-type event-name)
+                     ;; A tool finishing mid-turn means the agent is working
+                     ;; again: the permission or question that set
+                     ;; needs-attention (and looking at it, `stopped') was
+                     ;; answered.  Without this the row kept `○' for the rest
+                     ;; of the turn.  Not PreToolUse: it races the
+                     ;; PermissionRequest of the same tool and would clear the
+                     ;; attention before the user saw it.
+                     (and turn-open
+                          (member event-name '("PostToolUse" "PostToolUseFailure"))
+                          'running)
+                     (and existing (plist-get existing :status))
+                     'running))
+         ;; The agent's *own* session id (a UUID), as opposed to our
+         ;; per-buffer EMACS_AGENT_SESSION_ID. This is what `claude --resume'
+         ;; / `codex resume' need. Not every event carries it, so fall back
+         ;; to the previously captured value.
+         (agent-session-id (or (and payload (gethash "session_id" payload))
+                               (and payload (gethash "conversation_id" payload))
+                               (and payload (gethash "conversationId" payload))
+                               (and payload (gethash "thread_id" payload))
+                               (and existing (plist-get existing :agent-session-id))))
+         ;; Path to this session's transcript (Claude includes it on every
+         ;; hook, notably SessionStart). Used to auto-detect fork parentage.
+         (transcript-path (or (and payload (gethash "transcript_path" payload))
+                              (and existing (plist-get existing :transcript-path))))
+         ;; Claude leaves the submitted text rendered in its composer while a
+         ;; turn starts and sometimes after it stops.  Remember the hook's
+         ;; authoritative value so that retained text is not mistaken for a
+         ;; new human draft.  Other events preserve the last submitted value.
+         (submitted-prompt
+          (or (and (equal event-name "UserPromptSubmit")
+                   payload
+                   (gethash "user_prompt" payload))
+              (and existing (plist-get existing :submitted-prompt)))))
+    (when (buffer-live-p buf)
+      (let* ((info (rsr/agent-sessions--buffer-repo-info buf))
+             ;; Parentage, in priority order: what a previous event already
+             ;; recorded; the marker a fresh `b'-branch left on the buffer; or,
+             ;; the first time we see this session, an auto-detected fork parent
+             ;; (a manual `claude … --fork-session' shares the parent's history).
+             (branched-from (or (and existing (plist-get existing :branched-from))
+                                (buffer-local-value 'rsr/agent-session--branched-from buf)
+                                (and (not existing)
+                                     (not (buffer-local-value
+                                           'rsr/agent-session--parent-detached-p buf))
+                                     (equal agent-type "claude")
+                                     transcript-path
+                                     (rsr/agent-sessions--detect-parent
+                                      agent-session-id transcript-path session-id)))))
+        (puthash session-id
+                 (list :buffer buf
+                       :agent-type agent-type
+                       :agent-session-id agent-session-id
+                       :transcript-path transcript-path
+                       :submitted-prompt submitted-prompt
+                       :status status
+                       :turn-open turn-open
+                       :last-event event-name
+                       :updated-at (current-time)
+                       :repo (plist-get info :repo)
+                       :repo-root (plist-get info :repo-root)
+                       :worktree (plist-get info :worktree)
+                       :worktree-name (plist-get info :worktree-name)
+                       :branch (plist-get info :branch)
+                       :worktree-path (plist-get info :worktree-path)
+                       :branched-from branched-from)
+                 rsr/agent-sessions)
+        ;; A fork starts in its parent's folder.  Only on the first event, the
+        ;; same moment parentage is decided, so it stays a default rather than
+        ;; a rule the user's later choice has to fight.
+        (unless existing
+          (rsr/agent-sessions--folder-inherit
+           buf branched-from
+           (rsr/agent-sessions--canonical-path (plist-get info :repo-root))))
+        (rsr/agent-sessions--folder-hydrate buf agent-session-id)
+        (when (and agent-session-id
+                   (not (and existing (plist-get existing :agent-session-id))))
+          (rsr/agent-sessions--adopt-agent-id
+           (gethash session-id rsr/agent-sessions)))
+        ;; Keep the restore log in step.  `SessionEnd' is the agent telling us
+        ;; it is going away while its terminal stays; every other event just
+        ;; describes a session that is still running.  Note this deliberately
+        ;; does not appear in `rsr/agent-session-status-alist': ending is not a
+        ;; status a straggler event should be able to undo.
+        (if (equal event-name "SessionEnd")
+            (rsr/agent-sessions--log-end buf)
+          (rsr/agent-sessions--log-update buf agent-type agent-session-id))
+        ;; A keel terminal outlives this Emacs: what a crash would restore
+        ;; must be what the last hook said, not the last sync.
+        (when (rsr/agent-keel-pane-p buf)
+          (ignore-errors (rsr/agent-keel--record buf)))
+        ;; Notify only on the transition *into* an attention state, so a
+        ;; session that stays waiting isn't re-announced on every later event.
+        (when (and rsr/agent-session-notify-on-attention
+                   (rsr/agent-sessions--attention-p status)
+                   (not (rsr/agent-sessions--attention-p
+                         (and existing (plist-get existing :status)))))
+          (rsr/agent-session--notify-attention buf agent-type info status))
+        ;; This event is where a session's durable identity becomes known, so
+        ;; it is also where mail stored for it under that identity — by a
+        ;; previous Emacs, or before this terminal had an agent id — is picked
+        ;; up.  Then deliver: Codex has a session-aware native queue, while an
+        ;; agent without one may have been waiting for this event to make a
+        ;; terminal paste safe.
+        (rsr/agent-orchestration--hydrate session-id)
+        (rsr/agent-orchestration-deliver
+         session-id (equal event-name "UserPromptSubmit"))))
+    (rsr/agent-sessions--refresh-if-visible))
+  nil)
+
+(defun rsr/agent-sessions--adopt-agent-id (session)
+  "Move what SESSION's terminal key holds onto its agent session id key.
+Called when a hook first reports the id, so a brief attached at spawn moves
+with the session instead of waiting for the next share to collapse it."
+  (let ((keys (rsr/agent-sessions--session-note-keys session)))
+    (when (cdr keys)
+      (rsr/agent-sessions--files-collapse keys)
+      (rsr/agent-sessions--links-collapse keys)
+      (rsr/agent-sessions--shared-paths-invalidate)
+      (let ((note (cdr (rsr/agent-sessions--note-find keys)))
+            (state (rsr/agent-sessions--session-state session)))
+        (when note (rsr/agent-sessions--note-set keys note))
+        (when state (rsr/agent-sessions--state-set keys state))))))
+
+(provide 'agent-sessions-hooks)
+
+;;; agent-sessions-hooks.el ends here

@@ -4,8 +4,7 @@ source "$(dirname "$0")/../skills/lib.sh"
 source "$repo/tests/emacs.sh"
 
 modules=(base wiring db terminals store shared render display commands restore orchestration worktrees hooks)
-# Extend this count as each group of modules is moved.
-checked=6
+checked=${#modules[@]}
 entry="$repo/emacs/agent-sessions/agent-sessions.el"
 previous=0
 for part in "${modules[@]:0:checked}"; do
@@ -25,7 +24,19 @@ for part in "${modules[@]:0:checked}"; do
   fi
 done
 
+if (( $(wc -l < "$entry") >= 400 )); then
+  fail 'agent-sessions.el: more than 400 lines'
+fi
+require_text "$entry" '(defun rsr/agent-sessions-reload'
+require_text "$repo/emacs/agent-sessions/CLAUDE.md" 'rsr/agent-sessions-reload'
+
 if test_emacs_check magit; then
+  listed=$("$EMACS_BIN" -Q --batch \
+    --eval '(progn (setq package-user-dir (getenv "EMACS_PACKAGE_DIR")) (package-initialize))' \
+    -L "$repo/emacs/agent-sessions" -l agent-sessions \
+    --eval '(princ (mapconcat (lambda (m) (substring (symbol-name m) (length "agent-sessions-"))) rsr/agent-sessions--modules " "))' 2>/dev/null)
+  [[ "$listed" == "${modules[*]}" ]] \
+    || fail "rsr/agent-sessions--modules: '$listed' differs from '${modules[*]}'"
   "$EMACS_BIN" -Q --batch \
     --eval '(progn (setq package-user-dir (getenv "EMACS_PACKAGE_DIR")) (package-initialize))' \
     -L "$repo/emacs/agent-sessions" -l agent-sessions \

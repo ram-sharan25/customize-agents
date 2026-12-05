@@ -2573,5 +2573,19 @@ Each payload is camelCase with no event name, as agy sends it."
             (should (eq stored session))))
       (kill-buffer terminal))))
 
+(ert-deftest rsr/agent-sessions-load-of-the-entry-reloads-the-modules ()
+  ;; `require' of a provided feature does nothing, so a `load-file' of the entry
+  ;; into a running Emacs must load the modules itself or the schema re-run in
+  ;; agent-sessions-db.el never reaches the open handle.
+  (let ((rsr/agent-sessions--db (sqlite-open))
+        (entry (locate-library "agent-sessions.el")))
+    (should (sqlitep rsr/agent-sessions--db))
+    (should-not (sqlite-select rsr/agent-sessions--db
+                               "SELECT name FROM sqlite_master WHERE name = 'meta'"))
+    (let ((inhibit-message t))
+      (load-file entry))
+    (should (sqlite-select rsr/agent-sessions--db
+                           "SELECT name FROM sqlite_master WHERE name = 'meta'"))))
+
 (provide 'agent-sessions-test)
 ;;; agent-sessions-test.el ends here

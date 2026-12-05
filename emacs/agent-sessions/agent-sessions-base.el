@@ -4,8 +4,18 @@
 
 (require 'cl-lib)
 (require 'seq)
+;; The keel backend was loaded before any of this code ran, when it all lived
+;; in one file, so the modules after this one may name its functions and
+;; variables.  It requires nothing from this package at load.
+(require 'agent-sessions-keel)
+(require 'agent-sessions-keel-layout)
 
 (declare-function rsr/agent-sessions--refresh "agent-sessions-render")
+(declare-function rsr/agent-sessions--session-worktree-name "agent-sessions-render")
+(declare-function rsr/agent-sessions--session-branch "agent-sessions-render")
+(declare-function rsr/agent-sessions-note-newline "agent-sessions-commands")
+(declare-function rsr/agent-sessions-folder-list-delete "agent-sessions-commands")
+(declare-function rsr/agent-sessions-restore-filter-repo "agent-sessions-restore")
 
 ;;; Personal values (~/.customize-agents/config)
 
