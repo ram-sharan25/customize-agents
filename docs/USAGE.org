@@ -130,8 +130,8 @@ Every keel terminal is shown in a buffer called a pane.  A pane is a real termin
 | =C-b c=   | A new shell of this pane's repository, in this window                           |
 | =C-b n=   | Next terminal of this repository, in the dashboard's order (wraps)             |
 | =C-b p=   | Previous terminal of this repository                                            |
-| =C-b s=   | Chooser: pick a repository, see its terminal used last                           |
-| =C-b f=   | Sessionizer: pick a repository or a project checkout (see below)               |
+| =C-b s=   | Switch workspace: pick one by name, or type a new name to make one                |
+| =C-b f=   | Sessionizer: pick a live workspace or a project checkout (see below)            |
 | =C-b x=   | End this terminal and its program (asks once; =n= cancels).  The window closes only if another pane is on screen. |
 | =C-b C-b= | Send a literal =C-b= to the program                                             |
 
@@ -186,12 +186,31 @@ its keel panes by durable id; missing buffers are skipped. A direct terminal
 jump with =C-c s a= or =C-c s t= shows just that terminal. Dashboard =RET=
 still brings its split set.
 
-* Switching repositories
+* Switching workspaces
 
-- =C-b n= / =C-b p= stay inside the current repository.
-- =C-b s= lists only the repositories that have a pane; the one you pick shows its terminal used last, or its split set when that terminal is in one.
-- =C-b f=, the sessionizer, lists repositories with a pane, then Magit's repositories (=magit-repository-directories=, scanned to their configured depth) and Projectile's known projects (only if Projectile is already loaded); it does not search the whole disk.  A project with no terminal gets a new shell there.
-- On the dashboard, =RET= on any row jumps there.
+- =C-b n= / =C-b p= stay inside the current workspace's repository.
+- =C-b s= switches workspace: pick a live workspace by name and its screen comes back, or type a new name to make one (with a shell in it).
+- =C-b f=, the sessionizer, lists the live workspaces by name, then Magit's repositories (=magit-repository-directories=, scanned to their configured depth) and Projectile's known projects (only if Projectile is already loaded); it does not search the whole disk.  A workspace is switched to; a project is that repository's workspace, made when there is none, named after the repository, with a shell in it.  A project outside git is refused.
+- On the dashboard, =RET= on any row jumps there; =RET= on a workspace heading switches to it.
+
+* The =C-c s= keys
+
+Bind =rsr/agent-jump-map= to =C-c s= and =rsr/agent-jump-all-map= to =C-c S= in your config.  One rule: lowercase finds, uppercase attaches one of that kind here, =l= attaches this, =s= switches.  "Here" is the level at point: inside an agent's or shell's terminal that session, on a dashboard line its row, folder or workspace, anywhere else the current workspace.
+
+| Key                     | Does                                                                                   |
+|-------------------------+----------------------------------------------------------------------------------------|
+| =s=                     | Switch workspace; a new name creates one.                                              |
+| =p c w a t g n i r f o= | Find that kind at the level at point and below: one opens, several are listed narrowed to it, none lists and offers to attach one.  =C-u= looks at the whole current workspace. |
+| =SPC=, =e=              | The list of everything at the level and below (=e= for editing: it is the same buffer). |
+| =b=                     | The list narrowed to the inbox.                                                        |
+| =P C W A G N I R F O=   | Attach one of that kind here, picked as the kind needs: task folders for a plan, repositories for a codebase, the owner's linked worktrees, live agents and shells (=A=), TODO headings, notes, a typed URL, any file, any link.  =C-u= asks which workspace, folder or agent first. |
+| =l=                     | Attach the thing at point (a file, a heading, an agent, a URL) to an owner you choose; the level at point is preselected. |
+| =m=                     | Move the agent or shell at point, with what is attached to it, to another workspace or folder. |
+| =h=                     | The current workspace's history.                                                       |
+| =d= / =D=               | The working view / the full dashboard.                                                 |
+| =T=                     | A new shell at the checkout's root, in the workspace and folder at point.              |
+
+=C-c S= is the find letters (and =SPC=) at the current workspace.  After an attach the message names the key that opens it ("=C-c s p= opens it").  The kinds: plan (=p=), codebase (=c=), worktree (=w=), agent (=a=), terminal (=t=), agenda (=g=, a TODO heading or an Area project file), note (=n=), issue (=i=, a Linear URL), pull request (=r=, a GitHub URL), file (=f=), other (=o=).  With no workspace alive, every key offers to create one.  The list buffer's own keys are under [[*The attachments list][The attachments list]].
 
 * Emacs restart, reboot, and =R=
 

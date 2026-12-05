@@ -71,7 +71,7 @@ No file here holds the owner's home path, user name or a device id.  Personal pa
 What a new user still sets up by hand (INSTALL.org says how):
 
 - =emacsclient= for an Emacs started from the Dock, when it is not in =/Applications/Emacs.app=, =/opt/homebrew/bin= or =/usr/local/bin=: =(setenv "EMACSCLIENT" …)=.
-- =magit-repository-directories=, for =C-b f= to list repositories without a terminal; =rsr/agent-workflow-agents=, for =-a= in the workflow menu.
+- =magit-repository-directories=, for =C-b f= to list repositories without a workspace; =rsr/agent-workflow-agents=, for =-a= in the workflow menu.
 - =<plans>/<repo>/= once per repository, for =explore-session= to file an exploration outside a task without asking.
 - Pi extensions (=explore-session.ts=, =todos.ts=, with =lib/=), Claude's =statusline.sh= and =commands/=, Pi's =prompts/= and =settings.json=: linked or copied by hand.
 

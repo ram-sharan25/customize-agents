@@ -3,7 +3,6 @@
 (require 'ert)
 (require 'agent-sessions)
 (require 'agent-workflow)
-(require 'agent-jump)
 
 (defvar projectile-known-projects)
 (defvar magit-repository-directories)
@@ -83,7 +82,7 @@ old one stays attached, and registering it again makes it the plan again."
 
 (ert-deftest rsr/agent-workflow-share-folder-keeps-attached-plans ()
   "Registering a Plans folder through `emacs-share folder' never removes a
-plan folder attached by hand: it keeps its label, and the jump edits it."
+plan folder attached by hand: it keeps its label, and the list edits it."
   (rsr/agent-workflow-test--with-db
     (let* ((buf (generate-new-buffer " *plans-session*"))
            (session (list :agent-session-id "thread-5" :buffer buf))
@@ -98,8 +97,11 @@ plan folder attached by hand: it keeps its label, and the jump edits it."
           (rsr/agent-workflow-test--with-session session
             (cl-letf (((symbol-function 'rsr/agent-sessions--live-entries)
                        (lambda () (list (list :session session)))))
-              (should (rsr/agent-jump--attach "session" "thread-5" "plan"
-                                              (concat "file:" mine) "Mine")))
+              (let ((owner (rsr/agent-attachments--owner 'session "thread-5")))
+                (rsr/agent-workspace--ensure-member session)
+                (should (eq 'added (plist-get (rsr/agent-attachments--attach
+                                               owner 'plan (concat "file:" mine) "Mine")
+                                              :result)))))
             (dotimes (_ 2)
               (should (string-prefix-p "Folder plans"
                                        (rsr/agent-sessions-share-folder "t5" "plans" task))))
@@ -109,10 +111,12 @@ plan folder attached by hand: it keeps its label, and the jump edits it."
                            (funcall rows)))
             (should (equal (list task mine)
                            (rsr/agent-sessions--session-folder-paths session "plans")))
-            ;; The jump lists it as an attachment it can edit, under its label.
-            (should (seq-find (lambda (c) (and (equal (plist-get c :label) "Mine")
-                                               (eq (plist-get c :source) 'attachment)))
-                              (rsr/agent-jump--rows "session" '("thread-5")))))
+            ;; The list shows it as an attachment it can edit, under its label.
+            (should (seq-find (lambda (r) (and (equal (plist-get r :label) "Mine")
+                                               (plist-get r :id)
+                                               (eq (plist-get r :kind) 'plan)))
+                              (rsr/agent-attachments--collect
+                               (list (rsr/agent-attachments--owner 'session "thread-5"))))))
         (kill-buffer buf)))))
 
 (ert-deftest rsr/agent-workflow-share-folder-refuses-bad-input ()

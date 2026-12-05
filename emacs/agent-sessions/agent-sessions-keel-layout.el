@@ -29,6 +29,11 @@
 (declare-function rsr/agent-sessions--row-locations "agent-sessions")
 (declare-function rsr/agent-workspace--before-jump "agent-workspace")
 (declare-function rsr/agent-workspace--landing-interactive "agent-workspace")
+(declare-function rsr/agent-workspace-switch "agent-workspace" (name))
+(declare-function rsr/agent-workspace-from-repo "agent-workspace" (dir))
+(declare-function rsr/agent-workspace--switch-to "agent-workspace" (id))
+(declare-function rsr/agent-workspace--by-name "agent-workspace" (name))
+(declare-function rsr/agent-workspace--live "agent-workspace" ())
 (defvar rsr/agent-workspace--landing-override)
 (defvar rsr/agent-workspace-current nil)
 (defvar rsr/agent-workspace--replace-key nil)
@@ -482,7 +487,7 @@ the saved state has never held is split off below the place."
       (puthash set-id place rsr/agent-keel--set-places))
     (get-buffer-window buf)))
 
-;;; Keys, chooser and sessionizer
+;;; Keys and the sessionizer
 
 (defvar rsr/agent-keel-prefix-map
   (let ((m (make-sparse-keymap)))
@@ -491,7 +496,7 @@ the saved state has never held is split off below the place."
     (define-key m (kbd "c") #'rsr/agent-keel-new-terminal)
     (define-key m (kbd "n") #'rsr/agent-keel-next-terminal)
     (define-key m (kbd "p") #'rsr/agent-keel-previous-terminal)
-    (define-key m (kbd "s") #'rsr/agent-keel-choose)
+    (define-key m (kbd "s") #'rsr/agent-workspace-switch)
     (define-key m (kbd "f") #'rsr/agent-keel-sessionizer)
     (define-key m (kbd "x") #'rsr/agent-keel-kill-pane)
     (define-key m (kbd "C-b") #'rsr/agent-keel-send-prefix)
@@ -648,27 +653,6 @@ stop is the repository's only one."
                                        (rsr/agent-keel--live-panes))))
         #'string<))
 
-(defun rsr/agent-keel--show-pick (pick)
-  "Show what PICK names in this window.
-\"repository G\" is G's terminal used last; \"project DIR\" is that of DIR's
-repository, or a new shell in DIR."
-  (cond ((string-prefix-p "repository " pick)
-         (when-let* ((buf (rsr/agent-keel--last-used-in (substring pick (length "repository ")))))
-           (rsr/agent-keel--show-here buf)))
-        ((string-prefix-p "project " pick)
-         (let* ((dir (expand-file-name (substring pick (length "project "))))
-                (group (rsr/agent-keel-group-of dir)))
-           (rsr/agent-keel--show-here (or (rsr/agent-keel--last-used-in group)
-                                          (rsr/agent-keel--open-shell dir group)))))))
-
-(defun rsr/agent-keel-choose ()
-  "Pick a repository and show its terminal used last in this window.
-A terminal in a split set brings the set."
-  (interactive)
-  (let ((group (completing-read "Repository: " (rsr/agent-keel--groups) nil t)))
-    (when-let* ((buf (rsr/agent-keel--last-used-in group)))
-      (rsr/agent-keel--show-here buf t))))
-
 (defun rsr/agent-keel--known-projects ()
   "Magit's repositories, then the projects Projectile already knows, abbreviated.
 Projectile is never loaded."
@@ -677,16 +661,26 @@ Projectile is never loaded."
                                (bound-and-true-p projectile-known-projects)))))
 
 (defun rsr/agent-keel--sessionizer-candidates ()
-  "The sessionizer's choices: each repository with a pane, then each project."
-  (append (mapcar (lambda (g) (concat "repository " g)) (rsr/agent-keel--groups))
+  "The sessionizer's choices: each live workspace by name, then each known project."
+  (append (mapcar (lambda (w) (concat "workspace " (plist-get w :name))) (rsr/agent-workspace--live))
           (mapcar (lambda (p) (concat "project " p)) (rsr/agent-keel--known-projects))))
 
 (defun rsr/agent-keel-sessionizer ()
-  "Pick a repository or a project checkout and show it in this window.
-A project shows its repository's terminal used last, or a new shell there."
+  "Switch to a workspace, or start one from a project checkout.
+The choices are the live workspaces by name and the known projects.  A
+workspace is switched to, its saved screen restored; a project is that
+repository's workspace (a linked worktree resolves to its main checkout), made
+when there is none, with a shell in it."
   (interactive)
-  (rsr/agent-keel--show-pick
-   (completing-read "Repository or project: " (rsr/agent-keel--sessionizer-candidates) nil t)))
+  (let ((pick (completing-read "Workspace or project: "
+                               (rsr/agent-keel--sessionizer-candidates) nil t)))
+    (cond ((string-prefix-p "workspace " pick)
+           (if-let ((workspace (rsr/agent-workspace--by-name (substring pick (length "workspace ")))))
+               (rsr/agent-workspace--switch-to (plist-get workspace :id))
+             (user-error "No such workspace: %s" pick)))
+          ((string-prefix-p "project " pick)
+           (rsr/agent-workspace-from-repo (expand-file-name (substring pick (length "project ")))))
+          (t (user-error "Nothing chosen")))))
 
 ;;; Agent commands
 

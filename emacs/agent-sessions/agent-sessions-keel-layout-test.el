@@ -340,47 +340,13 @@
         (should (string-search "No other terminal" said))
         (should (equal before (rsr/agent-keel-layout-test--shown)))))))
 
-(ert-deftest rsr/agent-keel-choose-goes-to-the-last-used-terminal ()
-  (rsr/agent-keel-layout-test--with
-    (let* ((a (rsr/agent-keel-layout-test--pane "ta" "g1"))
-           (b (rsr/agent-keel-layout-test--pane "tb" "g1"))
-           (left (selected-window))
-           (right (split-window-right))
-           (cands nil))
-      (sqlite-execute (rsr/agent-keel--db-ensure)
-                      "INSERT INTO keel_terminals (owner_id, id, group_name, cwd, updated_at)
-                       VALUES ('old9', 'old9', 'g9', '/tmp', 1)")
-      (set-window-buffer right "*scratch*")
-      (select-window left)
-      (rsr/agent-keel-show a)
-      (rsr/agent-keel-show b)
-      (should (eq (window-buffer left) b))
-      ;; B is no longer on screen, but is still the last used of g1.
-      (set-window-buffer left "*Messages*")
-      (select-window right)
-      (cl-letf (((symbol-function 'completing-read)
-                 (lambda (_p coll &rest _)
-                   (setq cands (all-completions "" coll))
-                   "g1")))
-        (rsr/agent-keel-choose))
-      (should (eq (window-buffer right) b))
-      ;; Only the repositories: no terminal entry, and g9 has no pane.
-      (should (equal cands '("g1")))
-      (clrhash rsr/agent-keel--last-used)
-      (set-window-buffer right "*scratch*")
-      (set-window-buffer left "*Messages*")
-      (select-window right)
-      (cl-letf (((symbol-function 'completing-read) (lambda (&rest _) "g1")))
-        (rsr/agent-keel-choose))
-      (should (eq (window-buffer right) (car (rsr/agent-keel--repo-terminals "g1")))))))
-
 (ert-deftest rsr/agent-keel-gone-pane-is-not-counted ()
   ;; After an owner restart a dead pane stays a live buffer, marked gone.
   (rsr/agent-keel-layout-test--with
     (let ((a (rsr/agent-keel-layout-test--pane "ta" "g1"))
           (b (rsr/agent-keel-layout-test--pane "tb" "g1"))
           (z (rsr/agent-keel-layout-test--pane "tz" "g9"))
-          (said nil) (cands nil))
+          (said nil))
       (rsr/agent-keel--note-used z)
       (with-current-buffer b (setq-local rsr/agent-keel--exit 'gone))
       (with-current-buffer z (setq-local rsr/agent-keel--exit 'gone))
@@ -393,10 +359,7 @@
         (should-not (rsr/agent-keel-layout-test--next 1)))
       (should (string-search "No other terminal" said))
       (should (eq (window-buffer (selected-window)) a))
-      (cl-letf (((symbol-function 'completing-read)
-                 (lambda (_p coll &rest _) (setq cands (all-completions "" coll)) "g1")))
-        (rsr/agent-keel-choose))
-      (should (equal '("g1") cands)))))
+      (should (equal '("g1") (rsr/agent-keel--groups))))))
 
 (ert-deftest rsr/agent-keel-terminal-shows-the-last-used-or-opens-a-shell ()
   (rsr/agent-keel-layout-test--with
@@ -458,13 +421,13 @@
     (should (memq #'rsr/agent-keel--layout-changed
                   (default-value 'window-configuration-change-hook)))))
 
-;;; Keys, chooser, sessionizer
+;;; Keys, sessionizer
 
 (ert-deftest rsr/agent-keel-keys-are-bound ()
   (rsr/agent-keel-layout-test--with
     (dolist (pair '(("C-b %" . rsr/agent-keel-split-right)
                     ("C-b \"" . rsr/agent-keel-split-below)
-                    ("C-b s" . rsr/agent-keel-choose)
+                    ("C-b s" . rsr/agent-workspace-switch)
                     ("C-b f" . rsr/agent-keel-sessionizer)
                     ("C-b C-b" . rsr/agent-keel-send-prefix)
                     ("C-b n" . rsr/agent-keel-next-terminal)
@@ -580,8 +543,9 @@
                            (with-temp-buffer
                              (insert-file-contents (locate-library "agent-sessions-keel-layout.el"))
                              (buffer-string))))
-              (rsr/agent-keel-layout-test--pane "ta" "g1")
-              (should (member "repository g1" (rsr/agent-keel--sessionizer-candidates)))
+              (rsr/agent-workspace--create "g1")
+              (should (member "workspace g1" (rsr/agent-keel--sessionizer-candidates)))
+              (should-not (rsr/agent-workspace--by-name "a"))
               (cl-letf (((symbol-function 'completing-read)
                          (lambda (&rest _) (format "project %s/a" (abbreviate-file-name root)))))
                 (rsr/agent-keel-sessionizer))
@@ -589,8 +553,22 @@
                              (file-name-as-directory
                               (alist-get 'cwd (car (last (rsr/agent-keel-test--starts)))))))
               (should (eq (window-buffer (selected-window))
-                          (rsr/agent-keel-layout-test--new-pane)))))
+                          (rsr/agent-keel-layout-test--new-pane)))
+              ;; A project with no workspace made one, named after the repository.
+              (should (rsr/agent-workspace--by-name "a"))
+              (should (equal (file-name-as-directory (file-truename (concat root "/a")))
+                             (plist-get (rsr/agent-workspace--by-name "a") :home)))))
         (delete-directory root t)))))
+
+(ert-deftest rsr/agent-keel-sessionizer-switches-to-a-workspace ()
+  (rsr/agent-keel-layout-test--with
+    (let ((id (rsr/agent-workspace--create "Other")) switched)
+      (rsr/agent-workspace--create "Mine")
+      (cl-letf (((symbol-function 'completing-read) (lambda (&rest _) "workspace Other"))
+                ((symbol-function 'rsr/agent-workspace--switch-to)
+                 (lambda (to) (setq switched to))))
+        (rsr/agent-keel-sessionizer))
+      (should (eql id switched)))))
 
 (ert-deftest rsr/agent-keel-sessionizer-without-projectile ()
   (rsr/agent-keel-layout-test--with
@@ -601,11 +579,11 @@
           (progn
             (makunbound 'projectile-known-projects)
             (make-directory (expand-file-name "m/.git" root) t)
-            (rsr/agent-keel-layout-test--pane "ta" "g1")
+            (rsr/agent-workspace--create "g1")
             (let* ((magit-repository-directories (list (cons root 1)))
                    (cands (rsr/agent-keel--sessionizer-candidates)))
               (should (equal (sort (copy-sequence cands) #'string<)
-                             (sort (list "repository g1"
+                             (sort (list "workspace g1"
                                          (concat "project " (abbreviate-file-name root) "/m"))
                                    #'string<)))))
         (when had (setq projectile-known-projects saved))
@@ -618,7 +596,7 @@
           (progn
             (dotimes (i 81)
               (make-directory (expand-file-name (format "r%02d/.git" i) root) t))
-            (rsr/agent-keel-layout-test--pane "ta" "g1")
+            (rsr/agent-workspace--create "g1")
             (let ((magit-repository-directories (list (cons root 1)))
                   (projectile-known-projects
                    (cl-loop for i below 91 collect (format "~/p%d/" i)))

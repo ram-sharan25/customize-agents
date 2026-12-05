@@ -176,7 +176,7 @@ Optional settings some keys need:
 
 | Setting                             | Without it                                                                 |
 |-------------------------------------+----------------------------------------------------------------------------|
-| =magit-repository-directories=      | =C-b f= (the sessionizer) lists only repositories that already have a terminal, and Projectile's projects if Projectile is loaded.  Example: =(setq magit-repository-directories '(("~/src" . 2)))= |
+| =magit-repository-directories=      | =C-b f= (the sessionizer) lists only the live workspaces, and Projectile's projects if Projectile is loaded.  Example: =(setq magit-repository-directories '(("~/src" . 2)))= |
 | =rsr/agent-workflow-agents=         | =-a= in the =C-c i w= menu does nothing.  Example: =(setq rsr/agent-workflow-agents '("claude" "pi"))= |
 | =rsr/agent-sessions-linear-org-file= | Linear links open in the Linear app or the browser; see [[file:LIMITATIONS.org][LIMITATIONS]] |
 

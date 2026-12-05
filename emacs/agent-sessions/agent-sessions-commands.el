@@ -423,6 +423,28 @@ offers its unfiled level, its folders, and a new-folder choice."
         (push (cons (format "%s / new folder…" w-name) (list w-id 'new)) choices)))
     (cons (nreverse choices) (nreverse occupancy))))
 
+(defun rsr/agent-sessions--read-move-destination (own-ws-id)
+  "Ask where to move a row: (WORKSPACE-ID FOLDER-ID) over every live workspace.
+OWN-WS-ID's choices come first.  FOLDER-ID is nil for a workspace's unfiled
+level; the \"new folder…\" choice makes the folder and returns it."
+  (let* ((table (rsr/agent-sessions--move-candidates own-ws-id))
+         (choices (car table))
+         (occupancy (cdr table))
+         (completion-extra-properties
+          (list :annotation-function (rsr/agent-sessions--folder-annotation occupancy)
+                :display-sort-function #'identity
+                :cycle-sort-function #'identity))
+         (picked (completing-read "Move to: " choices nil t))
+         (target (or (cdr (assoc picked choices))
+                     (user-error "Unknown destination: %s" picked)))
+         (workspace (nth 0 target))
+         (folder (nth 1 target)))
+    (list workspace
+          (if (eq folder 'new)
+              (plist-get (rsr/agent-sessions--folder-create (read-string "New folder name: ") workspace)
+                         :id)
+            folder))))
+
 (defun rsr/agent-sessions-folder-action ()
   "Move the row at point, manage a folder heading, or rename a workspace.
 On a session or stopped row, moves it (and its attachments) to any folder or
@@ -460,26 +482,12 @@ it.  On a workspace heading, renames the workspace."
                  (ws-parent (rsr/agent-sessions--enclosing-section 'rsr/agent-session-workspace))
                  (own-ws-id (or (plist-get member :workspace-id)
                                 (and ws-parent (plist-get (oref ws-parent value) :id))))
-                 (table (rsr/agent-sessions--move-candidates own-ws-id))
-                 (choices (car table))
-                 (occupancy (cdr table))
                  (nearby (save-excursion
                            (goto-char (oref row start))
                            (rsr/agent-sessions--nearby-session-id)))
-                 (completion-extra-properties
-                  (list :annotation-function (rsr/agent-sessions--folder-annotation occupancy)
-                        :display-sort-function #'identity
-                        :cycle-sort-function #'identity))
-                 (picked (completing-read "Move to: " choices nil t))
-                 (target (or (cdr (assoc picked choices))
-                             (user-error "Unknown destination: %s" picked)))
-                 (dest-ws (nth 0 target))
-                 (dest-folder-or-new (nth 1 target))
-                 (dest-folder (if (eq dest-folder-or-new 'new)
-                                  (plist-get (rsr/agent-sessions--folder-create
-                                              (read-string "New folder name: ") dest-ws)
-                                             :id)
-                                dest-folder-or-new)))
+                 (destination (rsr/agent-sessions--read-move-destination own-ws-id))
+                 (dest-ws (nth 0 destination))
+                 (dest-folder (nth 1 destination)))
             (if member
                 (rsr/agent-workspace-move member-key dest-ws dest-folder)
               (rsr/agent-workspace--member-set member-key dest-ws dest-folder)

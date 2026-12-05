@@ -501,7 +501,7 @@ window (`--display-buffer-here`), never the dashboard.
 ## The keel backend — terminals owned outside Emacs
 
 Files: `agent-sessions-keel.el` (the pane, the socket, adoption),
-`agent-sessions-keel-layout.el` (split sets, the C-b keys, the chooser, the
+`agent-sessions-keel-layout.el` (split sets, the C-b keys, the
 sessionizer and the agent commands), `agent-sessions-spool.el` (held events). The owner is the separate `keel` program; its protocol is in its own
 `docs/PROTOCOL.md`. `tests/keel/leanness.sh` counts what this backend added.
 
@@ -547,8 +547,8 @@ never breaks a set: it closes a window, not a membership.
 
 A group is a label: the headings, the mode line, where a new shell starts, the
 reach of `C-b n` / `C-b p` (terminals of the repository, in the dashboard's row
-order) and the chooser (`C-b s`, which lists only the repositories and shows the
-terminal used last in one, with its split set). It owns no window, and nothing is saved per group.
+order). It owns no window, and nothing is saved per group. `C-b s` is the
+workspace switch, not a chooser of groups.
 
 `window-combination-limit` is forced to `t` in the splits and the puts. A set
 put into a split in the same direction as its parent would otherwise be flattened
@@ -1119,107 +1119,57 @@ turn before the user meant to. A dismissal or failure removes the folder. The
 process is asynchronous and left queryable on exit, since quitting Emacs
 ends the review.
 
-## The workspace jump — a layer beside the workflow keys
+## The workspace jump — the keys over the attachments core
 
-`agent-jump.el` holds the maps for `C-c s` (the nearest level) and `C-c S`
-(every level): one letter opens the plan, code, agent, agenda entry, note or
-other thing that belongs to where the cursor is. Like `agent-workflow.el` it only uses
-the dashboard, and it draws nothing on it.
+`agent-jump.el` holds the two keymaps and their commands: `rsr/agent-jump-map`
+(`C-c s`) and `rsr/agent-jump-all-map` (`C-c S`). It stores, recognises and
+opens nothing itself: every command is a few lines over `agent-attachments.el`
+(the store, the registry, the pickers, the list) and `agent-workspace.el`. The
+rule of the keys: **lowercase finds, uppercase attaches one of that kind here,
+`l` attaches the thing at point, `s` switches workspace.**
 
-**`t` is a shell, `a` an agent: the session id tells them apart.** A live
-terminal with no agent session id is kind `terminal`, so `C-c s t` goes to an
-existing shell and `C-c s a` lists only agents. An agent before its first
-hook has no id yet and briefly counts as a terminal.
+| key | does |
+|---|---|
+| `p c w a t g n i r f o` | find that kind at the level at point and below: one match opens, several open the list narrowed to the kind, none open the list, which offers to attach one. `C-u` looks at the whole current workspace. |
+| `SPC`, `e` | the list at the level (`e` is the same buffer, where `k l K m` edit) |
+| `b` | the list narrowed to the inbox |
+| `P C W A G N I R F O` | attach one of that kind to the level at point, by its picker (`A` an agent or a shell; `C-u` asks the owner first) |
+| `l` | attach the thing at point; always asks the owner, the level at point preselected |
+| `s` | switch workspace; a new name creates one |
+| `m` | move the agent or shell at point (with its attachments) to another workspace or folder |
+| `h` | the current workspace's history |
+| `d`, `D` | the working view, the full dashboard |
+| `T` | a new shell, at the checkout's root, in the workspace and folder at point |
 
-**`C-c s T` opens a new shell; `t` never does.** It starts at the root of the
-cursor's checkout (as `+` starts at a worktree's), shows beside the selected
-window so the code stays in view, and joins the place's dashboard folder,
-asking when there are several. Only folders of the checkout's own repository
-count, since `--folder-set` refuses any other. The folder is asked before the
-terminal opens, so `C-g` leaves nothing behind. Lowercase stays a jump;
-`C-u` could not mean "new" because on every jump key it means every level.
+`C-c S` is the find letters (and `SPC`) at the current workspace. A key press in
+a terminal finds only what is attached at that agent and below it: what its
+folder and workspace hold is one `^` up in the list, or `C-u` away. With no
+workspace alive every key offers to create one. `C-b s` in a keel pane is the
+same workspace switch, and `C-b f` the sessionizer: a live workspace by name
+(switch, its screen restored) or a known project (the repository's workspace,
+made with its name and a shell when there is none; a project outside git is
+refused).
 
-**`O c`, `O p` and `O t` use the jump's lookup.** From a dashboard line they
-call `rsr/agent-jump--open-from`, so `O` and `C-c s` find the same things from
-the same line. `O c`/`O p` fall back to their own lookup (the registered
-folders below, and a heading's own repository) when the jump finds nothing,
-then to assigning on a session row. `agent-workflow.el` requires
-`agent-jump` at call time, since `agent-jump` already requires it.
+**Attaching names the find key.** After `P` the message says "Attached plan to
+agent A1 in folder F in workspace W; C-c s p opens it", the key being the kind's
+own letter, and attaching what is already there says so instead of adding it
+again.
 
-**A workspace is the git main checkout of the cursor's directory.** It is
-read from `.git` with `rsr/agent-sessions--checkout`, never by running git. A
-session in no checkout (a workflow stage in its Plans folder, a shell in
-`~`) has no workspace of its own; it reaches one through the sessions that
-registered its folder (their plan and code folder attachments).
+**`m` shares `F`'s picker.** The destination question, workspace then folder or
+a new folder, is `rsr/agent-sessions--read-move-destination`, used by the
+dashboard's `F` and by `m`; the move itself is `rsr/agent-workspace-move`, the
+one end of membership.
 
-**From a directory, another repository's code is not the place's.** A place
-read from a file or Dired buffer (marked `:directory`) lists a session's code
-registration only when its main checkout is one of the place's workspaces, at
-every level, so `C-c s` and `C-c S` agree. In a busy main checkout the sessions
-that registered it also registered other repositories, and `c` listed them.
-Plans registrations, attachments and live sessions are not filtered, and from an
-agent's own terminal or a dashboard row a session's code is listed wherever it
-is. The notes folder (kind note and agenda) defaults to `NOTES_DIR` and the
-Plans folder (kind plan) to `PLANS_DIR`, both from
-`rsr/agent-sessions-config-file`.
-
-**Attachments are rows of the one `attachments` table.** The jump still
-names an owner as before — a workspace by its main checkout's path, a folder
-by its id, a session by its durable key — and turns it into the store's owner
-(a workspace by the id of the live workspace with that home). Its `code` is
-the store's `codebase`, `worktree` or `file`, and the dashboard's `linear` is
-an `issue` (`rsr/agent-jump--row-kind`). A session's plan or code folder is
-the same row as its registered folder: the jump lists it as an attachment,
-with its label, and edits it like any other (from a directory, a session's
-code folder of another repository is still not listed). This layer goes when the `C-c s` keys are
-rebuilt on the attachments core.
-
-**`visited_at` means two things.** For a dashboard link row it is the read
-marker; for a jump row it is the last visit, which orders the lists. So the
-jump stamps it through the store and never calls `--set-link-visited`,
-which would also change the dashboard's unread state. A sent file's read
-marker is the inbox row's own `read_at`. And
-`--session-links` draws only the kinds it labels (R11.5): without that, the
-old code would draw a session's jump row as an unread link whose `RET` opens
-the browser on a non-URL. The dashboard's own link helpers match by URL over
-the whole table, so a URL attached as a jump row and also shared as a `pr`
-row share one read marker.
-
-**Two changes in `agent-sessions.el`, no more:** that row filter, and the
-folder-delete statement, which now removes a deleted folder's attachments
-because folder ids are reused. After each write the jump clears
-`rsr/agent-sessions--shared-links`, so `--links-collapse` still moves rows
-when an agent gets its id.
-
-**Opening is following the link.** `org-link-frame-setup`'s `file` entry is
-bound to `find-file` for the open, so the file lands in the selected window
-and `C-x 4 4` / `C-x 5 5` mean something. A directory goes through
-`rsr/agent-workflow--open-dir`, as `O` does (a code folder to Magit, a plan
-folder to Dired), and an agent opens the way the dashboard opens it. A file
-Org has no mode for opens through the user's `org-file-apps`.
-
-**The keys live in the user's `keymaps.el`.** The package defines
-`rsr/agent-jump-map` and `rsr/agent-jump-all-map` and binds nothing
-globally: `C-c` + letter is the user's, one letter per area, and the user
-chooses it. They add `(keymap-global-set "C-c s" 'rsr/agent-jump-map)` and
-the same for `C-c S`.
-
-**Attaching always asks, with a guess preselected.** `C-c s l` used to attach
-silently to the place's one workspace, and a TODO in the Brain repository
-landed on workspace Brain, almost never the one wanted. Now it always shows
-"Attach to: " and RET takes the guess: the workspace named like the Brain file
-the thing is in (`disasters-portal.org` to `disasters-portal`), else the
-place's one workspace, else nothing (an agent session, or a place with no
-single workspace). The guess is both the `completing-read` default and the
-first candidate, since the list is not re-sorted and a vertical UI shows only
-the first. `--read` takes it as an optional argument so the jump and edit
-commands are unchanged.
+**The keys live in the user's `keymaps.el`.** The package defines the two maps
+and binds nothing globally: `C-c` + letter is the user's, one letter per area.
+They add `(keymap-global-set "C-c s" 'rsr/agent-jump-map)` and the same for
+`C-c S`.
 
 **Listing runs no process; attaching runs whatever `C-c l` would.** Live
 sessions come from `rsr/agent-sessions--live-entries`, whose per-terminal
 repository cache is the one place a listing may run git, for a terminal the
-dashboard never drew. `C-c s l` calls `org-store-link`, whose `agent-session:`
-and `orgit` handlers may run git, exactly as `C-c l` does.
+dashboard never drew. `l` calls `org-store-link`, whose `agent-session:` and
+`orgit` handlers may run git, exactly as `C-c l` does.
 
 ## Workspaces and attachments in the store (schema 4)
 
