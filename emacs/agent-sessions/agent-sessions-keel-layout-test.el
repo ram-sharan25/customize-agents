@@ -382,6 +382,19 @@
                            (alist-get 'cwd (car (rsr/agent-keel-test--starts))))))
       (should (eq (window-buffer (selected-window)) (rsr/agent-keel-layout-test--new-pane))))))
 
+(ert-deftest rsr/agent-keel-terminal-resolves-through-the-workspace-of-the-checkout ()
+  "A workspace named apart from its repository (a collision) is still found."
+  (rsr/agent-keel-layout-test--with
+    (let* ((repo (rsr/agent-keel-test--repo dir))
+           (name (format "%s (Projects)" (rsr/agent-keel-group-of repo)))
+           (workspace (rsr/agent-workspace--create name repo))
+           (a (rsr/agent-keel-layout-test--pane "ta" name repo)))
+      (should-not (equal name (rsr/agent-keel-group-of repo)))
+      (rsr/agent-workspace--set-current workspace)
+      (let ((default-directory repo)) (rsr/agent-keel-terminal))
+      (should (eq (window-buffer (selected-window)) a))
+      (should-not (rsr/agent-keel-test--starts)))))
+
 ;;; Saving
 
 (ert-deftest rsr/agent-keel-layout-change-debounces ()

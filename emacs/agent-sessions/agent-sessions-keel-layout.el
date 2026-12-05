@@ -684,6 +684,18 @@ when there is none, with a shell in it."
 
 ;;; Agent commands
 
+(defun rsr/agent-keel--workspace-group (dir)
+  "The name of the live workspace a terminal in DIR belongs to, or nil.
+The workspace of this buffer's own terminal, else the one whose home is DIR's
+checkout.  A pane's group is its workspace's name, which differs from the
+repository's when two homes share a name (\"NAME (PARENT)\")."
+  (let ((id (or (plist-get (rsr/agent-workspace--buffer-member (current-buffer)) :workspace-id)
+                (when-let* ((home (nth 3 (rsr/agent-sessions--checkout dir))))
+                  (plist-get (rsr/agent-workspace--by-home home) :id)))))
+    (when-let* ((row (and id (rsr/agent-workspace--get id)))
+                ((not (plist-get row :ended-at))))
+      (plist-get row :name))))
+
 ;;;###autoload
 (defun rsr/agent-keel-terminal (&optional plain)
   "Show this checkout's terminal used last in this window, or open a shell.
@@ -693,9 +705,10 @@ With PLAIN, open a plain ghostel shell instead."
       (let ((rsr/agent-workspace--landing-override (rsr/agent-workspace--landing-interactive)))
         (rsr/agent-workspace--before-jump)
         (ghostel))
-    (let ((group (if (rsr/agent-sessions--checkout default-directory)
-                     (rsr/agent-keel-group-of default-directory)
-                   (completing-read "Repository: " (rsr/agent-keel--groups)))))
+    (let ((group (or (rsr/agent-keel--workspace-group default-directory)
+                     (if (rsr/agent-sessions--checkout default-directory)
+                         (rsr/agent-keel-group-of default-directory)
+                       (completing-read "Repository: " (rsr/agent-keel--groups))))))
       (rsr/agent-keel--show-here (or (rsr/agent-keel--last-used-in group)
                                      (rsr/agent-keel--open-shell default-directory group))))))
 
