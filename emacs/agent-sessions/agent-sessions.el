@@ -34,13 +34,18 @@
 The workspace and attachments stores sit between the keyed stores and the
 shared things, which call them.")
 
+(defconst rsr/agent-sessions--backend-modules
+  '(agent-sessions-spool agent-sessions-keel agent-sessions-keel-layout)
+  "The keel backend's features, in load order: the base requires them first.")
+
 ;; A `require' of a feature already provided does nothing, so loading this file
 ;; into a running Emacs (the way to try a change) would leave the modules
 ;; stale, and the schema re-run in agent-sessions-db.el would never reach the
-;; open database handle.  Load the ones already provided again, in order; the
-;; `require's below then load whichever were not, as on a first load.
+;; open database handle.  Load the ones already provided again, in order, the
+;; keel backend's first, as the base requires them; the `require's below then
+;; load whichever were not, as on a first load.
 (when load-file-name
-  (dolist (module rsr/agent-sessions--modules)
+  (dolist (module (append rsr/agent-sessions--backend-modules rsr/agent-sessions--modules))
     (when (featurep module)
       (load (expand-file-name (format "%s.el" module)
                               (file-name-directory load-file-name))
@@ -197,8 +202,9 @@ the keel adoption at startup, and starting the Emacs server
 Loading this file does that itself; this is the command to run for it."
   (interactive)
   (load-file (expand-file-name "agent-sessions.el" rsr/agent-sessions--dir))
-  (message "Reloaded %d agent-sessions files (%d modules and the entry)"
-           (1+ (length rsr/agent-sessions--modules))
-           (length rsr/agent-sessions--modules)))
+  (message "Reloaded %d agent-sessions files (%d modules, %d of keel, and the entry)"
+           (+ 1 (length rsr/agent-sessions--modules) (length rsr/agent-sessions--backend-modules))
+           (length rsr/agent-sessions--modules)
+           (length rsr/agent-sessions--backend-modules)))
 
 (provide 'agent-sessions)

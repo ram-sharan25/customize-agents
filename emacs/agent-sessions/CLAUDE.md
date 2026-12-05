@@ -1369,10 +1369,15 @@ test anyway, and run a single test file with the same first `--eval`.
 Reload into the running server after any change (definitions don't hot-swap):
 `emacsclient -e '(rsr/agent-sessions-reload)'`, or `(load-file
 ".../agent-sessions/agent-sessions.el")`, which is the same thing. A `require`
-of a feature already provided does nothing, so the entry itself loads again, in
-`rsr/agent-sessions--modules` order, every module already provided, before its
-`require`s; without that the modules would stay stale and the schema re-run
-in `agent-sessions-db.el` would never reach the open handle. Do not load one
+of a feature already provided does nothing, so the entry itself loads again
+every module already provided, before its `require`s: keel's
+(`rsr/agent-sessions--backend-modules`: spool, keel, its layouts) first, as the
+base requires them, then `rsr/agent-sessions--modules` in order. Without that
+the modules would stay stale and the schema re-run in `agent-sessions-db.el`
+would never reach the open handle; without keel's, a reload kept the old
+registrar, and a reattach could not move a member to its new key
+(`tests/shell/agent-sessions-hot-reload.sh` loads the release before the
+changeover and reloads this one over it). Do not load one
 module on its own after changing several: load the entry. A
 `-L modules` batch byte-compile mis-resolves `(require 'magit)` against the
 sibling `modules/magit.el` config file, so trust the live load for validation.
