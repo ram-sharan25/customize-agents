@@ -28,7 +28,7 @@ A row needing you is highlighted and, by default, sorted to the top of its group
 |---------------------------------+--------------------------------------------------------+----------------------------------------------------|
 | The default agent               | =C-c i i= (=rsr/agent-keel-default=); =C-u C-c i i= opens the other of Claude and Pi | a new terminal running it; from outside the dashboard, a =Folder for the new agent:= prompt |
 | Claude, Pi or =agy= by name     | =M-x rsr/agent-keel-claude=, =rsr/agent-keel-pi=, =rsr/agent-keel-antigravity= | the same                                  |
-| A shell from the dashboard      | =+= on a row, a folder heading or a repository heading  | a shell in that row's worktree and folder.  On a repository heading it asks for a folder, and for a worktree if the repository has several. |
+| A shell from the dashboard      | =+= on a row, a folder heading or a workspace heading   | a shell in that row's worktree and folder.  On a workspace heading it opens at its unfiled level (asking only for a worktree when its repository has several). |
 | A shell in this checkout        | =M-x rsr/agent-keel-terminal=                          | the checkout's terminal you used last, or a new shell |
 | A worktree with an agent in it  | =Z= on a repository's heading or row                                | a worktree for a branch at =REPO/<branch>/=, a folder of that name, and the default agent running there |
 | A session of this project       | =C-x p a= (=rsr/agent-session-switch-or-new=)          | a list of the project's sessions; empty input opens a new shell |
@@ -43,7 +43,7 @@ From =rsr/agent-sessions-mode-map= (=agent-sessions.el=) and the four keys =agen
 
 | Key           | Does                                                                                         |
 |---------------+----------------------------------------------------------------------------------------------|
-| =RET=         | Row: show its terminal beside the dashboard.  Attachment: open it and mark it read.  Repository heading: project.el's switch menu in that directory (a stray key closes it).  Folder heading: nothing. |
+| =RET=         | Row: show its terminal beside the dashboard.  Workspace heading: switch to that workspace and restore its screen.  Folder heading: nothing. |
 | =o=           | Like =RET=, but always pick a window with ace-window (a single window beside the dashboard is split for you; with several, ace-window's =b= or =v= splits the one you pick).  A split set comes with its member. |
 | =v=           | Show the row's terminal or the attachment at point in another window, without selecting it. |
 | =V=           | Show it, or open a link or a shared HTML file in the browser (a Linear link in the Linear app). |
@@ -57,7 +57,8 @@ From =rsr/agent-sessions-mode-map= (=agent-sessions.el=) and the four keys =agen
 | =SPC=         | Edit the row's title.                                                                         |
 | =u=, =m=      | Row: mark it as needing you.  Attachment: toggle read.                                       |
 | =e=           | Edit the note on the repository heading, session row, file or link at point (not on a folder heading).  =C-j= adds a line. |
-| =F=           | Row: move it to a folder (a new name creates one).  Folder heading: rename or delete it.  Repository heading: list its folders (=C-k= deletes one). |
+| =F=           | Row (running or stopped): move it (and its attachments) across workspaces and folders, or create a =<Workspace> / new folder…=.  Folder heading: rename or delete it.  Workspace heading: rename the workspace. |
+| =W=           | Toggle the workspace at point in or out of the working view (= [view]=).                               |
 | =+=           | New shell placed from point (see above).                                                     |
 | =Z=           | New worktree with the default agent in it.                                                   |
 | =R=           | Not-running row: restart it.  Repository or folder heading: restart every not-running row under it, 2 s apart.  Elsewhere: pick an ended session to resume (=C-c C-r= in the list narrows to one repository). |
@@ -70,8 +71,7 @@ From =rsr/agent-sessions-mode-map= (=agent-sessions.el=) and the four keys =agen
 | =S-TAB=       | Show one more level: workspaces, folders, sessions, then back.                |
 | =g=           | Refresh, re-reading git worktrees and branches from disk.                                    |
 | =c=           | The workflow menu with "as child" on: open a stage as a child of the row's session.          |
-| =y=           | Bring in a finished child's findings: pick one; the request is typed into the session.       |
-| =O=           | Open the row's code folder (=c=, in Magit) or Plans folder (=p=, in Dired); =C=/=P= assign one first. |
+| =y=           | Bring an inbox item at point into an agent's session as a read prompt and attachment; on a folder or workspace, asks which live agent should read it. |
 | =a=           | Review a document of the row's Plans folder yourself in Plannotator.                         |
 | =?=, =h=      | This mode's help, beside the dashboard.                                                      |
 

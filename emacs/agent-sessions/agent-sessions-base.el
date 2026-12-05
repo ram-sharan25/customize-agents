@@ -14,7 +14,6 @@
 (declare-function rsr/agent-sessions--session-worktree-name "agent-sessions-render")
 (declare-function rsr/agent-sessions--session-branch "agent-sessions-render")
 (declare-function rsr/agent-sessions-note-newline "agent-sessions-commands")
-(declare-function rsr/agent-sessions-folder-list-delete "agent-sessions-commands")
 (declare-function rsr/agent-sessions-restore-filter-repo "agent-sessions-restore")
 
 ;;; Personal values (~/.customize-agents/config)
@@ -944,15 +943,6 @@ nil, or an app that is not installed, opens them with `browse-url'."
 
 (defvar rsr/agent-sessions--on-screen-timer nil
   "The pending `rsr/agent-sessions--mark-on-screen-soon' update, if any.")
-
-(defconst rsr/agent-sessions--new-folder-candidate "+ New folder"
-  "The first entry of a repo's folder list, which creates a folder.")
-
-(defvar rsr/agent-sessions-folder-list-map
-  (let ((map (make-sparse-keymap)))
-    (define-key map (kbd "C-k") #'rsr/agent-sessions-folder-list-delete)
-    map)
-  "Keys added to the minibuffer while a repo's folder list is open.")
 
 (defun rsr/agent-sessions--enclosing-section (type)
   "Return the innermost section of TYPE at or above point, or nil."

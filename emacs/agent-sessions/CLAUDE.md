@@ -387,26 +387,24 @@ Manual TAB expansion of an individual section also survives refresh: Magit's
 visibility cache records it, so a hook-driven render must not reapply the
 global Shift+TAB level over those individual choices.
 `+` places the new terminal from point instead of asking: on a row it joins
-that row's folder, on a folder heading that folder, and on a
-repo heading it asks only for the folder (the same picker as `F`). The
+that row's folder, on a folder heading that folder, and on a workspace
+heading it lands directly at that workspace's unfiled level (no folder prompt).  The
 worktree follows the same idea: a row's own; on a folder heading the one its
 sessions share, asked for only when they span several (a folder in a
 multi-worktree repo asked every time before, though its rows already said);
-on a repo heading asked for when it has several. `C-u +` asks on a folder
+on a workspace heading asked for when its repository has several. `C-u +` asks on a folder
 regardless, the way out when a single-worktree folder should get a session
 in another checkout. `C-c i i`/`C-c i p` (`rsr/agent-keel-agent`) do the
 same from the dashboard; anywhere else there is no point to read, so they open
-in the current directory and then ask for a folder of the repo the dashboard
-will list the agent under.
+in the current directory.
 Empty real folders are shown dimmed (`(0)`) so `F` and reordering reach them.
-`F` on a row moves it to a folder in that repo and creates an unmatched name.
-`F` on a folder heading renames or deletes that repo's folder.
-`F` on a repo heading opens one list of the repo's folders: "+ New folder"
-first, then every folder with its live session count, the empty ones
-dimmed. RET on a folder offers rename or delete; `C-k` deletes the highlighted
-one after a y/n and reopens the list, so the folders closed sessions left
-behind can be cleared in a row. `C-k` reads Vertico's highlighted
-candidate, else the minibuffer text, and leaves `completing-read` by a throw. Folder names may
+`F` on a row (live or stopped) moves it (and its attachments) across all live
+workspaces (own workspace first): `<Workspace>` (unfiled), `<Workspace> / <Folder>`,
+and `<Workspace> / new folder…` (creates and moves in one go).
+`F` on a folder heading renames or deletes that folder.
+`F` on a workspace heading renames the workspace (`rsr/agent-workspace-rename`).
+`W` toggles the workspace at point in or out of the working view; `RET` on a
+workspace heading switches to it (`rsr/agent-workspace--switch-to`).  Folder names may
 repeat in different workspaces. Since schema 4 a folder belongs to a workspace
 (see "Workspaces and attachments in the store"), and who is in a folder is the member row.
 A fork (`b`, or an auto-detected one) starts in its parent's folder. The parent's
@@ -1046,9 +1044,10 @@ an explicit `M-x`. Point users there rather than editing the JSON by hand.
 
 `agent-workflow.el` holds the planning workflow's commands: the `C-c i w`
 map (bound in `~/.emacs.d/modules/personal/ai-sessions-config.el`), the
-dashboard's `c` (child of the row's session), `y` (bring in) and `O` (open
-the row's code or Plans folder; capital because `o` is the dashboard's
-"open in other window", as in dired). It is a separate file because it only *uses*
+dashboard's `c` (child of the row's session) and `a` (review in Plannotator),
+while `y` (`rsr/agent-sessions-bring-in`, in `agent-sessions-commands.el`) is
+bound in both the dashboard and `agent-workflow-map`. The dashboard's `O` menu
+was retired in favor of the workspace jump (`C-c s`). It is a separate file because it only *uses*
 the dashboard: everything it needs from `agent-sessions.el` is a public
 entry point or a small helper, and keeping it out stops the 6,800-line
 dashboard file from absorbing a workflow that may change on its own schedule.

@@ -1316,9 +1316,7 @@ one is the one a vertical UI preselects."
                   (should (equal "https://example.com/1" (plist-get (car links) :url)))
                   (should-not (string-match-p "https://example.com/1" text))
                   (should-not (string-match-p "/tmp/jump-plan" text)))
-                (should (= 1 (length rsr/agent-sessions--row-status)))
-                (should (eq 'rsr/agent-workflow-open-menu
-                            (lookup-key rsr/agent-sessions-mode-map (kbd "O")))))))
+                (should (= 1 (length rsr/agent-sessions--row-status))))))
         (kill-buffer terminal)
         (kill-buffer dashboard)))))
 

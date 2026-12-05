@@ -1,9 +1,8 @@
 ;;; agent-workflow.el --- Workflow v2 keys on top of agent-sessions  -*- lexical-binding: t; -*-
 
 ;; The planning workflow's Emacs side: the `C-c i w' keys that open a session
-;; with a stage skill loaded (top-level, or as a child of a session), bring-in
-;; of a child's findings, the dashboard's `O' menu (open a session's code
-;; or Plans folder), and `a' (the user's own review in Plannotator).  Kept out of agent-sessions.el, which is the dashboard
+;; with a stage skill loaded (top-level, or as a child of a session), and `a'
+;; (the user's own review in Plannotator).  Kept out of agent-sessions.el, which is the dashboard
 ;; itself; this file only adds commands that use it.  Sessions are opened by
 ;; the core launcher, bin/agent-launch, so the keys and the agents' own
 ;; children start sessions the same way.
@@ -13,6 +12,8 @@
 (require 'cl-lib)
 (require 'seq)
 (require 'agent-sessions)
+
+(declare-function rsr/agent-sessions-bring-in "agent-sessions-commands")
 
 ;;;; Launching sessions with a skill (`C-c i w', dashboard `c')
 
@@ -234,104 +235,10 @@ asked, as for a top-level key."
       (define-key rsr/agent-workflow-map (kbd key) (cons label top))
       (define-key rsr/agent-workflow-child-map (kbd key) (cons label child)))))
 
-;;;; Bring in a finished child's findings (`y')
-
-(defun rsr/agent-workflow--finished-children (session)
-  "Summaries shared with SESSION by children that reported back.
-A child reports back by sharing its summary under its parent's row with a
-label ending in \"ready to bring in\" (see the workflow conventions)."
-  (seq-filter (lambda (file)
-                (string-suffix-p "ready to bring in" (or (plist-get file :label) "")))
-              (rsr/agent-sessions--session-files session)))
-
-(defun rsr/agent-workflow-bring-in ()
-  "Pick one of this session's finished children and tell the session to bring it in.
-Always shows the list, even with one child; types the request into the
-session as if the user had."
-  (interactive)
-  (pcase-let* ((`(,_id . ,session) (rsr/agent-workflow--parent-session))
-               (files (rsr/agent-workflow--finished-children session))
-               (choices (mapcar (lambda (f)
-                                  (cons (format "%s  (%s)" (plist-get f :label)
-                                                (abbreviate-file-name (plist-get f :path)))
-                                        f))
-                                files)))
-    (unless choices (user-error "No finished children to bring in for this session"))
-    (let* ((file (cdr (assoc (completing-read "Bring in: " choices nil t) choices)))
-           (path (plist-get file :path))
-           (buf (plist-get session :buffer)))
-      (rsr/agent-sessions--terminal-send
-       buf (format "bring in the findings: %s" path)))))
-
 (define-key rsr/agent-workflow-map (kbd "c") (cons "child..." rsr/agent-workflow-child-map))
-(define-key rsr/agent-workflow-map (kbd "y") (cons "bring in" #'rsr/agent-workflow-bring-in))
-(define-key rsr/agent-sessions-mode-map (kbd "y") #'rsr/agent-workflow-bring-in)
+(define-key rsr/agent-workflow-map (kbd "y") (cons "bring in" #'rsr/agent-sessions-bring-in))
 
-;;;; `O': open the code or Plans folder of the thing at point
-
-(defun rsr/agent-workflow--sessions-under (section)
-  "Sessions of every row inside SECTION, at any depth, in display order."
-  (let ((own (and (eq (oref section type) 'rsr/agent-session-row)
-                  (rsr/agent-sessions--session-for-id (oref section value)))))
-    (append (and own (list own))
-            (mapcan #'rsr/agent-workflow--sessions-under
-                    (oref section children)))))
-
-(defun rsr/agent-workflow--git-directory-p (dir)
-  "Non-nil when DIR is inside a git repository."
-  (let ((default-directory dir))
-    (ignore-errors (magit-toplevel))))
-
-(defun rsr/agent-workflow--folders-at-point (kind)
-  "Folders of KIND (\"code\" or \"plans\") for the dashboard thing at point.
-On a session row these are the folders its workflow stage registered with
-`emacs-share folder'; nothing else is consulted, so a session that registered
-nothing has no known folder rather than a guessed one.  On a repository
-or folder heading they are the folders registered by every session
-under it, and for code also the heading's own directory when it is a git
-repository (a workflow session runs in its Plans folder, so its heading's
-directory is often not code at all).  Returns a list of directories, possibly
-empty."
-  (let ((section (magit-current-section)))
-    (when (and section (eq (oref section type) 'rsr/agent-session-note))
-      (setq section (oref section parent)))
-    (pcase (and section (oref section type))
-      ((or 'rsr/agent-session-workspace 'rsr/agent-session-folder)
-       (let* ((value (oref section value))
-              (dir (and (consp value)
-                        (or (plist-get value :path) (plist-get value :root)
-                            (and (plist-get value :id)
-                                 (plist-get (rsr/agent-workspace--get (plist-get value :id)) :home)))))
-              (own (and (equal kind "code") dir (file-directory-p dir)
-                        (rsr/agent-workflow--git-directory-p dir)
-                        (list dir))))
-         (seq-filter #'file-directory-p
-                     (seq-uniq
-                      (append own
-                              (mapcan (lambda (session)
-                                        (copy-sequence
-                                         (rsr/agent-sessions--session-folder-paths
-                                          session kind)))
-                                      (rsr/agent-workflow--sessions-under
-                                       section)))))))
-      (_
-       (let ((session (rsr/agent-workflow--row-session)))
-         (and session
-              (seq-filter #'file-directory-p
-                          (rsr/agent-sessions--session-folder-paths session kind))))))))
-
-(defun rsr/agent-workflow--row-session ()
-  "The session of the row at point, or of the row a note at point is under."
-  (let* ((section (magit-current-section))
-         (row (if (and section (eq (oref section type) 'rsr/agent-session-row))
-                  section
-                (rsr/agent-sessions--enclosing-section 'rsr/agent-session-row))))
-    (and row (rsr/agent-sessions--session-for-id (oref row value)))))
-
-;;;; Assigning a folder by hand (`O C', `O P', or `O c'/`O p' with none known)
-
-(defconst rsr/agent-workflow-type-path-choice "[type a path]"
-  "The folder choice that falls back to reading a directory name.")
+;;;; Assigning a code folder (`agent-jump' / shared candidates)
 
 (defvar projectile-known-projects)
 (defvar magit-repository-directories)
@@ -361,40 +268,6 @@ session has registered.  Directories that no longer exist are dropped."
                                     (file-name-as-directory (expand-file-name dir)))
                                   (nreverse dirs))))))
 
-(defun rsr/agent-workflow--read-folder (kind)
-  "Ask for a KIND folder and return it as an absolute directory name.
-Plans offers the task folders, code the repositories of
-`rsr/agent-workflow--code-candidates'; both end with a choice to type a path."
-  (let* ((root (file-name-as-directory rsr/agent-workflow-plans-directory))
-         (choices (if (equal kind "plans")
-                      (mapcar (lambda (task) (cons task (expand-file-name task root)))
-                              (rsr/agent-workflow--tasks))
-                    (mapcar (lambda (dir) (cons (abbreviate-file-name dir) dir))
-                            (rsr/agent-workflow--code-candidates))))
-         (choice (completing-read
-                  (format "Assign %s folder: " (if (equal kind "code") "code" "Plans"))
-                  (append choices (list rsr/agent-workflow-type-path-choice))
-                  nil t)))
-    (file-name-as-directory
-     (expand-file-name
-      (if (equal choice rsr/agent-workflow-type-path-choice)
-          (read-directory-name "Folder: " (and (equal kind "plans") root) nil t)
-        (cdr (assoc choice choices)))))))
-
-(defun rsr/agent-workflow-assign-folder (kind)
-  "Ask for a KIND folder, register it for the session at point, return it.
-The same registration `emacs-share folder' makes, so the agent and the user
-both write it and the last one wins: a Plans folder replaces the old one, a
-code folder is added.  Only a session row has one session to register on, so
-anywhere else this says so and returns nil."
-  (let ((session (rsr/agent-workflow--row-session)))
-    (if (null session)
-        (progn (message "Assign a %s folder on a session row" kind) nil)
-      (let ((dir (rsr/agent-workflow--read-folder kind)))
-        (rsr/agent-sessions--register-folder session kind dir)
-        (rsr/agent-sessions--refresh-if-visible)
-        dir))))
-
 (defun rsr/agent-workflow--select-main-window ()
   "Leave the dashboard's side window for the window beside it.
 A side window is dedicated, so magit and dired cannot show a buffer in it and
@@ -411,58 +284,6 @@ From the side-window dashboard it replaces the window beside it rather than
 splitting it."
   (rsr/agent-workflow--select-main-window)
   (if (equal kind "code") (magit-status dir) (dired dir)))
-
-(declare-function rsr/agent-jump--open-from "agent-jump" (kind &optional all))
-
-(defun rsr/agent-workflow-open-folder (kind)
-  "Open the KIND folder of the thing at point: code in magit, plans in dired.
-The workspace jump's lookup comes first, as `C-c s c' and `C-c s p' do it
-from the same line; then the folders the sessions here registered.  With
-several, ask which one; never pick for the user.  With none on a session
-row, offer to assign one and open it; with none on a heading, say so and
-open nothing."
-  (require 'agent-jump)
-  (let* ((jumped (rsr/agent-jump--open-from (if (equal kind "plans") "plan" kind)))
-         (dirs (unless jumped (rsr/agent-workflow--folders-at-point kind)))
-         (dir (if (cdr dirs)
-                  (completing-read (format "Open which %s folder? " kind) dirs nil t)
-                (car dirs))))
-    (cond
-     (jumped)
-     (dir (rsr/agent-workflow--open-dir kind dir))
-     ((rsr/agent-workflow--row-session)
-      (when-let* ((dir (rsr/agent-workflow-assign-folder kind)))
-        (rsr/agent-workflow--open-dir kind dir)))
-     (t
-      (message "No %s folder known here; assign one on a session row with `O %s'"
-               (if (equal kind "code") "code" "Plans")
-               (if (equal kind "code") "C" "P"))))))
-
-(defun rsr/agent-workflow-open-terminal ()
-  "Go to a shell of the thing at point, as `C-c s t' finds one."
-  (require 'agent-jump)
-  (unless (rsr/agent-jump--open-from "terminal")
-    (message "No terminal here; `+' opens one")))
-
-(defun rsr/agent-workflow-open-menu ()
-  "Open the code (`c', in magit) or Plans folder (`p', in dired) at point,
-or go to its shell (`t').  `C' and `P' assign a folder to the session at
-point first, even when it has one."
-  (interactive)
-  (pcase (read-char-choice
-          "Open: [c] code in magit  [p] Plans in dired  [t] terminal  [C/P] assign then open  "
-          '(?c ?p ?t ?C ?P ?q ?\C-g))
-    (?c (rsr/agent-workflow-open-folder "code"))
-    (?p (rsr/agent-workflow-open-folder "plans"))
-    (?t (rsr/agent-workflow-open-terminal))
-    ((and key (or ?C ?P))
-     (let ((kind (if (eq key ?C) "code" "plans")))
-       (when-let* ((dir (rsr/agent-workflow-assign-folder kind)))
-         (rsr/agent-workflow--open-dir kind dir))))
-    (_ (message nil))))
-
-;; Capital: `o' is the dashboard's "open in other window", as in dired.
-(define-key rsr/agent-sessions-mode-map (kbd "O") #'rsr/agent-workflow-open-menu)
 
 ;;;; `a': the user's own review of a task document, in Plannotator
 
@@ -697,7 +518,7 @@ on its own default."
    ["Review" :class transient-column
     :setup-children (lambda (_) (rsr/agent-workflow--stage-children t))]
    ["Other"
-    ("y" "bring in" rsr/agent-workflow-bring-in)
+    ("y" "bring in" rsr/agent-sessions-bring-in)
     ("a" "annotate" rsr/agent-workflow-annotate)]])
 
 (defun rsr/agent-workflow-child-menu ()

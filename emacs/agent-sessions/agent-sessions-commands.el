@@ -15,6 +15,7 @@
 (require 'agent-sessions-render)
 (require 'agent-sessions-display)
 (require 'agent-workspace)
+(require 'agent-attachments)
 
 (defun rsr/agent-sessions--note-target-at-point ()
   "Return (KEYS . LABEL) for the note-bearing thing at point, or nil.
@@ -386,107 +387,6 @@ would not keep OCCUPANCY once this returns, and the minibuffer calls it later."
                   (n (format "  %d sessions" n)))
                 'face 'completions-annotations)))
 
-(defun rsr/agent-sessions--read-folder (repo prompt)
-  "Read one of REPO's folders with PROMPT; return it, or nil for \"No folder\".
-A name matching no folder creates one in REPO.  Each folder is annotated with
-its live session count, `empty' for none, as the dashboard hides those."
-  (let* ((folders (rsr/agent-sessions--folders-for-repo repo))
-         (completion-extra-properties
-          (list :annotation-function
-                (rsr/agent-sessions--folder-annotation
-                 (rsr/agent-sessions--folder-occupancy folders))))
-         (choice (completing-read
-                  prompt
-                  (append (mapcar (lambda (item) (plist-get item :name)) folders)
-                          '("No folder")))))
-    (cond ((string-equal-ignore-case choice "No folder") nil)
-          ((string-empty-p (string-trim choice))
-           (user-error "Enter a folder name"))
-          (t (or (seq-find (lambda (item)
-                             (string-equal-ignore-case choice (plist-get item :name)))
-                           folders)
-                 (rsr/agent-sessions--folder-create
-                  choice (rsr/agent-workspace--for-home repo)))))))
-
-(defun rsr/agent-sessions-folder-list-delete ()
-  "Leave the folder list to delete the folder highlighted in it."
-  (interactive)
-  (throw 'rsr/agent-sessions--folder-list
-         (cons 'delete (if (fboundp 'vertico--candidate)
-                           (vertico--candidate)
-                         (minibuffer-contents)))))
-
-(defun rsr/agent-sessions--folder-list-read (repo-name folders)
-  "Show REPO-NAME's FOLDERS with a new-folder entry first; return the choice.
-The value is (select . NAME) for RET and (delete . NAME) for \\<rsr/agent-sessions-folder-list-map>\\[rsr/agent-sessions-folder-list-delete].
-Folders no live session is in are dimmed, since the dashboard hides them."
-  (let* ((occupancy (rsr/agent-sessions--folder-occupancy folders))
-         (candidates
-          (cons rsr/agent-sessions--new-folder-candidate
-                (mapcar (lambda (cell)
-                          (if (zerop (cdr cell))
-                              (propertize (car cell) 'face 'shadow)
-                            (car cell)))
-                        occupancy)))
-         (completion-extra-properties
-          (list :annotation-function
-                (rsr/agent-sessions--folder-annotation occupancy)
-                :display-sort-function #'identity
-                :cycle-sort-function #'identity)))
-    (catch 'rsr/agent-sessions--folder-list
-      (minibuffer-with-setup-hook
-          (lambda ()
-            (use-local-map (make-composed-keymap rsr/agent-sessions-folder-list-map
-                                                 (current-local-map))))
-        (cons 'select
-              (completing-read
-               (format "Folders of %s (%s delete): " repo-name
-                       (substitute-command-keys
-                        "\\<rsr/agent-sessions-folder-list-map>\\[rsr/agent-sessions-folder-list-delete]"))
-               candidates nil t))))))
-
-(defun rsr/agent-sessions--folder-list (repo repo-name)
-  "Manage REPO's folders from one list: create one, or rename and delete them.
-The list shows every folder, the empty ones dimmed; deleting returns to it so
-several can be cleaned up in a row.  Return non-nil when anything changed."
-  (let (changed done)
-    (while (not done)
-      (let* ((folders (sort (copy-sequence (rsr/agent-sessions--folders-for-repo repo))
-                            (lambda (a b)
-                              (string-lessp (plist-get a :name)
-                                            (plist-get b :name)))))
-             (choice (rsr/agent-sessions--folder-list-read repo-name folders))
-             (name (substring-no-properties (or (cdr choice) "")))
-             (folder (seq-find (lambda (item)
-                                 (string-equal-ignore-case name (plist-get item :name)))
-                               folders)))
-        (cond
-         ((equal name rsr/agent-sessions--new-folder-candidate)
-          (if (eq (car choice) 'delete)
-              (message "Highlight a folder to delete")
-            (rsr/agent-sessions--folder-create (read-string "New folder name: ")
-                                               (rsr/agent-workspace--for-home repo))
-            (setq changed t done t)))
-         ((null folder)
-          (when (eq (car choice) 'select) (setq done t)))
-         ((eq (car choice) 'delete)
-          (when (rsr/agent-sessions--folder-confirm-delete folder)
-            (setq changed t)
-            (unless (rsr/agent-sessions--folders-for-repo repo) (setq done t))))
-         (t
-          (pcase (completing-read (format "%s: " (plist-get folder :name))
-                                  '("Rename folder" "Delete folder") nil t)
-            ("Rename folder"
-             (rsr/agent-sessions--folder-rename
-              folder (read-string "Folder name: " (plist-get folder :name)))
-             (setq changed t done t))
-            ("Delete folder"
-             (when (rsr/agent-sessions--folder-confirm-delete folder)
-               (setq changed t)
-               (unless (rsr/agent-sessions--folders-for-repo repo)
-                 (setq done t)))))))))
-    changed))
-
 (defun rsr/agent-sessions--folder-confirm-delete (folder)
   "Ask, then delete FOLDER; return non-nil when it was deleted."
   (let ((members (seq-count (lambda (cell) (> (cdr cell) 0))
@@ -499,54 +399,184 @@ several can be cleaned up in a row.  Return non-nil when anything changed."
       (rsr/agent-sessions--folder-delete folder)
       t)))
 
+(defun rsr/agent-sessions--move-candidates (own-ws-id)
+  "Return (CHOICES . OCCUPANCY) for moving a row across live workspaces.
+OWN-WS-ID comes first, then the remaining live workspaces.  Each workspace
+offers its unfiled level, its folders, and a new-folder choice."
+  (let* ((live (rsr/agent-workspace--live))
+         (ordered (append (seq-filter (lambda (w) (eql (plist-get w :id) own-ws-id)) live)
+                          (seq-remove (lambda (w) (eql (plist-get w :id) own-ws-id)) live)))
+         choices occupancy)
+    (dolist (ws ordered)
+      (let* ((w-id (plist-get ws :id))
+             (w-name (plist-get ws :name))
+             (folders (rsr/agent-sessions--folders-for-workspace w-id))
+             (counts (rsr/agent-sessions--folder-occupancy folders)))
+        (push (cons w-name (list w-id nil)) choices)
+        (cl-mapc (lambda (folder cell)
+                   (let ((label (format "%s / %s" w-name (plist-get folder :name))))
+                     (push (cons label (list w-id (plist-get folder :id))) choices)
+                     (push (cons label (cdr cell)) occupancy)))
+                 folders counts)
+        (push (cons (format "%s / new folder…" w-name) (list w-id 'new)) choices)))
+    (cons (nreverse choices) (nreverse occupancy))))
+
 (defun rsr/agent-sessions-folder-action ()
-  "Move the session at point, manage a folder heading, or list a repo's folders.
-On a repo heading the list has every folder, the empty ones the dashboard
-hides dimmed, with a new-folder entry first; see
-`rsr/agent-sessions--folder-list'."
+  "Move the row at point, manage a folder heading, or rename a workspace.
+On a session or stopped row, moves it (and its attachments) to any folder or
+workspace root across live workspaces.  On a folder heading, renames or deletes
+it.  On a workspace heading, renames the workspace."
   (interactive)
   (rsr/agent-sessions--load-folders)
   (let* ((row (rsr/agent-sessions--enclosing-section 'rsr/agent-session-row))
-         (session (and row (rsr/agent-sessions--session-for-id
-                            (oref row value))))
-         (section (magit-current-section))
-         (ws-section (rsr/agent-sessions--enclosing-section
-                      'rsr/agent-session-workspace))
-         (ws (and ws-section
-                  (rsr/agent-workspace--get (plist-get (oref ws-section value) :id))))
-         (repo (and ws (plist-get ws :home)))
-         (folder (and section
-                      (eq (oref section type) 'rsr/agent-session-folder)
-                      (rsr/agent-sessions--folder (oref section value)))))
-    (cond
-     (session
-      (let* ((row-id (oref row value))
-             (nearby (save-excursion
-                       (goto-char (oref row start))
-                       (rsr/agent-sessions--nearby-session-id)))
-             (destination (rsr/agent-sessions--read-folder
-                           (rsr/agent-sessions--session-repo session)
-                           "Move session to folder: ")))
-        (rsr/agent-sessions--folder-set session (plist-get destination :id))
-        (rsr/agent-sessions--refresh)
-        (or (and nearby (rsr/agent-sessions--goto-session-id nearby))
-            (rsr/agent-sessions--goto-session-id row-id))))
-     (folder
-      (pcase (completing-read
-              (format "%s: " (plist-get folder :name))
-              '("Rename folder" "Delete folder") nil t)
-        ("Rename folder"
-         (rsr/agent-sessions--folder-rename
-          folder (read-string "Folder name: " (plist-get folder :name)))
-         (rsr/agent-sessions--refresh))
-        ("Delete folder"
-         (when (rsr/agent-sessions--folder-confirm-delete folder)
-           (rsr/agent-sessions--refresh)))))
-     (t
-      (unless repo (user-error "Select a workspace with a repository to manage its folders"))
-      (when (rsr/agent-sessions--folder-list
-             repo (plist-get (oref ws-section value) :name))
-        (rsr/agent-sessions--refresh))))))
+         (row-id (and row (oref row value)))
+         (session (and row-id (rsr/agent-sessions--session-for-id row-id)))
+         (lost (and row-id (not session) (rsr/agent-keel-lost-p row-id)))
+         (section (magit-current-section)))
+    (when (and section (eq (oref section type) 'rsr/agent-session-note))
+      (setq section (oref section parent)))
+    (let ((ws-section (and section (eq (oref section type) 'rsr/agent-session-workspace)
+                           section))
+          (folder (and section
+                       (eq (oref section type) 'rsr/agent-session-folder)
+                       (oref section value)
+                       (rsr/agent-sessions--folder (oref section value)))))
+      (cond
+       ((or session lost)
+        (let* ((keys (and session (rsr/agent-sessions--member-keys session)))
+               (member-key (or (car keys)
+                               (and lost (rsr/agent-keel--workspace-member-key
+                                          (plist-get lost :owner-id)
+                                          (plist-get lost :agent-sid))))))
+          (unless member-key
+            (user-error "Select a row that can belong to a workspace"))
+          (when (and session (not (rsr/agent-workspace--member member-key)))
+            (dolist (old (cdr keys))
+              (when (rsr/agent-workspace--member old)
+                (rsr/agent-sessions--rekey-session old member-key))))
+          (let* ((member (rsr/agent-workspace--member member-key))
+                 (ws-parent (rsr/agent-sessions--enclosing-section 'rsr/agent-session-workspace))
+                 (own-ws-id (or (plist-get member :workspace-id)
+                                (and ws-parent (plist-get (oref ws-parent value) :id))))
+                 (table (rsr/agent-sessions--move-candidates own-ws-id))
+                 (choices (car table))
+                 (occupancy (cdr table))
+                 (nearby (save-excursion
+                           (goto-char (oref row start))
+                           (rsr/agent-sessions--nearby-session-id)))
+                 (completion-extra-properties
+                  (list :annotation-function (rsr/agent-sessions--folder-annotation occupancy)
+                        :display-sort-function #'identity
+                        :cycle-sort-function #'identity))
+                 (picked (completing-read "Move to: " choices nil t))
+                 (target (or (cdr (assoc picked choices))
+                             (user-error "Unknown destination: %s" picked)))
+                 (dest-ws (nth 0 target))
+                 (dest-folder-or-new (nth 1 target))
+                 (dest-folder (if (eq dest-folder-or-new 'new)
+                                  (plist-get (rsr/agent-sessions--folder-create
+                                              (read-string "New folder name: ") dest-ws)
+                                             :id)
+                                dest-folder-or-new)))
+            (if member
+                (rsr/agent-workspace-move member-key dest-ws dest-folder)
+              (rsr/agent-workspace--member-set member-key dest-ws dest-folder)
+              (when-let ((buf (and session (plist-get session :buffer)))
+                         ((buffer-live-p buf)))
+                (with-current-buffer buf
+                  (setq-local rsr/agent-session--folder-id dest-folder))))
+            (rsr/agent-sessions--refresh)
+            (or (and nearby (rsr/agent-sessions--goto-session-id nearby))
+                (rsr/agent-sessions--goto-session-id row-id)))))
+       (folder
+        (pcase (completing-read
+                (format "%s: " (plist-get folder :name))
+                '("Rename folder" "Delete folder") nil t)
+          ("Rename folder"
+           (rsr/agent-sessions--folder-rename
+            folder (read-string "Folder name: " (plist-get folder :name)))
+           (rsr/agent-sessions--refresh))
+          ("Delete folder"
+           (when (rsr/agent-sessions--folder-confirm-delete folder)
+             (rsr/agent-sessions--refresh)))))
+       (ws-section
+        (let* ((id (plist-get (oref ws-section value) :id))
+               (ws (rsr/agent-workspace--get id))
+               (cur (or (plist-get ws :name)
+                        (plist-get (oref ws-section value) :name))))
+          (rsr/agent-workspace-rename id (read-string "Workspace name: " cur))
+          (rsr/agent-sessions--refresh)))
+       (t
+        (user-error "Select a row, folder, or workspace"))))))
+
+(defun rsr/agent-sessions-toggle-working-view ()
+  "Toggle the workspace at point in or out of the working view."
+  (interactive)
+  (let* ((ws (rsr/agent-sessions--enclosing-section 'rsr/agent-session-workspace))
+         (id (and ws (plist-get (oref ws value) :id))))
+    (unless id (user-error "Select a workspace"))
+    (let ((in-view (memq id (rsr/agent-workspace--working-view))))
+      (rsr/agent-workspace--working-view-set id (not in-view))
+      (rsr/agent-sessions--refresh)
+      (unless (equal (buffer-name) rsr/agent-sessions-buffer-name)
+        (rsr/agent-sessions--refresh-if-visible))
+      (message "%s %s the working view"
+               (or (plist-get (oref ws value) :name) "Workspace")
+               (if in-view "removed from" "added to")))))
+
+(defun rsr/agent-sessions--inbox-owner-at-point ()
+  "Return the attachment owner cons for the row, folder, or workspace at point."
+  (if (derived-mode-p 'rsr/agent-sessions-mode)
+      (let ((section (magit-current-section)))
+        (when (and section (eq (oref section type) 'rsr/agent-session-note))
+          (setq section (oref section parent)))
+        (pcase (and section (oref section type))
+          ('rsr/agent-session-row
+           (let* ((id (oref section value))
+                  (session (rsr/agent-sessions--session-for-id id))
+                  (lost (and (not session) (rsr/agent-keel-lost-p id)))
+                  (key (cond (session (rsr/agent-workspace--session-key session))
+                             (lost (rsr/agent-keel--workspace-member-key
+                                    (plist-get lost :owner-id)
+                                    (plist-get lost :agent-sid))))))
+             (and key (rsr/agent-attachments--owner 'session key))))
+          ('rsr/agent-session-folder
+           (when (integerp (oref section value))
+             (rsr/agent-attachments--owner 'folder (oref section value))))
+          ('rsr/agent-session-workspace
+           (rsr/agent-attachments--owner 'workspace (plist-get (oref section value) :id)))))
+    (when-let ((session (and rsr/agent-session-id
+                             (gethash rsr/agent-session-id rsr/agent-sessions)))
+               (key (rsr/agent-workspace--session-key session)))
+      (rsr/agent-attachments--owner 'session key))))
+
+(defun rsr/agent-sessions-bring-in ()
+  "Bring an inbox item at point into an agent's session as an attachment.
+On a row, sends to that session; on a folder or workspace, asks which live
+agent in that workspace should read it.  Marks the item read, moves it to
+attachments, and refreshes the dashboard."
+  (interactive)
+  (let* ((owner (rsr/agent-sessions--inbox-owner-at-point))
+         (rows (and owner (rsr/agent-attachments--rows (list owner) nil 'inbox))))
+    (unless rows
+      (user-error "Nothing in inbox at point"))
+    (let* ((ordered (append (seq-filter (lambda (r) (null (plist-get r :read-at))) rows)
+                            (seq-filter (lambda (r) (plist-get r :read-at)) rows)))
+           (chosen (if (cdr ordered)
+                       (let ((choices (mapcar (lambda (r)
+                                                (cons (format "%s  (%s)"
+                                                              (or (plist-get r :label)
+                                                                  (plist-get r :target))
+                                                              (plist-get r :target))
+                                                      r))
+                                              ordered))
+                             (completion-extra-properties
+                              '(:display-sort-function identity
+                                :cycle-sort-function identity)))
+                         (cdr (assoc (completing-read "Bring in: " choices nil t) choices)))
+                     (car ordered))))
+      (rsr/agent-attachments-bring-in (plist-get chosen :id))
+      (rsr/agent-sessions--refresh-if-visible))))
 
 (defun rsr/agent-session-insert-org-link ()
   "Prompt for an Org link and paste it into the current terminal input."
@@ -624,21 +654,22 @@ A row outside every listed worktree (an agent outside git) counts for none."
 (defun rsr/agent-sessions-new-vterm (&optional ask)
   "Create a new vterm in the worktree at point.
 Leaves the dashboard's point on the new terminal's row, so the thing just
-created is what `k', `t', `e' and `n'/`p' act from.  On a repo heading,
-choose among that repo's worktrees; on a folder heading, the worktree its
-sessions share, or a choice when they span several.  With a prefix argument
-ASK, always choose.  Where it lands comes from point; see
-`rsr/agent-sessions--new-terminal-at-point'."
+created is what `k', `t', `e' and `n'/`p' act from.  On a workspace heading,
+choose among that workspace's worktrees (with no folder prompt); on a folder
+heading, the worktree its sessions share, or a choice when they span several.
+With a prefix argument ASK, always choose.  Where it lands comes from point;
+see `rsr/agent-sessions--new-terminal-at-point'."
   (interactive "P")
   (when-let ((buf (rsr/agent-sessions--new-terminal-at-point ask)))
     (rsr/agent-sessions--goto-terminal-row buf)))
 
 (defun rsr/agent-sessions--new-terminal-at-point (&optional ask)
   "Open a terminal for the dashboard section at point; return it, or nil.
-The terminal joins the folder of the row or folder heading at point;
-on a repo heading it asks which folder.  The worktree is the row's; on a
-folder heading, the one its sessions share, asked for only when they span
-several or ASK is non-nil; on a repo heading, asked for when it has several."
+The terminal lands at point's level: the workspace's unfiled level on a
+workspace heading, or the folder of the row or folder heading at point.  The
+worktree is the row's; on a folder heading, the one its sessions share, asked
+for only when they span several or ASK is non-nil; on a workspace heading,
+asked for when its repository has several."
   (let* ((placement (rsr/agent-workspace--landing-interactive))
          (row (rsr/agent-sessions--enclosing-section 'rsr/agent-session-row))
          (ctx (rsr/agent-sessions--context-at-point))
@@ -668,14 +699,7 @@ several or ASK is non-nil; on a repo heading, asked for when it has several."
          (name (or (plist-get selected :label) (plist-get ctx :name))))
     (if (or (null dir) (not (file-directory-p dir)))
         (progn (message "No worktree at point.") nil)
-      (let* (;; The old repository heading still offers its folder picker.
-             ;; Workspace headings use their own unfiled level directly.
-             (folder (and repo-root (not row) (not folder-section)
-                          (rsr/agent-sessions--read-folder repo-root "Folder for the new agent: ")))
-             (rsr/agent-workspace--landing-override
-              (if (plist-get folder :id)
-                  (list :workspace-id (plist-get folder :workspace-id) :folder-id (plist-get folder :id))
-                placement))
+      (let* ((rsr/agent-workspace--landing-override placement)
              (target (plist-get rsr/agent-workspace--landing-override :workspace-id))
              ;; Opening from another workspace's row must not select its shell.
              (rsr/agent-sessions--open-options

@@ -420,7 +420,9 @@
            (session (list :buffer terminal :agent-session-id "action"
                           :repo-root root :worktree-path root)))
       (unwind-protect
-          (progn
+          (let* ((ws (rsr/agent-workspace--for-home root))
+                 (ws-name (plist-get (rsr/agent-workspace--get ws) :name)))
+            (rsr/agent-workspace--member-set "action" ws)
             (puthash "action" session rsr/agent-sessions)
             (with-current-buffer dashboard
               (rsr/agent-sessions-mode)
@@ -430,8 +432,10 @@
                     (magit-insert-heading "session\n"))))
               (goto-char (point-min))
               (cl-letf (((symbol-function 'completing-read)
+                         (lambda (&rest _) (format "%s / new folder…" ws-name)))
+                        ((symbol-function 'read-string)
                          (lambda (&rest _) "New task"))
-                        ((symbol-function 'rsr/agent-sessions--refresh) #'ignore))
+                        ((symbol-function 'rsr/agent-sessions--refresh-if-visible) #'ignore))
                 (rsr/agent-sessions-folder-action))
               (should (equal (rsr/agent-sessions--canonical-path root)
                              (plist-get (car rsr/agent-sessions--folders) :repo)))
@@ -634,9 +638,10 @@ reattaches, each giving it a new dashboard id."
                 (should (equal (make-list 3 repo)
                                (mapcar #'rsr/agent-sessions--canonical-path
                                        targets)))
-                ;; Every terminal joins Tasks; only the repo heading asked.
-                (should (equal (make-list 3 (plist-get folder :id)) assigned))
-                (should (equal '("Folder for the new agent: ") prompts)))))
+                ;; Every terminal lands at its level; workspace heading has no folder prompt.
+                (should (equal (list nil (plist-get folder :id) (plist-get folder :id))
+                               (reverse assigned)))
+                (should (null prompts)))))
         (dolist (buf (buffer-list))
           (when (string-prefix-p " *created*" (buffer-name buf))
             (kill-buffer buf)))
@@ -760,91 +765,170 @@ reattaches, each giving it a new dashboard id."
 
 ;;; agent-sessions-folder-test.el ends here
 
-(ert-deftest rsr/folders-repo-list-creates-dims-and-deletes ()
-  "`F' on a repo heading lists every folder; C-k deletes, the new entry creates."
+(ert-deftest rsr/folders-F-on-a-workspace-heading-renames ()
+  "`F' on a workspace heading renames that workspace."
   (rsr/folder-test-with-db
-    (let* ((root (make-temp-file "repo-folder-list-" t))
-           (terminal (generate-new-buffer " *folder-list-terminal*"))
-           (dashboard (generate-new-buffer " *folder-list-dashboard*"))
-           (rsr/agent-sessions (make-hash-table :test 'equal))
-           (session (list :buffer terminal :repo-root root :worktree-path root
-                          :agent-session-id "live"))
-           (entries (list (list :id "live" :title "Working" :session session)))
-           seen answers)
+    (let* ((ws (rsr/agent-workspace--create "Alpha"))
+           (dashboard (generate-new-buffer " *rename-dashboard*")))
       (unwind-protect
-          (let* ((repo (rsr/agent-sessions--canonical-path root))
-                 (ws (rsr/agent-workspace--for-home repo))
-                 (busy (rsr/agent-sessions--folder-create "Busy" ws))
-                 (_stale (rsr/agent-sessions--folder-create "Stale" ws)))
-            (rsr/agent-sessions--folder-set session (plist-get busy :id))
+          (with-current-buffer dashboard
+            (rsr/agent-sessions-mode)
+            (let ((inhibit-read-only t))
+              (magit-insert-section (rsr/agent-sessions-root)
+                (magit-insert-section (rsr/agent-session-workspace
+                                       (list :id ws :name "Alpha"))
+                  (magit-insert-heading "Alpha\n"))))
+            (goto-char (point-min))
+            (cl-letf (((symbol-function 'read-string)
+                       (lambda (_prompt initial &rest _)
+                         (should (equal "Alpha" initial))
+                         "Beta"))
+                      ((symbol-function 'rsr/agent-sessions--refresh-if-visible) #'ignore))
+              (rsr/agent-sessions-folder-action))
+            (should (equal "Beta" (plist-get (rsr/agent-workspace--get ws) :name))))
+        (kill-buffer dashboard)))))
+
+(ert-deftest rsr/folders-move-across-workspaces ()
+  "`F' on a row offers other workspaces' folders and moves member and attachments."
+  (rsr/folder-test-with-db
+    (let* ((w1 (rsr/agent-workspace--create "First"))
+           (w2 (rsr/agent-workspace--create "Second"))
+           (f2 (rsr/agent-sessions--folder-create "Target" w2))
+           (buf (generate-new-buffer " *move-ws-buf*"))
+           (dashboard (generate-new-buffer " *move-ws-dash*"))
+           (rsr/agent-sessions (make-hash-table :test 'equal))
+           (session (list :buffer buf :agent-session-id "sid-m"))
+           (file (make-temp-file "move-ws-file-"))
+           offered)
+      (unwind-protect
+          (progn
+            (puthash "tm" session rsr/agent-sessions)
+            (rsr/agent-workspace--member-set "sid-m" w1)
+            (rsr/agent-attachments--attach
+             (rsr/agent-attachments--owner 'session "sid-m")
+             'file (concat "file:" file) "Note")
             (with-current-buffer dashboard
               (rsr/agent-sessions-mode)
               (let ((inhibit-read-only t))
                 (magit-insert-section (rsr/agent-sessions-root)
                   (magit-insert-section (rsr/agent-session-workspace
-                                         (list :id ws :name "demo"))
-                    (magit-insert-heading "demo\n"))))
+                                         (list :id w1 :name "First"))
+                    (magit-insert-heading "First\n")
+                    (magit-insert-section (rsr/agent-session-row "tm")
+                      (magit-insert-heading "Row\n")))))
               (goto-char (point-min))
-              ;; First pass: C-k on Stale.  Second pass: RET on the new entry.
-              (setq answers (list (lambda () (throw 'rsr/agent-sessions--folder-list
-                                                    (cons 'delete "Stale")))
-                                  (lambda () rsr/agent-sessions--new-folder-candidate)))
-              (cl-letf (((symbol-function 'rsr/agent-sessions--live-entries)
-                         (lambda () entries))
-                        ((symbol-function 'completing-read)
-                         (lambda (_prompt candidates &rest _)
-                           (push candidates seen)
-                           (funcall (pop answers))))
-                        ((symbol-function 'read-string) (lambda (&rest _) "Fresh"))
-                        ((symbol-function 'y-or-n-p) (lambda (&rest _) t))
-                        ((symbol-function 'rsr/agent-sessions--refresh) #'ignore))
-                (rsr/agent-sessions-folder-action))
-              (let ((first (car (last seen))))
-                (should (equal (list rsr/agent-sessions--new-folder-candidate
-                                     "Busy" "Stale")
-                               (mapcar #'substring-no-properties first)))
-                (should-not (get-text-property 0 'face (nth 1 first)))
-                (should (eq 'shadow (get-text-property 0 'face (nth 2 first)))))
-              (should (equal '("Busy" "Fresh")
-                             (sort (mapcar (lambda (f) (plist-get f :name))
-                                           (rsr/agent-sessions--folders-for-repo repo))
-                                   #'string-lessp)))))
-        (mapc #'kill-buffer (list terminal dashboard))
-        (delete-directory root t)))))
+              (search-forward "Row")
+              (beginning-of-line)
+              (cl-letf (((symbol-function 'completing-read)
+                         (lambda (prompt candidates &rest _)
+                           (should (equal "Move to: " prompt))
+                           (setq offered (mapcar (lambda (c) (if (consp c) (car c) c))
+                                                 (all-completions "" candidates)))
+                           "Second / Target"))
+                        ((symbol-function 'rsr/agent-sessions--refresh-if-visible) #'ignore))
+                (rsr/agent-sessions-folder-action)))
+            (should (equal "First" (car offered)))
+            (should (member "Second / Target" offered))
+            (should (equal (list :key "sid-m" :workspace-id w2 :folder-id (plist-get f2 :id))
+                           (rsr/agent-workspace--member "sid-m")))
+            (let ((rows (rsr/agent-attachments--rows
+                         (list (rsr/agent-attachments--owner 'session "sid-m")))))
+              (should (= 1 (length rows)))
+              (should (eql w2 (plist-get (car rows) :workspace-id)))))
+        (mapc #'kill-buffer (list buf dashboard))
+        (delete-file file)))))
+
+(ert-deftest rsr/agent-sessions-W-toggles-the-working-view ()
+  "`W' adds and removes the workspace at point from the working view."
+  (rsr/folder-test-with-db
+    (let* ((w (rsr/agent-workspace--create "Focus"))
+           (dashboard (generate-new-buffer " *w-dash*")))
+      (unwind-protect
+          (with-current-buffer dashboard
+            (rsr/agent-sessions-mode)
+            (cl-letf (((symbol-function 'rsr/agent-sessions--live-entries) #'ignore))
+              (rsr/agent-sessions--refresh)
+              (goto-char (point-min))
+              (rsr/agent-sessions-toggle-working-view)
+              (should (memq w (rsr/agent-workspace--working-view)))
+              (should (string-match-p "\\[view\\]" (buffer-string)))
+              (rsr/agent-sessions-toggle-working-view)
+              (should-not (memq w (rsr/agent-workspace--working-view)))
+              (should-not (string-match-p "\\[view\\]" (buffer-string)))))
+        (kill-buffer dashboard)))))
+
+(ert-deftest rsr/agent-sessions-RET-on-a-workspace-switches ()
+  "`RET' on a workspace heading switches to that workspace."
+  (rsr/folder-test-with-db
+    (let* ((w1 (rsr/agent-workspace--create "One"))
+           (w2 (rsr/agent-workspace--create "Two"))
+           (dashboard (generate-new-buffer " *ret-ws-dash*"))
+           switched)
+      (unwind-protect
+          (progn
+            (rsr/agent-workspace--set-current w1)
+            (with-current-buffer dashboard
+              (rsr/agent-sessions-mode)
+              (let ((inhibit-read-only t))
+                (magit-insert-section (rsr/agent-sessions-root)
+                  (magit-insert-section (rsr/agent-session-workspace
+                                         (list :id w2 :name "Two"))
+                    (magit-insert-heading "Two\n"))))
+              (goto-char (point-min))
+              (cl-letf (((symbol-function 'rsr/agent-workspace--switch-to)
+                         (lambda (id) (setq switched id))))
+                (rsr/agent-sessions-jump))
+              (should (eql w2 switched))))
+        (kill-buffer dashboard)))))
 
 (ert-deftest rsr/folders-move-picker-annotates-counts ()
-  "The move picker's annotations still read the counts once it has returned.
-This file is lexically bound but agent-sessions.el is not, so a lambda there
-lost the counts and every redraw signalled `void-variable occupancy'."
+  "The move picker's annotations still read the counts once it has returned."
   (rsr/folder-test-with-db
     (let* ((root (make-temp-file "repo-folder-move-" t))
            (terminal (generate-new-buffer " *folder-move-terminal*"))
+           (dashboard (generate-new-buffer " *folder-move-dash*"))
+           (rsr/agent-sessions (make-hash-table :test 'equal))
            (session (list :buffer terminal :repo-root root :worktree-path root
                           :agent-session-id "live"))
            (entries (list (list :id "live" :title "Working" :session session)))
            annotations)
       (unwind-protect
           (let* ((repo (rsr/agent-sessions--canonical-path root))
-                 (busy (rsr/agent-sessions--folder-create "Busy" (rsr/agent-workspace--for-home repo))))
-            (rsr/agent-sessions--folder-create "Stale" (rsr/agent-workspace--for-home repo))
+                 (ws (rsr/agent-workspace--for-home repo))
+                 (ws-name (plist-get (rsr/agent-workspace--get ws) :name))
+                 (busy (rsr/agent-sessions--folder-create "Busy" ws)))
+            (rsr/agent-sessions--folder-create "Stale" ws)
             (rsr/agent-sessions--folder-set session (plist-get busy :id))
-            (cl-letf (((symbol-function 'rsr/agent-sessions--live-entries)
-                       (lambda () entries))
-                      ((symbol-function 'completing-read)
-                       (lambda (_prompt candidates &rest _)
-                         (let ((annotate (plist-get completion-extra-properties
-                                                    :annotation-function)))
-                           (setq annotations
-                                 (mapcar (lambda (c)
-                                           (cons c (when-let ((a (funcall annotate c)))
-                                                     (substring-no-properties a))))
-                                         candidates)))
-                         "Busy")))
-              (should (equal "Busy" (plist-get (rsr/agent-sessions--read-folder
-                                                repo "Move session to folder: ")
-                                               :name))))
-            (should (equal "  1 session" (alist-get "Busy" annotations nil nil #'equal)))
-            (should (equal "  empty" (alist-get "Stale" annotations nil nil #'equal)))
-            (should-not (alist-get "No folder" annotations nil nil #'equal)))
-        (kill-buffer terminal)
+            (puthash "live" session rsr/agent-sessions)
+            (with-current-buffer dashboard
+              (rsr/agent-sessions-mode)
+              (let ((inhibit-read-only t))
+                (magit-insert-section (rsr/agent-sessions-root)
+                  (magit-insert-section (rsr/agent-session-row "live")
+                    (magit-insert-heading "Working\n"))))
+              (goto-char (point-min))
+              (cl-letf (((symbol-function 'rsr/agent-sessions--live-entries)
+                         (lambda () entries))
+                        ((symbol-function 'rsr/agent-sessions--refresh-if-visible) #'ignore)
+                        ((symbol-function 'completing-read)
+                         (lambda (_prompt collection &rest _)
+                           (let* ((props (if (functionp collection)
+                                             (funcall collection "" nil 'metadata)
+                                           completion-extra-properties))
+                                  (annotate (or (cdr (assq 'annotation-function (cdr props)))
+                                                (plist-get completion-extra-properties
+                                                           :annotation-function)))
+                                  (candidates (all-completions "" collection)))
+                             (setq annotations
+                                   (mapcar (lambda (c)
+                                             (cons c (when-let ((a (and annotate (funcall annotate c))))
+                                                       (substring-no-properties a))))
+                                           candidates)))
+                           (format "%s / Busy" ws-name))))
+                (rsr/agent-sessions-folder-action)))
+            (should (equal "  1 session"
+                           (alist-get (format "%s / Busy" ws-name) annotations nil nil #'equal)))
+            (should (equal "  empty"
+                           (alist-get (format "%s / Stale" ws-name) annotations nil nil #'equal))))
+        (mapc #'kill-buffer (list terminal dashboard))
         (delete-directory root t)))))

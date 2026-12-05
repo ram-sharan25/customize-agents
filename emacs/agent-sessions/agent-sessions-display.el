@@ -99,11 +99,7 @@ replace; see `rsr/agent-sessions--display-buffer-ace-if-several'."
                   (rsr/agent-sessions--show-terminal buf))
                  (t (message "No session at point.")))))
         ('rsr/agent-session-workspace
-         (let* ((id (plist-get (oref section value) :id))
-                (dir (plist-get (rsr/agent-workspace--get id) :home)))
-           (if (and dir (file-directory-p dir))
-               (rsr/agent-sessions--switch-project dir)
-             (message "No repository directory for this workspace."))))
+         (rsr/agent-workspace--switch-to (plist-get (oref section value) :id)))
         (_ (message "Nothing to do here.")))))))
 
 (defun rsr/agent-sessions-display ()

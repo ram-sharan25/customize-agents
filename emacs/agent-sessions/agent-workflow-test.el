@@ -126,275 +126,118 @@ plan folder attached by hand: it keeps its label, and the jump edits it."
                                   "t4" "code" "/no/such/dir/anywhere"))))
       (should-not (rsr/agent-sessions--session-folder-paths session "code")))))
 
-;;;; The `O' menu
+;;;; Dashboard `O' removal and `y' bring-in
 
-(defmacro rsr/agent-workflow-test--at-section (type value &rest body)
-  "Run BODY with point on a dashboard section of TYPE holding VALUE."
-  (declare (indent 2) (debug t))
-  `(let ((section (magit-section)))
-     (oset section type ,type)
-     (oset section value ,value)
-     (cl-letf (((symbol-function 'magit-current-section) (lambda () section)))
-       ,@body)))
+(ert-deftest rsr/agent-sessions-O-is-unbound ()
+  (should-not (lookup-key rsr/agent-sessions-mode-map (kbd "O")))
+  (should (eq (lookup-key rsr/agent-sessions-mode-map (kbd "y"))
+              #'rsr/agent-sessions-bring-in))
+  (should (eq (lookup-key rsr/agent-sessions-mode-map (kbd "W"))
+              #'rsr/agent-sessions-toggle-working-view)))
 
-(defmacro rsr/agent-workflow-test--recording-openers (&rest body)
-  "Run BODY with `magit-status', `dired' and `message' recorded in `opened'.
-The jump finds nothing, so `O' falls back to its own lookup, which these
-tests are about; the jump's lookup is agent-jump-test.el's."
-  (declare (indent 0) (debug t))
-  `(let (opened)
-     (cl-letf (((symbol-function 'rsr/agent-jump--open-from) #'ignore)
-               ((symbol-function 'magit-status)
-                (lambda (dir &rest _) (push (list 'magit dir) opened)))
-               ((symbol-function 'dired)
-                (lambda (dir &rest _) (push (list 'dired dir) opened)))
-               ((symbol-function 'message)
-                (lambda (fmt &rest args)
-                  (push (list 'message (apply #'format fmt args)) opened))))
-       ,@body)))
-
-(ert-deftest rsr/agent-workflow-open-menu-on-session-row ()
+(ert-deftest rsr/agent-sessions-y-brings-an-inbox-item-in ()
+  "`y' on a session row sends the read line and turns the inbox row into an attachment."
   (rsr/agent-workflow-test--with-db
-    (let ((session (list :agent-session-id "thread-o1"))
-          (plans (file-name-as-directory (file-truename (make-temp-file "plans-" t))))
-          (code (file-name-as-directory (file-truename (make-temp-file "code-" t)))))
-      (rsr/agent-sessions--register-folder session "plans" plans)
-      (rsr/agent-sessions--register-folder session "code" code)
-      (cl-letf (((symbol-function 'rsr/agent-sessions--session-for-id)
-                 (lambda (_) session)))
-        (rsr/agent-workflow-test--at-section 'rsr/agent-session-row "t-o1"
-          (rsr/agent-workflow-test--recording-openers
-            (rsr/agent-workflow-open-folder "code")
-            (rsr/agent-workflow-open-folder "plans")
-            (should (equal (reverse opened)
-                           (list (list 'magit code) (list 'dired plans))))))))))
-
-(ert-deftest rsr/agent-workflow-open-folder-leaves-side-window ()
-  "From a side-window dashboard, the folder opens in the window beside it."
-  (rsr/agent-workflow-test--with-db
-    (let ((session (list :agent-session-id "thread-o2"))
-          (code (file-name-as-directory (file-truename (make-temp-file "code-" t))))
-          (main (selected-window))
-          side opened-in)
-      (save-window-excursion
-        (setq side (display-buffer-in-side-window
-                    (get-buffer-create " *agent-workflow-side-test*")
-                    '((side . left) (slot . 0))))
-        (select-window side)
-        (rsr/agent-sessions--register-folder session "code" code)
-        (cl-letf (((symbol-function 'rsr/agent-sessions--session-for-id)
-                   (lambda (_) session))
-                  ((symbol-function 'rsr/agent-jump--open-from) #'ignore)
-                  ((symbol-function 'magit-status)
-                   (lambda (&rest _) (setq opened-in (selected-window)))))
-          (rsr/agent-workflow-test--at-section 'rsr/agent-session-row "t-o2"
-            (rsr/agent-workflow-open-folder "code"))))
-      (should (eq opened-in main))
-      (should-not (eq opened-in side)))))
-
-(ert-deftest rsr/agent-workflow-open-menu-reads-one-key ()
-  (let (asked)
-    (cl-letf (((symbol-function 'read-char-choice)
-               (lambda (_prompt chars) (should (memq ?c chars)) ?c))
-              ((symbol-function 'rsr/agent-workflow-open-folder)
-               (lambda (kind) (setq asked kind))))
-      (rsr/agent-workflow-open-menu)
-      (should (equal asked "code")))))
-
-(ert-deftest rsr/agent-workflow-open-menu-t-goes-to-a-terminal ()
-  (let (asked)
-    (cl-letf (((symbol-function 'read-char-choice)
-               (lambda (_prompt chars) (should (memq ?t chars)) ?t))
-              ((symbol-function 'rsr/agent-jump--open-from)
-               (lambda (kind &rest _) (setq asked kind) t)))
-      (rsr/agent-workflow-open-menu)
-      (should (equal asked "terminal")))))
-
-(ert-deftest rsr/agent-workflow-open-terminal-says-when-there-is-none ()
-  (let (said)
-    (cl-letf (((symbol-function 'rsr/agent-jump--open-from) #'ignore)
-              ((symbol-function 'message)
-               (lambda (fmt &rest args) (setq said (apply #'format fmt args)))))
-      (rsr/agent-workflow-open-terminal)
-      (should (string-prefix-p "No terminal here" said)))))
-
-(ert-deftest rsr/agent-workflow-open-folder-takes-the-jump-first ()
-  "What the jump opens is all `O c' and `O p' do: no lookup, no assigning."
-  (let (asked)
-    (cl-letf (((symbol-function 'rsr/agent-jump--open-from)
-               (lambda (kind &rest _) (push kind asked) t))
-              ((symbol-function 'rsr/agent-workflow--folders-at-point)
-               (lambda (&rest _) (ert-fail "looked up")))
-              ((symbol-function 'rsr/agent-workflow-assign-folder)
-               (lambda (&rest _) (ert-fail "assigned"))))
-      (rsr/agent-workflow-open-folder "code")
-      (rsr/agent-workflow-open-folder "plans")
-      (should (equal '("code" "plan") (reverse asked))))))
-
-(ert-deftest rsr/agent-workflow-open-menu-on-headings-uses-their-directory ()
-  (let ((dir (file-name-as-directory (file-truename (make-temp-file "worktree-" t)))))
-    (let ((default-directory dir)) (call-process "git" nil nil nil "init" "-q"))
-    (rsr/agent-workflow-test--at-section 'rsr/agent-session-workspace (list :root dir)
-      (rsr/agent-workflow-test--recording-openers
-        (rsr/agent-workflow-open-folder "code")
-        (should (equal opened (list (list 'magit dir))))))))
-
-(ert-deftest rsr/agent-workflow-open-menu-on-headings-uses-sessions-folders ()
-  "A heading whose directory is a Plans folder, not a repo, opens what the
-sessions under it registered, and asks when there are several."
-  (rsr/agent-workflow-test--with-db
-    (let* ((heading-dir (file-name-as-directory (file-truename (make-temp-file "plans-cwd-" t))))
-           (a (list :agent-session-id "thread-h1"))
-           (b (list :agent-session-id "thread-h2"))
-           (plans-a (file-name-as-directory (file-truename (make-temp-file "plans-a-" t))))
-           (plans-b (file-name-as-directory (file-truename (make-temp-file "plans-b-" t))))
-           (code (file-name-as-directory (file-truename (make-temp-file "code-" t))))
-           (sessions `(("t-h1" . ,a) ("t-h2" . ,b)))
-           offered)
-      (rsr/agent-sessions--register-folder a "plans" plans-a)
-      (rsr/agent-sessions--register-folder a "code" code)
-      (rsr/agent-sessions--register-folder b "plans" plans-b)
-      (rsr/agent-sessions--register-folder b "code" code)
-      (cl-letf (((symbol-function 'rsr/agent-sessions--session-for-id)
-                 (lambda (id) (cdr (assoc id sessions))))
-                ((symbol-function 'completing-read)
-                 (lambda (_prompt collection &rest _)
-                   (setq offered (all-completions "" collection))
-                   plans-b)))
-        (rsr/agent-workflow-test--at-section 'rsr/agent-session-workspace
-            (list :root heading-dir)
-          (dolist (id '("t-h1" "t-h2"))
-            (let ((row (magit-section)))
-              (oset row type 'rsr/agent-session-row)
-              (oset row value id)
-              (oset section children (append (oref section children) (list row)))))
-          (rsr/agent-workflow-test--recording-openers
-            (rsr/agent-workflow-open-folder "code")
-            (rsr/agent-workflow-open-folder "plans")
-            (should (equal (sort offered #'string<)
-                           (sort (list plans-a plans-b) #'string<)))
-            (should (equal (reverse opened)
-                           (list (list 'magit code) (list 'dired plans-b))))))))))
-
-(ert-deftest rsr/agent-workflow-open-menu-unknown-folder-on-heading-only-messages ()
-  "A heading that is not a repo, with no session folders, opens nothing."
-  (let ((dir (file-name-as-directory (file-truename (make-temp-file "plans-cwd-" t)))))
-    (rsr/agent-workflow-test--with-db
-      (rsr/agent-workflow-test--at-section 'rsr/agent-session-worktree (list :path dir)
-        (rsr/agent-workflow-test--recording-openers
-          (cl-letf (((symbol-function 'completing-read)
-                     (lambda (&rest _) (error "Should not ask"))))
-            (rsr/agent-workflow-open-folder "code")
-            (rsr/agent-workflow-open-folder "plans"))
-          (should (= (length opened) 2))
-          (should (seq-every-p (lambda (e) (eq (car e) 'message)) opened)))))))
-
-(ert-deftest rsr/agent-workflow-open-menu-unknown-folder-assigns-then-opens ()
-  "A session with nothing registered asks for a folder, keeps it, opens it."
-  (rsr/agent-workflow-test--with-db
-    (let* ((session (list :agent-session-id "thread-o2" :dir "/tmp/"))
-           (root (file-name-as-directory (file-truename (make-temp-file "plans-root-" t))))
-           (task (expand-file-name "proj/task/" root))
-           (code (file-name-as-directory (file-truename (make-temp-file "code-" t))))
-           (rsr/agent-workflow-plans-directory root)
-           (projectile-known-projects (list (abbreviate-file-name code)))
-           (magit-repository-directories nil)
+    (let* ((w (rsr/agent-workspace--create "BringInWS"))
+           (buf (generate-new-buffer " *bring-in-buf*"))
+           (dashboard (generate-new-buffer " *bring-in-dash*"))
+           (file (file-truename (make-temp-file "bring-in-")))
            (rsr/agent-sessions (make-hash-table :test 'equal))
-           offered)
-      (make-directory task t)
-      (write-region "" nil (expand-file-name "plan.org" task))
-      (cl-letf (((symbol-function 'rsr/agent-sessions--session-for-id)
-                 (lambda (_) session))
-                ((symbol-function 'rsr/agent-sessions--refresh-if-visible) #'ignore)
-                ((symbol-function 'completing-read)
-                 (lambda (_prompt collection &rest _)
-                   (let ((names (all-completions "" collection)))
-                     (push names offered)
-                     (car names)))))
-        (rsr/agent-workflow-test--at-section 'rsr/agent-session-row "t-o2"
-          (rsr/agent-workflow-test--recording-openers
-            (rsr/agent-workflow-open-folder "code")
-            (rsr/agent-workflow-open-folder "plans")
-            (should (equal (reverse offered)
-                           (list (list (abbreviate-file-name code)
-                                       rsr/agent-workflow-type-path-choice)
-                                 (list "proj/task"
-                                       rsr/agent-workflow-type-path-choice))))
-            (should (equal (reverse opened)
-                           (list (list 'magit code) (list 'dired task))))
-            (should (equal (rsr/agent-sessions--session-folder-paths session "code")
-                           (list code)))
-            (should (equal (rsr/agent-sessions--session-folder-paths session "plans")
-                           (list task)))))))))
+           (session (list :buffer buf :agent-session-id "sid-y" :agent-type "claude"
+                          :status 'stopped))
+           (entry (list :id "ty" :title "Parent" :session session))
+           sent)
+      (unwind-protect
+          (progn
+            (puthash "ty" session rsr/agent-sessions)
+            (rsr/agent-workspace--member-set "sid-y" w)
+            (rsr/agent-attachments--attach
+             (rsr/agent-attachments--owner 'session "sid-y")
+             'file (concat "file:" file) "Findings" 'inbox)
+            (with-current-buffer dashboard
+              (rsr/agent-sessions-mode)
+              (let ((inhibit-read-only t))
+                (magit-insert-section (rsr/agent-sessions-root)
+                  (magit-insert-section (rsr/agent-session-workspace
+                                         (list :id w :name "BringInWS"))
+                    (magit-insert-heading "BringInWS\n")
+                    (magit-insert-section (rsr/agent-session-row "ty")
+                      (magit-insert-heading "Parent\n")))))
+              (goto-char (point-min))
+              (search-forward "Parent")
+              (beginning-of-line)
+              (cl-letf (((symbol-function 'rsr/agent-sessions--live-entries)
+                         (lambda () (list entry)))
+                        ((symbol-function 'rsr/agent-sessions--prompt-agent-p)
+                         (lambda (_) t))
+                        ((symbol-function 'rsr/agent-sessions--terminal-send)
+                         (lambda (b text) (setq sent (list b text))))
+                        ((symbol-function 'rsr/agent-sessions--refresh-if-visible) #'ignore))
+                (rsr/agent-sessions-bring-in)))
+            (should (eq (car sent) buf))
+            (should (equal (cadr sent) (format "Read %s (Findings)" file)))
+            (let ((owner (rsr/agent-attachments--owner 'session "sid-y")))
+              (should-not (rsr/agent-attachments--rows (list owner) nil 'inbox))
+              (should (= 1 (length (rsr/agent-attachments--rows
+                                    (list owner) nil 'attachment))))))
+        (mapc #'kill-buffer (list buf dashboard))
+        (delete-file file)))))
 
-(ert-deftest rsr/agent-workflow-open-menu-capital-assigns-even-when-known ()
-  "`C' adds another code folder; `P' makes another folder the plan, first,
-and the old one stays attached."
+(ert-deftest rsr/agent-sessions-y-on-a-folder-asks-which-agent ()
+  "`y' on a folder asks which live agent should read a folder inbox item."
   (rsr/agent-workflow-test--with-db
-    (let* ((session (list :agent-session-id "thread-o4"))
-           (a (file-name-as-directory (file-truename (make-temp-file "code-a-" t))))
-           (b (file-name-as-directory (file-truename (make-temp-file "code-b-" t))))
-           (old (file-name-as-directory (file-truename (make-temp-file "plans-old-" t))))
-           (new (file-name-as-directory (file-truename (make-temp-file "plans-new-" t))))
-           (keys (list ?C ?P))
-           (dirs (list b new)))
-      (rsr/agent-sessions--register-folder session "code" a)
-      (rsr/agent-sessions--register-folder session "plans" old)
-      (cl-letf (((symbol-function 'rsr/agent-sessions--session-for-id)
-                 (lambda (_) session))
-                ((symbol-function 'rsr/agent-sessions--refresh-if-visible) #'ignore)
-                ((symbol-function 'read-char-choice) (lambda (&rest _) (pop keys)))
-                ((symbol-function 'completing-read)
-                 (lambda (&rest _) rsr/agent-workflow-type-path-choice))
-                ((symbol-function 'read-directory-name) (lambda (&rest _) (pop dirs))))
-        (rsr/agent-workflow-test--at-section 'rsr/agent-session-row "t-o4"
-          (rsr/agent-workflow-test--recording-openers
-            (rsr/agent-workflow-open-menu)
-            (rsr/agent-workflow-open-menu)
-            (should (equal (reverse opened)
-                           (list (list 'magit b) (list 'dired new))))
-            (should (equal (rsr/agent-sessions--session-folder-paths session "code")
-                           (list a b)))
-            (should (equal (rsr/agent-sessions--session-folder-paths session "plans")
-                           (list new old)))))))))
-
-(ert-deftest rsr/agent-workflow-tasks-without-a-workspace ()
-  "A plans directory that does not exist yet lists no tasks."
-  (let ((rsr/agent-workflow-plans-directory
-         (expand-file-name "missing/" (make-temp-file "plans-" t))))
-    (should-not (rsr/agent-workflow--tasks))))
-
-(ert-deftest rsr/agent-workflow-assign-folder-refuses-a-heading ()
-  (rsr/agent-workflow-test--with-db
-    (rsr/agent-workflow-test--at-section 'rsr/agent-session-workspace (list :root "/tmp/")
-      (rsr/agent-workflow-test--recording-openers
-        (should-not (rsr/agent-workflow-assign-folder "code"))
-        (should (eq (car (car opened)) 'message))))))
-
-(ert-deftest rsr/agent-workflow-open-menu-asks-between-code-folders ()
-  "Two registered repositories: ask, open only the one chosen (Review focus 2)."
-  (rsr/agent-workflow-test--with-db
-    (let ((session (list :agent-session-id "thread-o3"))
-          (a (file-name-as-directory (file-truename (make-temp-file "code-a-" t))))
-          (b (file-name-as-directory (file-truename (make-temp-file "code-b-" t))))
-          offered)
-      (rsr/agent-sessions--register-folder session "code" a)
-      (rsr/agent-sessions--register-folder session "code" b)
-      (cl-letf (((symbol-function 'rsr/agent-sessions--session-for-id)
-                 (lambda (_) session))
-                ((symbol-function 'completing-read)
-                 (lambda (_prompt collection &rest _)
-                   (setq offered (all-completions "" collection))
-                   b)))
-        (rsr/agent-workflow-test--at-section 'rsr/agent-session-row "t-o3"
-          (rsr/agent-workflow-test--recording-openers
-            (rsr/agent-workflow-open-folder "code")
-            (should (equal (sort offered #'string<) (sort (list a b) #'string<)))
-            (should (equal opened (list (list 'magit b))))))))))
-
-(ert-deftest rsr/agent-workflow-O-is-bound-on-the-dashboard ()
-  (should (eq (lookup-key rsr/agent-sessions-mode-map (kbd "O"))
-              #'rsr/agent-workflow-open-menu)))
+    (let* ((w (rsr/agent-workspace--create "FolderBringWS"))
+           (f (rsr/agent-sessions--folder-create "Tasks" w))
+           (fid (plist-get f :id))
+           (buf (generate-new-buffer " *folder-y-buf*"))
+           (dashboard (generate-new-buffer " *folder-y-dash*"))
+           (file (file-truename (make-temp-file "folder-y-")))
+           (rsr/agent-sessions (make-hash-table :test 'equal))
+           (session (list :buffer buf :agent-session-id "sid-fy" :agent-type "claude"
+                          :status 'stopped))
+           (entry (list :id "tfy" :title "Worker" :session session))
+           asked sent)
+      (unwind-protect
+          (progn
+            (puthash "tfy" session rsr/agent-sessions)
+            (rsr/agent-workspace--member-set "sid-fy" w fid)
+            (rsr/agent-attachments--attach
+             (rsr/agent-attachments--owner 'folder fid)
+             'file (concat "file:" file) "from Old: summary" 'inbox)
+            (with-current-buffer dashboard
+              (rsr/agent-sessions-mode)
+              (let ((inhibit-read-only t))
+                (magit-insert-section (rsr/agent-sessions-root)
+                  (magit-insert-section (rsr/agent-session-workspace
+                                         (list :id w :name "FolderBringWS"))
+                    (magit-insert-heading "FolderBringWS\n")
+                    (magit-insert-section (rsr/agent-session-folder fid)
+                      (magit-insert-heading "Tasks\n")))))
+              (goto-char (point-min))
+              (search-forward "Tasks")
+              (beginning-of-line)
+              (cl-letf (((symbol-function 'rsr/agent-sessions--live-entries)
+                         (lambda () (list entry)))
+                        ((symbol-function 'rsr/agent-sessions--prompt-agent-p)
+                         (lambda (_) t))
+                        ((symbol-function 'completing-read)
+                         (lambda (prompt choices &rest _)
+                           (push prompt asked)
+                           (caar choices)))
+                        ((symbol-function 'rsr/agent-sessions--terminal-send)
+                         (lambda (b text) (setq sent (list b text))))
+                        ((symbol-function 'rsr/agent-sessions--refresh-if-visible) #'ignore))
+                (rsr/agent-sessions-bring-in)))
+            (should asked)
+            (should (eq (car sent) buf))
+            (should (string-match-p (regexp-quote file) (cadr sent)))
+            (should-not (rsr/agent-attachments--rows
+                         (list (rsr/agent-attachments--owner 'folder fid)) nil 'inbox))
+            (should (= 1 (length (rsr/agent-attachments--rows
+                                  (list (rsr/agent-attachments--owner 'session "sid-fy"))
+                                  nil 'attachment)))))
+        (mapc #'kill-buffer (list buf dashboard))
+        (delete-file file)))))
 
 ;;;; Launch keys (`C-c i w', dashboard `c' and `y')
 
@@ -498,9 +341,9 @@ and the old one stays attached."
   (should (eq (lookup-key rsr/agent-sessions-mode-map (kbd "c"))
               #'rsr/agent-workflow-child-menu))
   (should (eq (lookup-key rsr/agent-sessions-mode-map (kbd "y"))
-              #'rsr/agent-workflow-bring-in))
+              #'rsr/agent-sessions-bring-in))
   (should (eq (lookup-key rsr/agent-workflow-map (kbd "y"))
-              #'rsr/agent-workflow-bring-in)))
+              #'rsr/agent-sessions-bring-in)))
 
 (defmacro rsr/agent-workflow-test--with-menu-args (args &rest body)
   "Run BODY as if the workflow menu were open with ARGS."
@@ -619,30 +462,11 @@ and the old one stays attached."
                          #'string<)
                    '("I" "P" "R")))))
 
-(ert-deftest rsr/agent-workflow-bring-in-lists-only-finished-children ()
-  (let* ((session (list :agent-session-id "thread-y" :buffer 'buf))
-         (files (list (list :path "/t/artifacts/a/summary.md"
-                            :label "review-plan a: ready to bring in")
-                      (list :path "/t/artifacts/a/brief.md" :label "brief")
-                      (list :path "/t/artifacts/b/summary.md"
-                            :label "exploration b: ready to bring in")))
-         offered sent)
-    (cl-letf (((symbol-function 'rsr/agent-workflow--parent-session)
-               (lambda () (cons "term-y" session)))
-              ((symbol-function 'rsr/agent-sessions--session-files)
-               (lambda (s) (and (eq s session) files)))
-              ((symbol-function 'completing-read)
-               (lambda (_prompt collection &rest _)
-                 (setq offered (all-completions "" collection))
-                 (car offered)))
-              ((symbol-function 'rsr/agent-sessions--terminal-send)
-               (lambda (buf text) (setq sent (list buf text)))))
-      (call-interactively #'rsr/agent-workflow-bring-in))
-    (should (= (length offered) 2))
-    (should-not (seq-find (lambda (c) (string-match-p "brief" c)) offered))
-    (should (eq (car sent) 'buf))
-    (should (string-match-p "bring in" (cadr sent)))
-    (should (string-match-p "summary\\.md" (cadr sent)))))
+(ert-deftest rsr/agent-workflow-tasks-without-a-workspace ()
+  "A plans directory that does not exist yet lists no tasks."
+  (let ((rsr/agent-workflow-plans-directory
+         (expand-file-name "missing/" (make-temp-file "plans-" t))))
+    (should-not (rsr/agent-workflow--tasks))))
 
 (ert-deftest rsr/agent-workflow-launch-argv ()
   (should (equal (rsr/agent-workflow--launch-argv
@@ -770,12 +594,7 @@ The fake gets the real arguments, so `$6' is the result file.  BODY sees
       (pcase-let ((`(,s ,path ,label) (car shared)))
         (should (eq s session))
         (should (equal path (expand-file-name "summary.md" dir)))
-        (should (equal label "human-review plan.org: ready to bring in")))
-      ;; `y' lists it like a finished child.
-      (cl-letf (((symbol-function 'rsr/agent-sessions--session-files)
-                 (lambda (_) (list (list :path (nth 1 (car shared))
-                                         :label (nth 2 (car shared)))))))
-        (should (rsr/agent-workflow--finished-children session))))))
+        (should (equal label "human-review plan.org: ready to bring in"))))))
 
 (ert-deftest rsr/agent-workflow-annotate-approval-is-recorded ()
   (rsr/agent-workflow-test--with-plannotator
