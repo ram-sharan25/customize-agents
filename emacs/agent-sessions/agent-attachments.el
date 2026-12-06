@@ -1607,9 +1607,7 @@ the same kind and target.  Derived rows are attachments, so none come with the
 (defun rsr/agent-attachments--preview (row)
   "Preview attachment ROW by its kind's :preview slot, without visiting."
   (when row
-    (let* ((kind (rsr/agent-attachments--kind (plist-get row :kind)))
-           (fn (or (plist-get kind :preview)
-                   #'rsr/agent-attachments--preview-target)))
+    (when-let ((fn (plist-get (rsr/agent-attachments--kind (plist-get row :kind)) :preview)))
       (funcall fn row))))
 
 (defun rsr/agent-attachments--select-row (prompt rows category &optional commands)

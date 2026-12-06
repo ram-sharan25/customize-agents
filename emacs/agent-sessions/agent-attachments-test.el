@@ -1688,7 +1688,10 @@ CHOOSE takes the candidates and may select one or invoke a prompt-local key."
                 rsr/agent-attachments-kinds))
          (row '(:kind custom :target "custom:1" :label "C")))
     (rsr/agent-attachments--preview row)
-    (should (equal seen (list row)))))
+    (should (equal seen (list row))))
+  (cl-letf (((symbol-function 'rsr/agent-attachments--preview-target)
+             (lambda (_) (ert-fail "unknown kind fell back to target preview"))))
+    (rsr/agent-attachments--preview '(:kind retired :target "file:/tmp/ignored" :label "Old"))))
 
 (ert-deftest rsr/agent-attachments-picker-keeps-the-dashboard-visible-during-pane-preview ()
   (let ((dashboard (generate-new-buffer " *preview-dashboard*"))
