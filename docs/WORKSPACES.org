@@ -114,7 +114,7 @@ Use Embark (=C-.= if bound to =embark-act=) on a candidate:
 | =w= | Copy the stored target |
 | ~=~ | Diff the latest two submitted versions; =C-u= before the action chooses a version or a chain of diffs |
 
-Use =embark-act-all= (=C-. A= with Embark's default action map) then =k=, =m=, or =l= to remove, move, or relabel all filtered matches with one confirmation. A move asks for one destination; relabel applies one label to the batch. Derived repository and member rows cannot be edited, so narrow the matches to stored rows first.
+Use =embark-act-all= (=C-. A= with Embark's default action map) then =k=, =m=, or =l= to remove, move, or relabel all filtered matches. Remove confirms once; move asks for one destination and relabel for one label, with no extra confirmation beyond Embark's own setting. The action skips derived repository and member rows and reports how many it skipped.
 
 In history (=C-c s h=), the prompt shows =NAME (history) ›=. Embark =a= attaches the item again, =w= copies, and ~=~ diffs. =C-c D= clears history for the name after asking. History candidates show their former owner and the date the workspace ended; =emacs-share history= also lists empty historical folders.
 

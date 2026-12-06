@@ -107,7 +107,7 @@ With Embark, press =C-.= (or your binding for =embark-act=) on a candidate:
 | =w= | Copy the target. |
 | ~=~ | Diff the latest two submitted versions (no git needed) and mark the item read when the diff opens. Press =C-u= before the action key to choose a version or diff each version against the next. |
 
-For an entire filtered list, use =M-x embark-act-all= (or =C-. A=), then =k= to remove, =m= to move to one owner, or =l= to apply one label. You confirm once for the batch; narrow to stored attachments or inbox items first, since derived rows cannot be changed.
+For an entire filtered list, use =M-x embark-act-all= (or =C-. A=), then =k= to remove, =m= to move to one owner, or =l= to apply one label. Remove asks for confirmation once. Move asks for one destination and relabel for one label (and Embark can also ask before any batch). Derived rows are skipped and counted.
 
 * Workspace history
 

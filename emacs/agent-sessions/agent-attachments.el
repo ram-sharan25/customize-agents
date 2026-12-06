@@ -1727,14 +1727,18 @@ when none match.  CATEGORY optionally limits rows to `attachment' or `inbox'."
     (apply run args)))
 
 (defun rsr/agent-attachments--editable-rows (target)
-  "Resolve one TARGET or a list of targets, rejecting non-editable rows."
-  (seq-uniq
-   (mapcar (lambda (item)
-             (let ((row (rsr/agent-attachments--editable-row item)))
-               (unless (plist-get row :id) (user-error "No stored attachment here"))
-               row))
-           (if (and (consp target) (not (keywordp (car target)))) target (list target)))
-   (lambda (left right) (eql (plist-get left :id) (plist-get right :id)))))
+  "Resolve TARGET or a list of targets, skipping derived rows in batches."
+  (let* ((batch (and (consp target) (not (keywordp (car target)))))
+         (rows (if batch (mapcar #'rsr/agent-attachments--action-row target)
+                 (list (rsr/agent-attachments--editable-row target))))
+         (stored (seq-remove (lambda (row) (plist-get row :derived)) rows))
+         (skipped (- (length rows) (length stored))))
+    (when (> skipped 0)
+      (funcall (if stored #'message #'user-error)
+               "Skipped %d derived row%s" skipped (if (= skipped 1) "" "s")))
+    (dolist (row stored)
+      (unless (plist-get row :id) (user-error "No stored attachment here")))
+    (seq-uniq stored (lambda (left right) (eql (plist-get left :id) (plist-get right :id))))))
 
 (defun rsr/agent-attachments--edit-batch-p (rows)
   (or rsr/agent-attachments--embark-batch (cdr rows)))
@@ -1786,13 +1790,12 @@ Inbox items are dismissed.  Nothing a row points at is touched."
 (defun rsr/agent-attachments-relabel (target)
   "Set one label on attachment TARGET or all targets in a batch."
   (let* ((rows (rsr/agent-attachments--editable-rows target))
-         (batch (rsr/agent-attachments--edit-batch-p rows)))
-    (when (or (not batch) (rsr/agent-attachments--confirm-edit (format "Relabel %d attachments? " (length rows))))
-      (let ((label (string-trim (read-string "Label: " (unless batch (plist-get (car rows) :label))))))
-        (rsr/agent-attachments--edit-rows
-         rows (lambda (db row)
-                (rsr/agent-attachments--set (plist-get row :id) 'label
-                                            (unless (string-empty-p label) label) db)))))))
+         (label (string-trim (read-string "Label: " (unless (rsr/agent-attachments--edit-batch-p rows)
+                                                    (plist-get (car rows) :label))))))
+    (rsr/agent-attachments--edit-rows
+     rows (lambda (db row)
+            (rsr/agent-attachments--set (plist-get row :id) 'label
+                                        (unless (string-empty-p label) label) db)))))
 
 (defun rsr/agent-attachments-rekind (target)
   "Change the kind of attachment TARGET."
@@ -1805,12 +1808,10 @@ Inbox items are dismissed.  Nothing a row points at is touched."
 
 (defun rsr/agent-attachments-move-row (target)
   "Move attachment TARGET or a batch to one workspace, folder or agent."
-  (let* ((rows (rsr/agent-attachments--editable-rows target))
-         (batch (rsr/agent-attachments--edit-batch-p rows)))
-    (when (or (not batch) (rsr/agent-attachments--confirm-edit (format "Move %d attachments? " (length rows))))
-      (when-let ((owner (rsr/agent-attachments--read-owner (rsr/agent-attachments--row-owner (car rows)))))
-        (rsr/agent-attachments--move-many (mapcar (lambda (row) (plist-get row :id)) rows) owner)
-        (rsr/agent-sessions--refresh-if-visible)))))
+  (when-let* ((rows (rsr/agent-attachments--editable-rows target))
+              (owner (rsr/agent-attachments--read-owner (rsr/agent-attachments--row-owner (car rows)))))
+    (rsr/agent-attachments--move-many (mapcar (lambda (row) (plist-get row :id)) rows) owner)
+    (rsr/agent-sessions--refresh-if-visible)))
 
 (defun rsr/agent-attachments-copy-target (target)
   "Copy the stored target of attachment TARGET to the kill ring."

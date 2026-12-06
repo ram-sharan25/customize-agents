@@ -1531,7 +1531,9 @@ rows. Each group sorts stably by unread, then existing `attachments.visited_at`
 are local to the breadcrumb prompt, even with no candidates. Optional Embark
 actions receive the row via a candidate property, not by parsing a label.
 `k`, `m`, and `l` are Embark multi-target actions; all editing is validated
-and written in a single SQLite transaction with one confirmation and refresh.
+and written in a single SQLite transaction with one refresh. Remove confirms
+once; move and relabel only ask for their shared destination or label (apart
+from Embark's own optional confirmation). Derived rows are skipped in a batch.
 
 **One completion layer.** `rsr/agent-sessions--pick` provides the same
 category, grouping, affixation and identity sorting to Consult and stock
