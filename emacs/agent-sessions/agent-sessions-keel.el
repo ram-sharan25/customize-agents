@@ -404,7 +404,32 @@ dropped here, as they are scheduled."
         (when rsr/agent-keel--id
           (ignore-errors (rsr/agent-keel--mark-ended rsr/agent-keel--id)))
         (when ghostel--pty-out-function (ghostel-end-terminal))
-        (rsr/agent-sessions--refresh-if-visible))))
+        (rsr/agent-sessions--refresh-if-visible)
+        ;; The frame carries the status only: whether a kill caused it is the
+        ;; owner's to say, once this frame is handled.
+        (run-at-time 0 nil #'rsr/agent-keel--end-if-killed buf))))
+
+(defun rsr/agent-keel--end-if-killed (buf &optional info)
+  "End pane BUF's row and buffer when its terminal was ended by an explicit kill.
+That is `keel kill ID' (the owner reports the terminal as `killed') or
+`keel kill --forget ID' (the terminal has left the owner's table), run from
+any shell: the same confirmed end as `k' and `emacs-agent kill', through
+`rsr/agent-sessions-end-terminal'.  An exit, a signal from elsewhere and a
+crash end nothing here, and neither does an owner that does not answer or that
+predates the field: the row stays, stopped, until `k'.  INFO is the owner's
+`list' entry for the terminal when the caller has it."
+  (when (and (buffer-live-p buf) (rsr/agent-keel-pane-p buf)
+             (or info (integerp (buffer-local-value 'rsr/agent-keel--exit buf)))
+             (not (buffer-local-value 'rsr/agent-sessions--ending buf)))
+    (let* ((owner-id (buffer-local-value 'rsr/agent-keel--id buf))
+           (reply (and (not info)
+                       (ignore-errors (rsr/agent-keel--call '((op . "list"))))))
+           (info (or info
+                     (seq-find (lambda (tm) (equal (alist-get 'id tm) owner-id))
+                               (alist-get 'terminals reply)))))
+      (when (and (or info reply) (or (null info) (eq (alist-get 'killed info) t)))
+        (when-let* ((reason (rsr/agent-sessions-end-terminal buf)))
+          (message "keel: %s was killed but could not be ended: %s" owner-id reason))))))
 
 (defun rsr/agent-keel--filter (proc chunk)
   "Read the owner's reply line, then its frames, from CHUNK for PROC's pane."
@@ -998,7 +1023,10 @@ to it.  Nothing escapes: an unreachable owner is nil."
                     (when-let* ((title (alist-get 'title info)))
                       (setq-local rsr/agent-session-title title))
                     (rsr/agent-keel--reconnect buf)
-                    (rsr/agent-keel--record buf info))
+                    (rsr/agent-keel--record buf info)
+                    ;; A kill whose frame this pane missed.
+                    (when (eq (alist-get 'killed info) t)
+                      (run-at-time 0 nil #'rsr/agent-keel--end-if-killed buf info)))
                 (push info orphans)))
             ;; Only `rsr/agent-keel-adopt-all' takes another live Emacs's.
             (rsr/agent-keel--take-up (nreverse orphans) t))

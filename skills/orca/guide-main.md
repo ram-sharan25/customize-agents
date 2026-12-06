@@ -345,9 +345,11 @@ than repeating the claim.
   So a worker may have been redirected by them without telling you — if a report
   contradicts your brief, believe the report.
 - When you are finished with a worker, end it with `emacs-agent kill` (below),
-  never with `keel kill`: that ends only the process and leaves the terminal
-  buffer, the dashboard row and an ended keel record behind, and the human ends
-  up killing them by hand.
+  not `keel kill`: `emacs-agent kill` checks the worker first and always ends
+  the terminal buffer, the dashboard row and the keel record with the process.
+  A plain `keel kill ID` only ends them too when the owner is a keel that
+  reports kills (see the design notes); an older one ends the process alone and
+  leaves a stopped row for the human to clear by hand.
 
 ## Ending workers
 

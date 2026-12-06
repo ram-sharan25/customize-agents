@@ -630,6 +630,24 @@ caller share it; a second implementation would drift from what `k` does. One
 case it refuses: an unreachable owner, where the hook can only detach and the
 terminal would go on running under a pane that is gone.
 
+**A plain `keel kill` takes the same road, because keel now says it was a kill.**
+The exit status cannot: `keel kill` gives 129 (`SIGHUP`) or, when the program
+ignores it, 137, and so does a `kill -HUP` or `kill -9` from anywhere else, and
+the `x` frame carries the status alone. So the owner marks the terminal before
+it signals and reports `"killed": true` in `list` (and its `.meta` file), left
+out for an exit, a crash and a kill of an ended terminal. On an `x` frame
+(deferred by a zero timer, since the frame is handled inside the process filter)
+and in the sync, `rsr/agent-keel--end-if-killed` asks `list` and, for a killed
+terminal, calls the one teardown above. Only a confirmed end removes
+membership, and an explicit kill is one; an exit or crash still leaves the
+stopped row until `k`. Two readings go with it: a terminal missing from the
+table right after its `x` was forgotten (`keel kill --forget`, which is as
+explicit and leaves no record to ask), and a missing field means not killed, so
+an owner that predates the change ends nothing, and an Emacs that predates it
+ignores the field. `rsr/agent-sessions--ending` marks a buffer already being
+ended, so the owner's report of the kill `k` or `emacs-agent kill` caused ends
+nothing twice.
+
 The checks are about what the coordinator could lose, not about who may kill.
 A worker that has not sent `done` and has a dirty worktree is refused, because
 its edits are the one thing nothing can bring back; a clean tree or a `done` is

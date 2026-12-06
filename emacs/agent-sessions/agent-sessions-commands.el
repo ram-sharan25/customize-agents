@@ -95,7 +95,12 @@ and its member, any other terminal its member).  The kill asks whether to
 end the terminal too only when ASK is non-nil: `k' asks, an agent's kill does
 not.  Return non-nil when the buffer went."
   (let ((kill-buffer-query-functions (and ask kill-buffer-query-functions)))
-    (kill-buffer buf)))
+    (when (buffer-live-p buf)
+      (with-current-buffer buf (setq rsr/agent-sessions--ending t)))
+    (or (kill-buffer buf)
+        ;; Declined: it lives on, and its next end is its own.
+        (and (buffer-live-p buf)
+             (with-current-buffer buf (setq rsr/agent-sessions--ending nil))))))
 
 (defun rsr/agent-sessions-end-terminal (buf)
   "End the terminal in BUF as `k' does, without asking.
