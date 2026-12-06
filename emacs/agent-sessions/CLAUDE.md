@@ -1288,16 +1288,16 @@ ends the review.
 
 `agent-jump.el` holds the two keymaps and their commands: `rsr/agent-jump-map`
 (`C-c s`) and `rsr/agent-jump-all-map` (`C-c S`). It stores, recognises and
-opens nothing itself: every command is a few lines over `agent-attachments.el`
-(the store, the registry, the pickers, the list) and `agent-workspace.el`. The
+opens nothing itself: it calls `agent-search.el` for finding, `agent-attachments.el`
+for the store, kind pickers and openers, and `agent-workspace.el` for the workspace. The
 rule of the keys: **lowercase finds, uppercase attaches one of that kind here,
 `l` attaches the thing at point, `s` switches workspace.**
 
 | key | does |
 |---|---|
-| `p c w a t g n i r f o` | find that kind at the level at point and below: one opens, several show the picker, none offers to attach one. `C-u` looks at the whole current workspace. |
-| `SPC`, `e` | the attachment picker at the level; use Embark to edit |
-| `b` | the inbox picker |
+| `p c w a t g n i r f o` | find that kind at the level at point and below: one attachment opens directly (inbox items don't count); otherwise the line starts with `LEVEL › @kind ` |
+| `SPC`, `e` | search from `LEVEL › `; use Embark to edit |
+| `b` | search from `LEVEL › @inbox ` |
 | `P C W A G N I R F O` | attach one of that kind to the level at point, by its picker (`A` an agent or a shell; `C-u` asks the owner first) |
 | `l` | attach the thing at point; always asks the owner, the level at point preselected |
 | `s` | switch workspace; a new name creates one |
@@ -1307,10 +1307,10 @@ rule of the keys: **lowercase finds, uppercase attaches one of that kind here,
 | `v` | working-view picker of agents and terminals (`C-u` opens the working-view sidebar) |
 | `T` | a new shell, at the checkout's root, in the workspace and folder at point |
 
-`C-c S` is the find letters (and `SPC`) at the current workspace. A key press in
-a terminal finds only what is attached at that agent and below it: what its
-folder and workspace hold is one `C-c ^` up in the picker, or `C-u` away. With no
-workspace alive every key offers to create one. `C-b s` in a keel pane is the
+`C-u` before a find key, or `C-c S` followed by the same key, starts at the
+current workspace. A find in a terminal starts at that session: `C-c ^` in the
+box goes up to its parent, and `C-u` before the find starts at the workspace.
+With no workspace alive these keys offer to create one. `C-b s` in a keel pane is the
 same workspace switch, and `C-b f` the sessionizer: a live workspace by name
 (switch, its screen restored) or a known project (the repository's workspace,
 made with its name and a shell when there is none; a project outside git is
@@ -1319,11 +1319,11 @@ refused).
 **Attaching names the find key.** After `P` the message says "Attached plan to
 agent A1 in folder F in workspace W; C-c s p opens it", the key being the kind's
 own letter, and attaching what is already there says so instead of adding it
-again. A find looks down from the level at point, so when the owner chosen is
-above that level the message says "C-u C-c s p opens it", and when it is in
-another workspace it says so and names no key. (A find does not fall back to a
-level above, so a new repository workspace's first shell answers `C-c s c` with
-the offer to attach, not the home codebase one `C-u` away.)
+again. A find looks down from the level at point, so when the owner is elsewhere
+in the current workspace the message says "C-u C-c s p opens it". When neither
+scope reaches the owner, it says "it is in another workspace" and names no key.
+A new repository workspace's first shell answers `C-c s c` with `@codebase` at
+the shell level, not the home codebase one `C-u` away.
 
 **Moving the terminal in view follows it.** `rsr/agent-workspace-move` lands on the
 destination (`--land`, no screen restored) when the selected window shows the
@@ -1610,17 +1610,27 @@ Every list and find goes through it; `k`, `l`, `K` and `m` on a derived row
 refuse, and opening one stamps nothing; a member row opens as an attachment of
 its agent or shell does, showing just that terminal.
 
-**Choosing an existing row uses standard completion.** `rsr/agent-attachments-list`
-collects the level and its descendants once. A kind find skips the inbox and
-opens a sole match directly, offers to attach when empty, or reads a match.
-`SPC` / `e` and `b` always read. `--select-row` groups Inbox first, then kinds
-in registry order. Each group sorts stably by unread, then existing
-`attachments.visited_at` (stamped only by a real open); no schema addition was
-needed. `C-c ^` and `C-c +` are local to the breadcrumb prompt, even with no
-candidates. A kind or inbox find ends the breadcrumb with its group title. Optional Embark
-actions receive the row via a candidate property, not by parsing a label.
-`k`, `m`, and `l` are Embark multi-target actions; all editing is validated
-and written in a single SQLite transaction with one refresh. Remove confirms
+**Workspace search uses standard completion.** `rsr/agent-search` puts the
+level path, `@` filters, then search text on one line. For example,
+`W › F › @plan report` matches `report` against plans in that folder and below,
+including hidden target and owner text. Multiple kinds match any of those kinds;
+`@inbox`, `@unread` and `@here` restrict them further. The user's styles get
+fuzzy matching in this prompt when `rsr/agent-attachments-fuzzy` is on.
+
+`TAB` completes a level or filter, and `TAB` or `/` enters a child level (type
+`/` after a uniquely matching level name). `DEL` just after a level or filter
+removes it; `M-DEL` removes the preceding piece or search word. `C-c ^` goes
+up, past the workspace to `all ›`; `C-c .` toggles `@here`; `C-c k LETTER`
+toggles a kind; `C-c DEL` clears filters; `C-c +` attaches at the settled
+level even with no matching rows. `RET` enters a folder, switches to a
+workspace, jumps to an agent or shell, or opens the selected attachment.
+
+Child levels are under Go to, then Inbox and the kinds in registry order. Each
+attachment group sorts by unread, then most recently opened. Search keeps the
+`agent-attachment` completion category; Embark actions receive the row via a
+candidate property, not by parsing a label. `k`, `m`, and `l` are Embark
+multi-target actions; all editing is validated and written in a single SQLite
+transaction with one refresh. Remove confirms
 once; move and relabel only ask for their shared destination or label (apart
 from Embark's own optional confirmation). Derived rows are skipped in a batch.
 
@@ -1641,19 +1651,19 @@ narrows via `w` (unfiled), `f` (filed), `s` (agents), and `t` (terminals), then
 its original formatting and height. Workspace rows share marker formatting with the
 dashboard; unread choices preserve `used_seq` order and the current workspace
 is last. Empty input chooses the first switch candidate without pinning a
-default. Live/history attachments, the working-view picker, and both workspace
-pickers can opt into
-Vertico-posframe; `agent-attachment-choice` is separate for the ordinary
-minibuffer prompts to choose what or where to attach. The repo does not manage
-the popup.
+default. Workspace search, attachment history, the working-view picker, and
+both workspace pickers can opt into Vertico-posframe. `agent-attachment-choice`
+is separate for the ordinary minibuffer prompts to choose what or where to
+attach. The repo does not manage the popup.
 
 **Previews are not visits.** `rsr/agent-sessions--pick` takes one optional
 `:preview (MODE . FN)` argument, where `MODE` is `auto` (Consult's default
-preview key, used by attachment and history pickers) or `on-demand` (`M-.`,
-used by workspace switch, the sessionizer, and the working-view picker), and `FN` displays the looked-up
-value using `rsr/agent-sessions--preview-file` for temporary file buffers.
+preview key, used by attachment history) or `on-demand` (`M-.`, used by
+workspace switch, the sessionizer, and the working-view picker). `FN` displays
+the looked-up value using `rsr/agent-sessions--preview-file` for temporary file
+buffers. Workspace search uses the same preview state and previews on move.
 `rsr/agent-sessions-picker-preview` (boolean, default `t`) toggles preview
-globally; when `nil` or when Consult is not loaded, `:preview` does nothing.
+globally; when `nil` or when Consult is not loaded, there is no preview.
 Consult state shows existing panes or temporary local file buffers, and
 workspace preview reads its saved state at most once per prompt without calling
 switch, arrival, or save code. While a preview is on screen,
@@ -1666,8 +1676,9 @@ abort. While a preview is displayed, `rsr/agent-keel--resize` also ignores the
 preview geometry so it cannot send a PTY resize to a live agent.
 
 **History is a separate completion category.** `rsr/agent-attachments-history`
-uses `agent-attachment-history`: rows of ended workspaces with the selected
-name, with newest ended workspace breaking unread and visit-time ties. Embark `a` reattaches a row to
+uses `--select-row` with `agent-attachment-history`: rows of ended workspaces
+with the selected name, with newest ended workspace breaking unread and
+visit-time ties. Embark `a` reattaches a row to
 the current workspace without removing the history row. `C-c D` asks before
 clearing the ended workspaces of that name, their folders and rows. The history
 picker omits actions that edit live attachments. `emacs-share history` is still

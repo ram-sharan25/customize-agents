@@ -63,20 +63,20 @@ Level at point: inside an agent or terminal window, that session; on a dashboard
 | Key                   | Does                                                                                                 |
 |-----------------------+------------------------------------------------------------------------------------------------------|
 | =s=                   | Switch workspace: pick a live name to switch, or type a new name to create one                       |
-| =p c w a t g n i r o f= | Find that kind at the level at point: one opens, several show a picker, none offers to attach one |
-| =SPC=                 | Pick from everything attached at that level and below, grouped by kind |
-| =b=                   | Pick from the inbox only |
+| =p c w a t g n i r f o= | Find that kind here and below. One attachment opens directly (inbox items don't count); otherwise the search starts with its filter, e.g. =@plan= |
+| =SPC=                 | Search here and below, starting with just the level path |
+| =b=                   | Search with =@inbox= filled in |
 | =P C W A G N I R O F= | Attach one of that kind here using its picker (=A= lists both agents and shells). With =C-u=, pick the owner first |
 | =l=                   | Attach the thing at point (an agent or shell, a heading, a file, a URL) to an owner. It always asks for the owner, workspace, then folder, then agent, with the level at point preselected; it needs no =C-u= |
-| =e=                   | Same picker as =SPC=; use Embark to edit the selected row |
+| =e=                   | Same search as =SPC=; use Embark to edit an attachment row |
 | =T=                   | Open a new terminal here                                                                             |
 | =m=                   | Move the agent or terminal at point to another workspace and folder                                  |
 | =h=                   | Open the current workspace's history                                                                 |
 | =d=                   | Open the full dashboard                                                                              |
 | =v=                   | Pick an agent or terminal in the working view (=C-u v= opens the working-view sidebar)               |
-| =C-u= + find          | Start the find or list at the current workspace instead of the level at point (the list keys =SPC= and =b= too) |
+| =C-u= + find          | Start at the current workspace instead of the level at point |
 
-=C-c S= binds the find letters (=p c w a t g n i r o f=) directly at the current workspace level.
+=C-c S= starts the same searches (=SPC=, =e=, =b= and the kind letters) directly at the current workspace.
 
 ** =C-b= keys (keel panes)
 
@@ -102,9 +102,13 @@ Every key in =rsr/agent-sessions-mode-map= works identically in both =*Agent Ses
 
 Workspace heading markers (=rsr/agent-sessions--insert-workspace=): =● = on the current workspace, = [view]= on workspaces in the working view, = != when any row needs attention, = ✉N= for unread inbox items across the workspace, its folders, and its members. Unfiled rows appear directly under the workspace without a heading; empty real folders are shown dimmed as =(0)=; sessions in a repository other than the workspace's home prefix their repo name (=@repo:branch=).
 
-** Attachment picker
+** Attachment search
 
-=RET= opens, =C-g= cancels, =C-c ^= goes up an owner level, and =C-c += attaches something at this level. The prompt shows the level path (workspace › folder › member ›), and each group orders unread first, then most recently opened. With Consult, type a kind letter and then =SPC= to narrow (e.g. =w SPC= for worktrees, =b SPC= for Inbox); =DEL= on empty input widens. Without Consult, the same candidates go through ordinary =completing-read=.
+The search line starts with the level path, then =@= filters, then the words to match. For example, =W › F › @plan report= finds plans matching =report= in folder F and below. The words can match a label, target path, kind or owner name. Type a filter such as =@plan=, or use its find letter (=@p=); =TAB= finishes the filter. Several kinds mean any of those kinds; =@inbox=, =@unread= and =@here= restrict the matches further. =@here= leaves out attachments below the current level.
+
+The /Go to/ group shows child levels: workspaces under =all ›=, then folders and members where they belong. Use =TAB= or =/= to enter a child, or type its name and use =TAB= to complete it or =/= to enter a unique match. =DEL= just after a level or filter removes it; =M-DEL= removes the preceding level, filter or search word. =C-c ^= goes up a level, =C-c .= toggles =@here=, =C-c k p= toggles =@plan= (use the letter of the kind you want), and =C-c DEL= clears all filters. =C-c += attaches at the current level, even when nothing matches.
+
+=RET= switches to a workspace, enters a folder, jumps to an agent or shell, or opens an attachment, depending on the row; =C-g= cancels. After /Go to/, Inbox comes first, then the groups by kind. Each group orders unread first, then most recently opened.
 
 Use Embark (=C-.= if bound to =embark-act=) on a candidate:
 
