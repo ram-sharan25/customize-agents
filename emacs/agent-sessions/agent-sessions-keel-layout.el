@@ -34,6 +34,7 @@
 (declare-function rsr/agent-workspace--switch-to "agent-workspace" (id))
 (declare-function rsr/agent-workspace--by-name "agent-workspace" (name))
 (declare-function rsr/agent-workspace--live "agent-workspace" ())
+(declare-function rsr/agent-workspace--pick "agent-workspace" (prompt category live &optional projects default))
 (defvar rsr/agent-workspace--landing-override)
 (defvar rsr/agent-workspace-current nil)
 (defvar rsr/agent-workspace--replace-key nil)
@@ -663,11 +664,6 @@ Projectile is never loaded."
                        (append (and (require 'magit-repos nil t) (magit-list-repos))
                                (bound-and-true-p projectile-known-projects)))))
 
-(defun rsr/agent-keel--sessionizer-candidates ()
-  "The sessionizer's choices: each live workspace by name, then each known project."
-  (append (mapcar (lambda (w) (concat "workspace " (plist-get w :name))) (rsr/agent-workspace--live))
-          (mapcar (lambda (p) (concat "project " p)) (rsr/agent-keel--known-projects))))
-
 (defun rsr/agent-keel-sessionizer ()
   "Switch to a workspace, or start one from a project checkout.
 The choices are the live workspaces by name and the known projects.  A
@@ -675,8 +671,9 @@ workspace is switched to, its saved screen restored; a project is that
 repository's workspace (a linked worktree resolves to its main checkout), made
 when there is none, with a shell in it."
   (interactive)
-  (let ((pick (completing-read "Workspace or project: "
-                               (rsr/agent-keel--sessionizer-candidates) nil t)))
+  (let ((pick (rsr/agent-workspace--pick "Workspace or project › " 'agent-sessionizer
+                                         (rsr/agent-workspace--live)
+                                         (rsr/agent-keel--known-projects))))
     (cond ((string-prefix-p "workspace " pick)
            (if-let ((workspace (rsr/agent-workspace--by-name (substring pick (length "workspace ")))))
                (rsr/agent-workspace--switch-to (plist-get workspace :id))

@@ -6,10 +6,13 @@
 (require 'magit-section)
 (require 'agent-sessions-db)
 (require 'agent-sessions-store)
+(require 'agent-sessions-picker)
 (require 'agent-sessions-keel-layout)
 
 (declare-function rsr/agent-sessions--create-terminal "agent-sessions-commands")
 (declare-function rsr/agent-sessions--session-for-id "agent-sessions-terminals")
+(declare-function rsr/agent-sessions--workspace-picker-summaries "agent-sessions-render" (workspaces))
+(declare-function rsr/agent-sessions--icon "agent-sessions-render" (kind &optional file))
 (declare-function rsr/agent-keel--record "agent-sessions-keel")
 (declare-function rsr/agent-attachments--owner "agent-attachments")
 (declare-function rsr/agent-attachments--pass-up "agent-attachments")
@@ -237,8 +240,9 @@ Deferred window hooks must not treat that selection as a direct landing.")
          (concat "file:" file)
        name))))
 
-(defun rsr/agent-workspace--screen-restore (state &optional frame)
-  "Restore STATE in FRAME, reopening existing files; skip missing buffers."
+(defun rsr/agent-workspace--screen-restore (state &optional frame preview-file)
+  "Restore STATE in FRAME, reopening existing files; skip missing buffers.
+PREVIEW-FILE, when supplied, resolves file names to temporary preview buffers."
   (let ((rsr/agent-workspace--restoring t))
     (rsr/agent-keel--state-put
      (rsr/agent-keel--state-rename
@@ -246,8 +250,9 @@ Deferred window hooks must not treat that selection as a direct landing.")
       (lambda (name)
         (if-let* (((string-prefix-p "file:" name))
                   (file (substring name 5))
-                  ((file-exists-p file))
-                  (buf (condition-case nil (find-file-noselect file) (file-error nil))))
+                  (buf (if preview-file (funcall preview-file file)
+                         (and (file-exists-p file)
+                              (condition-case nil (find-file-noselect file) (file-error nil))))))
             (buffer-name buf)
           name)))
      (frame-root-window frame))))
@@ -542,14 +547,72 @@ running Emacs holds it."
     (rsr/agent-sessions--refresh-if-visible))
   id)
 
+(defun rsr/agent-workspace--picker-icon (kind fallback)
+  (let ((icon (rsr/agent-sessions--icon kind)))
+    (if (string-empty-p icon) fallback
+      (propertize icon 'face (get-text-property 0 'font-lock-face icon)))))
+
+(defun rsr/agent-workspace--picker-affix (candidate workspace summary)
+  "Affix CANDIDATE from WORKSPACE and its dashboard SUMMARY."
+  (let ((home (plist-get workspace :home))
+        (count (plist-get summary :member-count))
+        (unread (plist-get summary :unread)))
+    (list candidate (rsr/agent-workspace--picker-icon 'workspace "W ")
+          (concat (when home (propertize (concat "  " (abbreviate-file-name home)) 'face 'shadow))
+                  (propertize (format "  %d member%s" count (if (= 1 count) "" "s")) 'face 'shadow)
+                  (when (plist-get summary :current) " ●")
+                  (when (plist-get summary :in-view) (propertize " [view]" 'face 'shadow))
+                  (when (plist-get summary :attention) (propertize " !" 'face 'warning))
+                  (when (> unread 0) (propertize (format " ✉%d" unread) 'face 'warning))))))
+
+(defun rsr/agent-workspace--picker-preview (lookup)
+  "Preview saved screens for candidates in LOOKUP; cache both hits and misses."
+  (when (eq rsr/agent-sessions-picker-preview t)
+    (let ((screens (make-hash-table :test #'eql)))
+      (rsr/agent-sessions--picker-window-preview
+       (lambda (candidate frame open)
+         (when-let* ((id (plist-get (gethash candidate lookup) :id))
+                     ((not (eql id rsr/agent-workspace-current)))
+                     (state (let ((cached (gethash id screens 'unread)))
+                              (if (eq cached 'unread)
+                                  (puthash id (rsr/agent-workspace--screen id) screens)
+                                cached))))
+           (rsr/agent-workspace--screen-restore state frame open)))))))
+
+(defun rsr/agent-workspace--pick (prompt category live &optional projects default)
+  "Pick from LIVE workspaces and optional PROJECTS, using completion CATEGORY."
+  (let* ((sessionizer (eq category 'agent-sessionizer))
+         (summaries (rsr/agent-sessions--workspace-picker-summaries live))
+         (lookup (make-hash-table :test 'equal))
+         (names (mapcar (lambda (row)
+                          (let ((name (concat (when sessionizer "workspace ") (plist-get row :name))))
+                            (puthash name row lookup)
+                            name))
+                        live))
+         (project-icon (when projects (rsr/agent-workspace--picker-icon 'folder "P "))))
+    (rsr/agent-sessions--pick
+     prompt (append names (mapcar (lambda (path) (concat "project " path)) projects)) category
+     :default default :require-match sessionizer
+     :preview (and names (rsr/agent-workspace--picker-preview lookup))
+     :group (lambda (candidate transform)
+              (cond (transform candidate)
+                    ((gethash candidate lookup) "Live workspaces")
+                    (sessionizer "Projects")))
+     :affix (lambda (candidate)
+              (if-let ((row (gethash candidate lookup)))
+                  (rsr/agent-workspace--picker-affix
+                   candidate row (gethash (plist-get row :id) summaries))
+                (list candidate project-icon ""))))))
+
 (defun rsr/agent-workspace--read-name ()
   "Read a live workspace's name or a new one, defaulting to the previous one."
   (let* ((live (rsr/agent-workspace--live))
-         (names (mapcar (lambda (row) (plist-get row :name)) live))
          (other (seq-find (lambda (row) (not (eql (plist-get row :id)
                                                  rsr/agent-workspace-current))) live)))
-    (completing-read (if live "Workspace: " "No workspace. Create: ")
-                     names nil nil nil nil (plist-get other :name))))
+    (rsr/agent-workspace--pick
+     (format "workspace (current: %s) › "
+             (or (and rsr/agent-workspace-current rsr/agent-workspace--current-name) "none"))
+     'agent-workspace live nil (plist-get other :name))))
 
 ;;;###autoload
 (defun rsr/agent-workspace-switch (name)

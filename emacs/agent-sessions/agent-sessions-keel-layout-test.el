@@ -529,6 +529,33 @@
                (lambda () (rsr/agent-keel-test--input-frames "ta"))))
       (should (equal "\x02" (car (last (rsr/agent-keel-test--input-frames "ta"))))))))
 
+(defun rsr/agent-keel-layout-test--sessionizer-candidates ()
+  "Gather the choices the sessionizer offers without opening a workspace."
+  (catch 'candidates
+    (cl-letf (((symbol-function 'completing-read)
+               (lambda (_ table &rest _) (throw 'candidates (all-completions "" table)))))
+      (rsr/agent-keel-sessionizer))))
+
+(ert-deftest rsr/agent-keel-sessionizer-shares-workspace-picker-metadata ()
+  (rsr/agent-keel-layout-test--with
+    (rsr/agent-workspace--create "Mine")
+    (let ((rsr/agent-sessions-icons nil))
+      (cl-letf (((symbol-function 'rsr/agent-keel--known-projects) (lambda () '("~/my-project")))
+                ((symbol-function 'completing-read)
+                 (lambda (_prompt table pred match &rest _)
+                   (let* ((meta (completion-metadata "" table pred))
+                          (group (completion-metadata-get meta 'group-function))
+                          (affix (completion-metadata-get meta 'affixation-function))
+                          (choices (all-completions "" table pred)))
+                     (should match)
+                     (should (eq 'agent-sessionizer (completion-metadata-get meta 'category)))
+                     (should (equal '("Live workspaces" "Projects")
+                                    (mapcar (lambda (s) (funcall group s nil)) choices)))
+                     (should (equal '("W " "P ") (mapcar #'cadr (funcall affix choices))))
+                     (car choices))))
+                ((symbol-function 'rsr/agent-workspace--switch-to) #'identity))
+        (rsr/agent-keel-sessionizer)))))
+
 (ert-deftest rsr/agent-keel-sessionizer-lists-projects ()
   (rsr/agent-keel-layout-test--with
     (let* ((root (make-temp-file "keel-roots-" t))
@@ -557,7 +584,7 @@
                              (insert-file-contents (locate-library "agent-sessions-keel-layout.el"))
                              (buffer-string))))
               (rsr/agent-workspace--create "g1")
-              (should (member "workspace g1" (rsr/agent-keel--sessionizer-candidates)))
+              (should (member "workspace g1" (rsr/agent-keel-layout-test--sessionizer-candidates)))
               (should-not (rsr/agent-workspace--by-name "a"))
               (cl-letf (((symbol-function 'completing-read)
                          (lambda (&rest _) (format "project %s/a" (abbreviate-file-name root)))))
@@ -594,7 +621,7 @@
             (make-directory (expand-file-name "m/.git" root) t)
             (rsr/agent-workspace--create "g1")
             (let* ((magit-repository-directories (list (cons root 1)))
-                   (cands (rsr/agent-keel--sessionizer-candidates)))
+                   (cands (rsr/agent-keel-layout-test--sessionizer-candidates)))
               (should (equal (sort (copy-sequence cands) #'string<)
                              (sort (list "workspace g1"
                                          (concat "project " (abbreviate-file-name root) "/m"))
@@ -615,7 +642,7 @@
                    (cl-loop for i below 91 collect (format "~/p%d/" i)))
                   cands)
               (should (< (car (benchmark-run 1
-                                (setq cands (rsr/agent-keel--sessionizer-candidates))))
+                                (setq cands (rsr/agent-keel-layout-test--sessionizer-candidates))))
                          0.1))
               (should (= (length cands) (+ 1 81 91)))))
         (delete-directory root t)))))

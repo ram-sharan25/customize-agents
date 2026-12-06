@@ -26,7 +26,7 @@
 (defconst rsr/agent-sessions--modules
   '(agent-sessions-base agent-sessions-wiring agent-sessions-db
     agent-sessions-terminals agent-sessions-store
-    agent-workspace agent-attachments
+    agent-sessions-picker agent-workspace agent-attachments
     agent-sessions-shared agent-sessions-render agent-sessions-display
     agent-sessions-commands agent-sessions-restore
     agent-sessions-orchestration agent-sessions-worktrees agent-sessions-hooks)
@@ -49,17 +49,18 @@ They are loaded again only when they were loaded before.")
 ;; keel backend's first, as the base requires them; the `require's below then
 ;; load whichever were not, as on a first load.
 (when load-file-name
-  (dolist (module (append rsr/agent-sessions--backend-modules rsr/agent-sessions--modules))
-    (when (featurep module)
-      (load (expand-file-name (format "%s.el" module)
-                              (file-name-directory load-file-name))
-            nil t))))
+  (let* ((directory (file-name-directory load-file-name))
+         (load-path (cons directory load-path)))
+    (dolist (module (append rsr/agent-sessions--backend-modules rsr/agent-sessions--modules))
+      (when (featurep module)
+        (load (expand-file-name (format "%s.el" module) directory) nil t)))))
 
 (require 'agent-sessions-base)
 (require 'agent-sessions-wiring)
 (require 'agent-sessions-db)
 (require 'agent-sessions-terminals)
 (require 'agent-sessions-store)
+(require 'agent-sessions-picker)
 (require 'agent-workspace)
 (require 'agent-attachments)
 (require 'agent-sessions-shared)

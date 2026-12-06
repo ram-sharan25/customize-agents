@@ -487,15 +487,19 @@ Rendering never writes a member row."
                      (gethash key rsr/agent-sessions--workspace-assignments)))
               (rsr/agent-sessions--member-keys session))))
 
+(defun rsr/agent-sessions--entries-by-workspace (entries)
+  "Index ENTRIES by workspace ID, in reverse input order."
+  (rsr/agent-sessions--load-folders)
+  (let ((by-ws (make-hash-table :test 'eql)))
+    (dolist (e entries by-ws)
+      (when-let ((ws-id (rsr/agent-sessions--entry-workspace-id e)))
+        (push e (gethash ws-id by-ws))))))
+
 (defun rsr/agent-sessions--build-tree (entries)
   "Build tree nodes for every live workspace, grouping ENTRIES into them.
 Each node is (:workspace PLIST :entries ENTRIES :folders FOLDERS).
 Workspaces are in manual order, else most recently used first (`used_at')."
-  (rsr/agent-sessions--load-folders)
-  (let ((by-ws (make-hash-table :test 'eql)))
-    (dolist (e entries)
-      (when-let ((ws-id (rsr/agent-sessions--entry-workspace-id e)))
-        (push e (gethash ws-id by-ws))))
+  (let ((by-ws (rsr/agent-sessions--entries-by-workspace entries)))
     (let ((nodes
            (mapcar
             (lambda (ws)
@@ -541,12 +545,11 @@ Workspaces are in manual order, else most recently used first (`used_at')."
       (gethash owner rsr/agent-sessions--unread-table 0)
     (rsr/agent-attachments--unread-count owner)))
 
-(defun rsr/agent-sessions--workspace-unread-count (id folders entries)
-  "Return unread inbox count over workspace ID, FOLDERS, and ENTRIES' members."
+(defun rsr/agent-sessions--workspace-unread-count (id folders members entries)
+  "Return unread inbox count over workspace ID, FOLDERS, MEMBERS and ENTRIES."
   (let ((keys (delete-dups
                (delq nil
-                     (append (mapcar (lambda (m) (plist-get m :key))
-                                     (rsr/agent-workspace--members id))
+                     (append (mapcar (lambda (m) (plist-get m :key)) members)
                              (mapcar (lambda (e)
                                        (rsr/agent-workspace--session-key
                                         (plist-get e :session)))
@@ -560,6 +563,32 @@ Workspaces are in manual order, else most recently used first (`used_at')."
                 sum (rsr/agent-sessions--unread-of
                      (rsr/agent-attachments--owner 'session k))))))
 
+(defun rsr/agent-sessions--workspace-summary (id folders entries working-ids)
+  "Compute workspace ID's markers and member count for dashboard and pickers."
+  (let ((members (rsr/agent-workspace--members id)))
+    (list :current (eql id rsr/agent-workspace-current)
+          :in-view (memq id working-ids)
+          :attention (seq-some (lambda (e)
+                                 (rsr/agent-sessions--attention-p
+                                  (plist-get (plist-get e :session) :status)))
+                               entries)
+          :member-count (length members)
+          :unread (rsr/agent-sessions--workspace-unread-count id folders members entries))))
+
+(defun rsr/agent-sessions--workspace-picker-summaries (workspaces)
+  "Snapshot dashboard summaries for WORKSPACES before entering the picker."
+  (when workspaces
+    (let ((rsr/agent-sessions--unread-table (rsr/agent-attachments--unread-table))
+          (working-ids (rsr/agent-workspace--working-view))
+          (entries (rsr/agent-sessions--entries-by-workspace (rsr/agent-sessions--live-entries)))
+          (summaries (make-hash-table :test #'eql)))
+      (dolist (ws workspaces summaries)
+        (let ((id (plist-get ws :id)))
+          (puthash id (rsr/agent-sessions--workspace-summary
+                       id (rsr/agent-sessions--folders-for-workspace id)
+                       (gethash id entries) working-ids)
+                   summaries))))))
+
 (defun rsr/agent-sessions--insert-workspace (node)
   "Insert workspace tree NODE into the dashboard buffer."
   (let* ((ws (plist-get node :workspace))
@@ -568,20 +597,16 @@ Workspaces are in manual order, else most recently used first (`used_at')."
          (home (plist-get ws :home))
          (entries (plist-get node :entries))
          (folders (plist-get node :folders))
-         (current-p (eql id rsr/agent-workspace-current))
-         (in-view-p (memq id (rsr/agent-workspace--working-view)))
-         (attention-p (seq-some (lambda (e)
-                                  (rsr/agent-sessions--attention-p
-                                   (plist-get (plist-get e :session) :status)))
-                                entries))
-         (unread (rsr/agent-sessions--workspace-unread-count id folders entries)))
+         (summary (rsr/agent-sessions--workspace-summary id folders entries
+                                                         (rsr/agent-workspace--working-view)))
+         (unread (plist-get summary :unread)))
     (magit-insert-section (rsr/agent-session-workspace (list :id id :name name))
       (magit-insert-heading
         (rsr/agent-sessions--icon 'workspace)
-        (if current-p "● " "")
+        (if (plist-get summary :current) "● " "")
         (propertize name 'font-lock-face 'rsr/agent-session-workspace)
-        (if in-view-p (propertize " [view]" 'font-lock-face 'shadow) "")
-        (if attention-p (propertize " !" 'font-lock-face 'warning) "")
+        (if (plist-get summary :in-view) (propertize " [view]" 'font-lock-face 'shadow) "")
+        (if (plist-get summary :attention) (propertize " !" 'font-lock-face 'warning) "")
         (if (> unread 0) (propertize (format " ✉%d" unread) 'font-lock-face 'warning) "")
         (if-let ((label (rsr/agent-sessions--shared-at-label
                          (rsr/agent-sessions--folder-entries

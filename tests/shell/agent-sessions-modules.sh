@@ -7,7 +7,7 @@ source "$repo/tests/emacs.sh"
 # workspace and attachments stores between the keyed stores and shared.
 modules=(agent-sessions-base agent-sessions-wiring agent-sessions-db
          agent-sessions-terminals agent-sessions-store
-         agent-workspace agent-attachments
+         agent-sessions-picker agent-workspace agent-attachments
          agent-sessions-shared agent-sessions-render agent-sessions-display
          agent-sessions-commands agent-sessions-restore
          agent-sessions-orchestration agent-sessions-worktrees agent-sessions-hooks)

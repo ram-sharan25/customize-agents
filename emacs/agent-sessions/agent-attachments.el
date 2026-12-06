@@ -8,6 +8,7 @@
 (require 'org)
 (require 'ol)
 (require 'agent-workspace)
+(require 'agent-sessions-picker)
 (require 'agent-sessions-terminals)
 
 (declare-function rsr/agent-sessions--prompt-agent-p "agent-sessions" (entry))
@@ -915,23 +916,15 @@ on empty input takes."
     (setq lines (nreverse lines))
     (let* ((first (and default (seq-find (lambda (l) (equal (nth 2 l) default)) lines)))
            (lines (if first (cons first (remq first lines)) lines))
-           (metadata
-             `(metadata (category . agent-attachments)
-                        (group-function
-                         . ,(lambda (line transform)
-                              (if transform line (nth 1 (assoc line lines)))))
-                        (annotation-function
-                         . ,(lambda (line)
-                              (if annotate (funcall annotate (nth 2 (assoc line lines))) "")))
-                        (display-sort-function . identity)
-                        (cycle-sort-function . identity))))
-      (nth 2 (assoc (completing-read
-                     prompt
-                     (lambda (string pred action)
-                       (if (eq action 'metadata) metadata
-                         (complete-with-action action lines string pred)))
-                     nil t nil nil (car first))
-                    lines)))))
+           (choice (rsr/agent-sessions--pick
+                    prompt (mapcar #'car lines) 'agent-attachments
+                    :group (lambda (line transform)
+                             (if transform line (nth 1 (assoc line lines))))
+                    :affix (when annotate
+                             (lambda (line)
+                               (list line "" (funcall annotate (nth 2 (assoc line lines))))))
+                    :default (or (car first) ""))))
+      (nth 2 (assoc choice lines)))))
 
 (defun rsr/agent-attachments--thing (kind link &optional label)
   "LINK classified, but of KIND, as asked for; nil for an empty LINK."
@@ -1474,7 +1467,6 @@ the same kind and target.  Derived rows are attachments, so none come with the
 
 ;;;; Choosing an existing attachment
 
-(declare-function consult--read "consult" (table &rest options))
 (declare-function nerd-icons-octicon "nerd-icons" (icon &rest args))
 (defvar consult--narrow)
 (defvar embark-keymap-alist)
@@ -1549,6 +1541,39 @@ the same kind and target.  Derived rows are attachments, so none come with the
            (when (and (eq (plist-get row :category) 'inbox) (null (plist-get row :read-at)))
              (propertize "  unread" 'face 'warning))))))
 
+(defun rsr/agent-attachments--picker-preview (lookup)
+  "Preview a candidate in LOOKUP without visiting or changing its row."
+  (when rsr/agent-sessions-picker-preview
+    (rsr/agent-sessions--picker-window-preview
+     (lambda (candidate frame open)
+       (when-let* ((row (gethash (downcase candidate) lookup))
+                   (target (plist-get row :target)))
+         (cond
+          ((eq (plist-get row :kind) 'agent)
+           (when-let* ((sid (nth 1 (rsr/agent-sessions--parse-session-link target)))
+                       (buffer (rsr/agent-sessions--buffer-for-agent-session sid)))
+             (rsr/agent-attachments--preview-in-window (selected-window) buffer)))
+          ((eq (plist-get row :kind) 'terminal)
+           (when-let ((buffer (rsr/agent-attachments--terminal-buffer
+                               (string-remove-prefix "agent-terminal:" target))))
+             (rsr/agent-attachments--preview-in-window (selected-window) buffer)))
+          ((string-prefix-p "file:" target)
+           (when-let* ((buffer (funcall open (car (rsr/agent-attachments--file-parts target))))
+                       (here (selected-window))
+                       (other (or (seq-find (lambda (window)
+                                             (and (not (eq here window))
+                                                  (not (window-dedicated-p window))
+                                                  (not (window-parameter window 'window-side))))
+                                           (window-list frame 'nomini))
+                                  (ignore-errors (split-window here nil 'right))
+                                  (ignore-errors (split-window here nil 'below)))))
+             (rsr/agent-attachments--preview-in-window other buffer)))))))))
+
+(defun rsr/agent-attachments--preview-in-window (window buffer)
+  "Show BUFFER in WINDOW for preview, including a dedicated terminal pane."
+  (set-window-dedicated-p window nil)
+  (set-window-buffer window buffer))
+
 (defun rsr/agent-attachments--select-row (prompt rows category &optional commands)
   "Read a row of ROWS with PROMPT and completion CATEGORY.
 COMMANDS are (KEY . FUNCTION) bindings that leave the prompt to run FUNCTION,
@@ -1597,29 +1622,19 @@ including when there is no candidate.  Return nil if no row was selected."
                     (setq-local rsr/agent-attachments--picker-rows lookup)
                     (when commands
                       (use-local-map (make-composed-keymap map (current-local-map)))))
-                (if (rsr/agent-attachments--optional 'consult)
-                    (consult--read candidates :prompt prompt :require-match t :default default
-                                   :category category :sort nil :group group :annotate affix
-                                   :narrow
-                                   (list :keys (mapcar (lambda (g) (cons (aref (plist-get g :key) 0)
-                                                                        (plist-get g :group)))
-                                                       groups)
-                                         :predicate
-                                         (lambda (candidate)
-                                           (let* ((row (gethash (downcase candidate) lookup))
-                                                  (kind (rsr/agent-attachments--kind (plist-get row :kind))))
-                                             (or (and (eq consult--narrow ?b)
-                                                      (eq (plist-get row :category) 'inbox))
-                                                 (and kind (eq consult--narrow (aref (plist-get kind :key) 0))))))))
-                  (let ((metadata
-                         `(metadata (category . ,category) (group-function . ,group)
-                                    (affixation-function . ,(lambda (matches) (mapcar affix matches)))
-                                    (display-sort-function . identity) (cycle-sort-function . identity))))
-                    (completing-read prompt
-                                     (lambda (input pred action)
-                                       (if (eq action 'metadata) metadata
-                                         (complete-with-action action candidates input pred)))
-                                     nil t nil nil default)))))))
+                (rsr/agent-sessions--pick
+                 prompt candidates category :group group :affix affix :default default
+                 :preview (and candidates (rsr/agent-attachments--picker-preview lookup))
+                 :narrow
+                 (list :keys (mapcar (lambda (g) (cons (aref (plist-get g :key) 0)
+                                                       (plist-get g :group)))
+                                     groups)
+                       :predicate
+                       (lambda (candidate)
+                         (let* ((row (gethash (downcase candidate) lookup))
+                                (kind (rsr/agent-attachments--kind (plist-get row :kind))))
+                           (or (and (eq consult--narrow ?b) (eq (plist-get row :category) 'inbox))
+                               (and kind (eq consult--narrow (aref (plist-get kind :key) 0))))))))))))
       (if (functionp selected)
           (progn (funcall selected) nil)
         (and selected (gethash (downcase selected) lookup))))))
