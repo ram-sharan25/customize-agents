@@ -1041,9 +1041,8 @@ agent A2 (\"sid2\") in F; `f' is F's owner, `a1' and `a2' the agents' owners."
 (defun rsr/agent-attachments-test--inspect (command &optional choose)
   "Run COMMAND and capture the real completion table and its annotations.
 CHOOSE takes the candidates and may select one or invoke a prompt-local key."
-  (let (picker (minibuffer-setup-hook nil))
-    (cl-letf (((symbol-function 'rsr/agent-attachments--optional) #'ignore)
-              ((symbol-function 'rsr/agent-sessions--picker-consult-p) #'ignore)
+  (let (picker (minibuffer-setup-hook nil) (rsr/agent-sessions-icons nil))
+    (cl-letf (((symbol-function 'rsr/agent-sessions--picker-consult-p) #'ignore)
               ((symbol-function 'completing-read)
                (lambda (prompt table &rest _)
                  (let* ((metadata (completion-metadata "" table nil))
@@ -1456,10 +1455,9 @@ CHOOSE takes the candidates and may select one or invoke a prompt-local key."
                        :derived t :member t :label "Same"))
          (inbox (list :kind 'pr :category 'inbox :target "https://example.invalid/p"
                       :label "Same (2)"))
-         (worktree (list :kind 'worktree :target "file:/zz/tree/" :label "Tree")))
+         (worktree (list :kind 'worktree :target "file:/zz/tree/" :label "Tree"))
+         (rsr/agent-sessions-icons nil))
     (cl-letf (((symbol-function 'rsr/agent-sessions--picker-consult-p) #'ignore)
-              ((symbol-function 'rsr/agent-attachments--optional)
-               (lambda (&rest _) nil))
               ((symbol-function 'rsr/agent-attachments--missing-p)
                (lambda (row) (eq row file)))
               ((symbol-function 'completing-read)
@@ -1504,9 +1502,9 @@ CHOOSE takes the candidates and may select one or invoke a prompt-local key."
   (let ((file '(:kind file :target "file:/zz/report" :label "Report"))
         (issue '(:kind issue :target "https://example.invalid/i" :label "Issue"))
         (inbox '(:kind file :category inbox :target "file:/zz/sent" :label "Sent"))
-        (unknown '(:kind retired :category inbox :target "https://example.invalid/old" :label "Old")))
-    (cl-letf (((symbol-function 'rsr/agent-attachments--optional) #'ignore)
-              ((symbol-function 'rsr/agent-sessions--picker-consult-p) (lambda () t))
+        (unknown '(:kind retired :category inbox :target "https://example.invalid/old" :label "Old"))
+        (rsr/agent-sessions-icons nil))
+    (cl-letf (((symbol-function 'rsr/agent-sessions--picker-consult-p) (lambda () t))
               ((symbol-function 'consult--read)
                (lambda (candidates &rest opts)
                  (let* ((narrow (plist-get opts :narrow))
@@ -1529,6 +1527,20 @@ CHOOSE takes the candidates and may select one or invoke a prompt-local key."
                    (funcall (plist-get opts :lookup) "Issue")))))
       (should (eq issue (rsr/agent-attachments--select-row
                          "History: " (list file issue inbox unknown) 'agent-attachment-history))))))
+
+(ert-deftest rsr/agent-attachments-picker-respects-icons-setting ()
+  (let ((rsr/agent-sessions-icons nil)
+        (row '(:kind file :target "file:/zz/report" :label "Report")))
+    (cl-letf (((symbol-function 'nerd-icons-octicon)
+               (lambda (&rest _) (ert-fail "called nerd-icons when icons disabled")))
+              ((symbol-function 'rsr/agent-sessions--picker-consult-p) #'ignore)
+              ((symbol-function 'completing-read)
+               (lambda (_ table &rest _)
+                 (let ((affix (completion-metadata-get (completion-metadata "" table nil)
+                                                       'affixation-function)))
+                   (should (equal "f " (cadr (car (funcall affix '("Report")))))))
+                 "Report")))
+      (should (eq row (rsr/agent-attachments--select-row "Pick: " (list row) 'agent-attachment))))))
 
 (ert-deftest rsr/agent-attachments-picker-orders-unread-then-visits-within-kind ()
   (let* ((rows (append

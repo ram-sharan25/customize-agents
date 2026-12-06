@@ -1489,9 +1489,6 @@ the same kind and target.  Derived rows are attachments, so none come with the
 (defconst rsr/agent-attachments--picker-groups
   (cons '(:kind inbox :key "b" :group "Inbox") rsr/agent-attachments-kinds))
 
-(defun rsr/agent-attachments--optional (feature)
-  (require feature nil t))
-
 (defun rsr/agent-attachments--row-owner (row)
   "The owner ROW is on."
   (rsr/agent-attachments--owner (plist-get row :owner-kind) (plist-get row :owner-key)))
@@ -1546,7 +1543,7 @@ the same kind and target.  Derived rows are attachments, so none come with the
   "Affix CANDIDATE with ROW's icon, dim target and status."
   (let* ((kind (rsr/agent-attachments--kind (plist-get row :kind)))
          (icon (cond ((null kind) "?")
-                     ((rsr/agent-attachments--optional 'nerd-icons)
+                     ((and rsr/agent-sessions-icons (require 'nerd-icons nil t))
                       (nerd-icons-octicon (concat "nf-oct-" (plist-get kind :icon)) :face 'shadow))
                      (t (plist-get kind :key))))
          (sender (plist-get row :from-key))
