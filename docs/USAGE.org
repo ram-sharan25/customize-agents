@@ -88,42 +88,26 @@ Inherited from =magit-section-mode=: =TAB= folds the section at point, =C-TAB= /
 
 Outside the dashboard: =C-c i l= shows the agent you viewed before this one (again to go back); =C-c i r= sends the selected region, with a remark you type, to an agent; =C-c C-l= in a terminal inserts an Org link (composed by Org, pasted without Enter); first store one with =M-x org-store-link= (=C-c l=) on a dashboard row or in a terminal buffer.
 
-* The attachments list
+* The attachments picker
 
-Everything attached at a level, and below it, is one buffer, =*attachments*=
-(=rsr/agent-attachments-mode=, a Magit-section buffer).  A level is a
-workspace, a folder or an agent or shell; the list shows it first, then what
-is in it: a workspace's folders and members, a folder's members.  Under each
-owner the rows are grouped by kind (plan, codebase, worktree, agent, terminal,
-agenda, note, issue, pull request, file, other), then its inbox.  A workspace
-with a home repository always has that codebase and each linked worktree, drawn
-as "(repository)" rows with nothing attached; a workspace and a folder also list
-their own agents and shells as "(member)" rows, so =C-c s a= and =C-c s t= find
-them.  These rows cannot be edited.  A
-target that is gone is dimmed and marked "(missing)"; an inbox item shows
-"unread" until it is opened.
+=C-c s SPC= picks from everything attached at this level and below. Inbox comes first, then Worktrees, Agents, Terminals, Plans, Codebases, Issues, Pull requests, Notes, Agenda, Files, and Other. A workspace's home checkout and linked worktrees show as =(repository)=, and agents and shells that belong to the level as =(member)=. These derived rows cannot be edited. Missing targets are marked =(missing)= and new inbox items show =unread=.
 
-| Key        | Does                                                                          |
-|------------+-------------------------------------------------------------------------------|
-| =RET=      | Row: open it (a link in Linear, the app or the browser; a file in this window; a terminal, showing just it).  Level heading: go down into it.  Kind heading ("plan (2)"): fold it. |
-| =^= / =>=  | Up a level (agent to folder to workspace) / down into the heading or row's owner. |
-| =p c w a t g n i r f o= | Narrow to that kind (plan, codebase, worktree, agent, terminal, agenda, note, issue, pull request, file, other); again for everything. |
-| =b=        | Narrow to the inbox.                                                          |
-| =k=        | Remove the row (an inbox item: dismiss it); asks first.  The file or link is untouched. |
-| =y=        | Bring an inbox item in: the agent reads it, and it becomes the agent's attachment. |
-| =l= / =K=  | Relabel / change the kind.                                                    |
-| ~=~        | On a sent file: diff its latest two versions, as they were when sent (no git needed, uncommitted edits included), and mark it read.  =C-u= ~=~: choose any version, of every history the item holds, to diff against the newest, or each against the next.  A file sent before versions were kept is saved as its first version.  Also works in the history buffer. |
-| =m=        | Move the row to another workspace, folder or agent.                           |
-| =+=        | Attach something here: press the kind letter, then pick it.                   |
-| =G= / =q=  | Redraw / quit.                                                                |
+=RET= opens the candidate and =C-g= cancels. =C-c ^= goes up one level (agent to folder to workspace) and =C-c += attaches something here. With Consult, a kind letter followed by =SPC= narrows the picker (for example =p SPC= for plans, =b SPC= for Inbox); =DEL= on empty input widens. See [[file:WORKSPACES.org::*Optional Vertico popup][Optional Vertico popup]] to show these prompts in a centred popup.
 
-Asking for a kind with nothing of it at any level offers to attach one.
+With Embark, press =C-.= (or your binding for =embark-act=) on a candidate:
 
-In this buffer the kind letters take =n= and =p=, and =^= replaces Magit's up: to move between sections use =C-n= / =C-p= or =M-n= / =M-p= (Magit's next and previous sibling), and =>= or =RET= to go down.
+| Action | Does |
+|--------+------|
+| =k= | Remove the attachment or dismiss the inbox item, after asking. The file or link stays untouched. |
+| =y= | Bring in the inbox item so an agent reads it and attaches it. |
+| =l= / =K= | Relabel / change kind. |
+| =m= | Move the attachment to another workspace, folder or agent. |
+| =w= | Copy the target. |
+| ~=~ | Diff the latest two submitted versions (no git needed) and mark the item read when the diff opens. Press =C-u= before the action key to choose a version or diff each version against the next. |
 
 * Workspace history
 
-A workspace that ends keeps its folders and everything attached in it as the history of its name; a new workspace of that name starts empty.  =C-c s h= (=rsr/agent-attachments-history=) lists the history of the current workspace's name in =*attachments: history*=: one section per ended workspace, newest first ("ended 2026-12-05 14:02"), inside by owner and kind, with the workspace's folders even when empty.  It is the attachments list over the past: =RET= opens a row, =a= attaches it to the current workspace again (the history keeps it), =D= clears the history of the name (asks first; live workspaces are untouched), =b= and the kind letters narrow, and the keys that edit or move (=k l K m + ^ >= and =y=) say "Not in history".  An agent can read the same text with =emacs-share history=.
+When a workspace ends, its folders and attachments become history for that name; a new workspace of the same name starts empty. =C-c s h= opens the history picker. Candidates are grouped by kind, newest ended workspace first within each group, and show their former owner and end date. =RET= opens; Embark =a= attaches the item to the current workspace again (leaving history intact), =w= copies, and ~=~ diffs. =C-c D= clears history for this name after asking; live workspaces are untouched. =emacs-share history= prints the history for an agent, including empty folders.
 
 * Panes and the =C-b= keys
 
@@ -206,9 +190,9 @@ The whole model, the lifecycle and the upgrade are in [[file:WORKSPACES.org][WOR
 | Key                     | Does                                                                                   |
 |-------------------------+----------------------------------------------------------------------------------------|
 | =s= (=C-c s s=)         | Switch workspace; a new name creates one.  =C-b s= does the same inside a pane.         |
-| =p c w a t g n i r f o= | Find that kind at the level at point and below: one opens, several are listed narrowed to it, none lists and offers to attach one.  =C-u= looks at the whole current workspace. |
-| =SPC=, =e=              | The list of everything at the level and below (=e= for editing: it is the same buffer). |
-| =b=                     | The list narrowed to the inbox.                                                        |
+| =p c w a t g n i r f o= | Find that kind at the level at point and below: one opens, several show a picker, none offers to attach one.  =C-u= looks at the whole current workspace. |
+| =SPC=, =e=              | Pick from everything at the level and below; use Embark to edit. |
+| =b=                     | Open the picker narrowed to the inbox.                                                        |
 | =P C W A G N I R F O=   | Attach one of that kind here, picked as the kind needs: task folders for a plan, repositories for a codebase, the owner's linked worktrees, live agents and shells (=A=), TODO headings, notes, a typed URL, any file, any link.  =C-u= asks which workspace, folder or agent first. |
 | =l=                     | Attach the thing at point (a file, a heading, an agent, a URL) to an owner you choose; the level at point is preselected. |
 | =m=                     | Move the agent or shell at point, with what is attached to it, to another workspace or folder. |
@@ -216,7 +200,7 @@ The whole model, the lifecycle and the upgrade are in [[file:WORKSPACES.org][WOR
 | =d= / =D=               | The working view / the full dashboard (=C-c i d= opens the same dashboard).            |
 | =T=                     | A new shell at the checkout's root, in the workspace and folder at point.              |
 
-=C-c S= is the find letters (and =SPC=) at the current workspace.  After an attach the message names the key that opens it ("=C-c s p= opens it"; "=C-u C-c s p=" when you attached above the level you are at, since a find looks down from there).  The kinds: plan (=p=), codebase (=c=), worktree (=w=), agent (=a=), terminal (=t=), agenda (=g=, a TODO heading or an Area project file), note (=n=), issue (=i=, a Linear URL), pull request (=r=, a GitHub URL), file (=f=), other (=o=).  With no workspace alive, every key offers to create one.  The list buffer's own keys are under [[*The attachments list][The attachments list]].
+=C-c S= is the find letters (and =SPC=) at the current workspace.  After an attach the message names the key that opens it ("=C-c s p= opens it"; "=C-u C-c s p=" when you attached above the level you are at, since a find looks down from there).  The kinds: plan (=p=), codebase (=c=), worktree (=w=), agent (=a=), terminal (=t=), agenda (=g=, a TODO heading or an Area project file), note (=n=), issue (=i=, a Linear URL), pull request (=r=, a GitHub URL), file (=f=), other (=o=).  With no workspace alive, every key offers to create one.  See [[*The attachments picker][The attachments picker]] for actions.
 
 * Emacs restart, reboot, and =R=
 
@@ -283,7 +267,7 @@ Run by an agent (or you) inside a dashboard terminal:
 | =emacs-share attach KIND TARGET [LABEL] --to ID=   | the same as an unread inbox item of session ID (a terminal id or agent id); a file has its versions kept. |
 | =emacs-share file PLAN.md "plan for review"=       | an unread inbox item of the session, counted as =✉N= on its row; =C-c s b= lists it and =RET= opens it and marks it read.  Sharing the same path again marks it unread again without moving it.  Always inbox, with or without =--to=: this is the hand-over verb. |
 | =emacs-share file --to ID FILE "why"=              | the same, in another session's inbox                                |
-| =emacs-share link pr URL [LABEL]=, =link linear URL= | an =issue= or =pr= attachment of the session; add =--to ID= to send it as an unread inbox item; =RET= in the attachments list opens it |
+| =emacs-share link pr URL [LABEL]=, =link linear URL= | an =issue= or =pr= attachment of the session; add =--to ID= to send it as an unread inbox item; =RET= in the attachments picker opens it |
 | =emacs-share state IMPLEMENTING=, =state --clear=  | the row's workflow state changes (a state not in the =t= list is refused) |
 | =emacs-share folder plans DIR=, =folder code DIR=  | a =plan= attachment, or a =codebase=, =worktree= (at a checkout's root) or =file= attachment; attaching a plan makes it the session's plan, and the older ones stay attached |
 | =emacs-share history=                              | prints what earlier workspaces of this workspace's name held, oldest first: =ENDED=, owner, kind, label and target separated by tabs, and a =folder NAME= line per folder; =No history= when there is none |

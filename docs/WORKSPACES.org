@@ -23,7 +23,7 @@ The hierarchy is:
 - *Attachments and inbox*: every workspace, folder, and member has its own attachments in =attachments= (=agent-attachments.el=).
   - *Plain attachments*: things you attach or an agent records about its own work (plans, code folders, Linear issues, PRs, launch briefs). Never unread.
   - *Inbox*: files or links sent to a session by another agent (such as a findings summary). Inbox items arrive unread regardless of which workspace you are in, and show as =✉N= on the row and workspace heading (sent files are no longer drawn inline on the dashboard). Opening an inbox item marks it read and leaves it in the inbox until you *bring it in* (=y=, =rsr/agent-sessions-bring-in=, which tells the receiving agent to read it and turns it into a plain attachment on that agent) or *dismiss* it (=k=, which removes the entry while leaving the file on disk). Bringing in an inbox item sitting on a folder or workspace asks which live agent in that workspace should read it.
-  - *Deduplication and missing targets*: attaching the same target to the same owner keeps one entry and preserves your label; attaching it to two different owners creates two independent entries. A target that is gone (a deleted file, a closed terminal) is dimmed and marked =(missing)= in =*attachments*=, and opening it says so and opens nothing.
+  - *Deduplication and missing targets*: attaching the same target to the same owner keeps one entry and preserves your label; attaching it to two different owners creates two independent entries. A target that is gone (a deleted file, a closed terminal) is marked =(missing)= in the attachment picker, and opening it says so and opens nothing.
 
 ** Where a new session lands
 
@@ -63,12 +63,12 @@ Level at point: inside an agent or terminal window, that session; on a dashboard
 | Key                   | Does                                                                                                 |
 |-----------------------+------------------------------------------------------------------------------------------------------|
 | =s=                   | Switch workspace: pick a live name to switch, or type a new name to create one                       |
-| =p c w a t g n i r o f= | Find that kind at the level at point: one match opens, multiple open the list narrowed to it, none offers to attach one |
-| =SPC=                 | Open the attachments list at the level at point (everything at that level and below, grouped by kind) |
-| =b=                   | Open the attachments list narrowed to the inbox                                                      |
+| =p c w a t g n i r o f= | Find that kind at the level at point: one opens, several show a picker, none offers to attach one |
+| =SPC=                 | Pick from everything attached at that level and below, grouped by kind |
+| =b=                   | Pick from the inbox only |
 | =P C W A G N I R O F= | Attach one of that kind here using its picker (=A= lists both agents and shells). With =C-u=, pick the owner first |
 | =l=                   | Attach the thing at point (an agent or shell, a heading, a file, a URL) to an owner. It always asks for the owner, workspace, then folder, then agent, with the level at point preselected; it needs no =C-u= |
-| =e=                   | Open the attachments list for editing (same buffer as =SPC=)                                         |
+| =e=                   | Same picker as =SPC=; use Embark to edit the selected row |
 | =T=                   | Open a new terminal here                                                                             |
 | =m=                   | Move the agent or terminal at point to another workspace and folder                                  |
 | =h=                   | Open the current workspace's history                                                                 |
@@ -99,27 +99,38 @@ Every key in =rsr/agent-sessions-mode-map= works identically in both =*Agent Ses
 
 Workspace heading markers (=rsr/agent-sessions--insert-workspace=): =● = on the current workspace, = [view]= on workspaces in the working view, = != when any row needs attention, = ✉N= for unread inbox items across the workspace, its folders, and its members. Unfiled rows appear directly under the workspace without a heading; empty real folders are shown dimmed as =(0)=; sessions in a repository other than the workspace's home prefix their repo name (=@repo:branch=).
 
-** Attachments list buffer (=*attachments*=)
+** Attachment picker
 
-| Key             | Does                                                                 |
-|-----------------+----------------------------------------------------------------------|
-| =^=             | Go up one owner level (session -> folder -> workspace)               |
-| =RET= / =>=     | On a level heading: go down into that owner. On a row (with =RET=): open it |
-| kind letter     | Narrow to that kind; press the same letter again to show all         |
-| =b=             | Narrow to the inbox                                                  |
-| =k=             | Remove attachment (or dismiss an inbox item)                         |
-| =y=             | Bring an inbox item in                                               |
-| =l=             | Relabel the attachment                                               |
-| ~=~             | Diff a sent file's latest two versions, as sent; =C-u= ~=~ chooses any version of every history to diff against the newest, or each against the next. Marks the item read once a diff is shown |
-| =K=             | Change the attachment's kind                                         |
-| =m=             | Move the attachment to another owner                                 |
-| =+=             | Attach a new item here (asks kind letter, then opens its picker)     |
-| =G=             | Refresh the list (note: =g= narrows to =agenda=)                     |
-| =q=             | Quit the list buffer                                                 |
+=RET= opens, =C-g= cancels, =C-c ^= goes up an owner level, and =C-c += attaches something at this level. With Consult, type a kind letter and then =SPC= to narrow (e.g. =w SPC= for worktrees, =b SPC= for Inbox); =DEL= on empty input widens. Without Consult, the same candidates go through ordinary =completing-read=.
 
-Derived rows (the workspace's home codebase and its linked worktrees) cannot be edited, relabelled, moved, or removed (=k=, =l=, =K=, =m= report that they come from the workspace's repository).
+Use Embark (=C-.= if bound to =embark-act=) on a candidate:
 
-In *history mode* (=C-c s h=): =RET= opens the item, =a= attaches it again to the current workspace, =D= clears history for that workspace name (asks confirmation), and =q= quits. ~=~ diffs a sent file's versions there too. Editing keys (=k=, =l=, =K=, =m=, =+=, =^=) and the level and inbox keys (=>=, =y=) report =Not in history=.
+| Action | Does |
+|--------+------|
+| =k= | Remove the attachment or dismiss the inbox item, after confirmation |
+| =y= | Bring in the selected inbox item |
+| =l= / =K= | Relabel / change kind |
+| =m= | Move to another owner |
+| =w= | Copy the stored target |
+| ~=~ | Diff the latest two submitted versions; =C-u= before the action chooses a version or a chain of diffs |
+
+Derived repository and member rows cannot be edited. In history (=C-c s h=), Embark =a= attaches the item again, =w= copies, and ~=~ diffs. =C-c D= clears history for the name after asking. History candidates show their former owner and the date the workspace ended; =emacs-share history= also lists empty historical folders.
+
+*** Optional Vertico popup
+
+The picker supplies the standard categories =agent-attachment= and =agent-attachment-history=. If you use Vertico, install =vertico-posframe= and configure only those categories:
+
+#+begin_src emacs-lisp
+(with-eval-after-load 'vertico
+  (require 'vertico-multiform)
+  (setq vertico-posframe-vertico-multiform-key nil) ; no toggle in other prompts
+  (require 'vertico-posframe)
+  (setf (alist-get 'agent-attachment vertico-multiform-categories) '(posframe)
+        (alist-get 'agent-attachment-history vertico-multiform-categories) '(posframe))
+  (vertico-multiform-mode 1))
+#+end_src
+
+Vertico-posframe centres on the frame by default. Do not enable =vertico-posframe-mode= globally; the category settings enable it only for these pickers.
 
 * Attachment kinds and bring-in
 
@@ -191,4 +202,4 @@ The first time Emacs opens the database after upgrading (or on =M-x rsr/agent-se
 - *Orchestration unchanged*: =orca= and =emacs-agent= mail/spawn workflows are not altered.
 - *No active plan per session*: launching a child when several plans are attached and none is named with =--task= asks which plan to use rather than picking one automatically. A =--task= given at launch is used as is, with no question.
 - *Single-frame screens*: saved screens track the selected Emacs frame only.
-- *Derived repository rows*: the home codebase and linked-worktree rows of a workspace are computed, not stored, and cannot be edited, moved or removed in =*attachments*=; attach a codebase yourself and that one stored row replaces the derived one.
+- *Derived repository rows*: the home codebase and linked-worktree rows of a workspace are computed, not stored, and cannot be edited, moved or removed in the attachment picker; attach a codebase yourself and that one stored row replaces the derived one.

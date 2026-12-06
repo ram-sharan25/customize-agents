@@ -938,7 +938,7 @@ design:
 `emacs-share file FILE ["why"]` lets an agent hand the user something to read;
 it lands as an unread inbox attachment of the session that receives it (the
 caller without `--to`), counted as `✉N` on its row and workspace and listed in
-`*attachments*` (`C-c s b`), and stays unread until opened. It exists because a terminal is a bad inbox: "look at
+the attachment picker (`C-c s b`), and stays unread until opened. It exists because a terminal is a bad inbox: "look at
 /tmp/plan.md" scrolls away, and is only seen at all if you are already in that
 buffer.
 
@@ -1204,9 +1204,9 @@ rule of the keys: **lowercase finds, uppercase attaches one of that kind here,
 
 | key | does |
 |---|---|
-| `p c w a t g n i r f o` | find that kind at the level at point and below: one match opens, several open the list narrowed to the kind, none open the list, which offers to attach one. `C-u` looks at the whole current workspace. |
-| `SPC`, `e` | the list at the level (`e` is the same buffer, where `k l K m` edit) |
-| `b` | the list narrowed to the inbox |
+| `p c w a t g n i r f o` | find that kind at the level at point and below: one opens, several show the picker, none offers to attach one. `C-u` looks at the whole current workspace. |
+| `SPC`, `e` | the attachment picker at the level; use Embark to edit |
+| `b` | the inbox picker |
 | `P C W A G N I R F O` | attach one of that kind to the level at point, by its picker (`A` an agent or a shell; `C-u` asks the owner first) |
 | `l` | attach the thing at point; always asks the owner, the level at point preselected |
 | `s` | switch workspace; a new name creates one |
@@ -1217,7 +1217,7 @@ rule of the keys: **lowercase finds, uppercase attaches one of that kind here,
 
 `C-c S` is the find letters (and `SPC`) at the current workspace. A key press in
 a terminal finds only what is attached at that agent and below it: what its
-folder and workspace hold is one `^` up in the list, or `C-u` away. With no
+folder and workspace hold is one `C-c ^` up in the picker, or `C-u` away. With no
 workspace alive every key offers to create one. `C-b s` in a keel pane is the
 same workspace switch, and `C-b f` the sessionizer: a live workspace by name
 (switch, its screen restored) or a known project (the repository's workspace,
@@ -1270,14 +1270,12 @@ spellings), the newest history stays the row's own, the one a new send adds
 to, and every other is kept in `attachment_snapshots` beside it, so no sent
 version becomes unreachable; a trigger drops them with the row.
 
-**The submission diff is a key of the attachments list, on purpose.** Saved
+**The submission diff is an Embark action in the attachments picker.** Saved
 versions exist so the user can ask "what changed between the last two times an
 agent sent me this file", without git and across uncommitted edits. That was
 the dashboard's `d`/`D` on a file row; when the dashboard stopped drawing file
-rows the diff had no way to be reached, and was briefly deleted. It is `=` in
-`*attachments*` and `*attachments: history*` (`rsr/agent-attachments-submission-diff`),
-the dired and ediff key for a diff; `d` was free too but `D` is the history's
-"clear", and one key serves both buffers. It acts on a stored inbox row of kind
+rows the diff moved to attachments. Use Embark `=` in either picker
+(`rsr/agent-attachments-submission-diff`). It acts on a stored inbox row of kind
 `file` and refuses anything else. Without a prefix it diffs the newest two
 versions of the item, histories merged (`--submitted-versions`, oldest first,
 each history ordered by when it was last saved); `C-u` asks for any version of
@@ -1438,11 +1436,11 @@ attachment; one unaccounted for undoes the lot. What becomes what:
   so no alert goes quiet until the user takes one out.
 
 **The kinds are a registry, and the classifier is the only recogniser.**
-`rsr/agent-attachments-kinds` lists, in the order of the keys, each kind's
-letter, label and four functions: `:at-point` (does this Org link belong to
-the kind), `:pick` (read one), `:open` and `:missing-p`. `--classify` takes any
-link, bracketed or not, and returns `(:kind :target :label)`: the first kind
-that accepts the normalised link wins, and the target is the canonical spelling
+`rsr/agent-attachments-kinds` lists the kinds in picker group order, with their
+letters, labels, icons and four functions: `:at-point`, `:pick`, `:open` and
+`:missing-p`. `--classify` takes any link, bracketed or not, and returns
+`(:kind :target :label)`: the first kind in `--classification-order` that
+accepts the normalised link wins, and the target is the canonical spelling
 (true name, directories with a slash, a search part kept only for a heading),
 so two spellings of one thing are one attachment. `--thing-at-point` captures
 the cursor and hands it to the classifier: on a dashboard row the agent or
@@ -1492,8 +1490,8 @@ running is not offered; `both` (the `A` key) lists agents and shells together.
 `rsr/agent-attachments--level` gives an owner `(KIND . KEY)` with a string key:
 in a terminal that is a member, that session; on a dashboard or working-view
 line the row, folder or workspace (a workspace heading never changes the
-current workspace); in the list, its own owner; anywhere else the current
-workspace, and nil with no workspace alive. Owners are always conses of a symbol
+current workspace); anywhere else the current workspace, and nil with no
+workspace alive. Owners are always conses of a symbol
 and a string, the store takes integer ids (`--owner`, `--owner-id` convert).
 `--below` is OWNER, then a workspace's folders and members or a folder's
 members; `--up` is the inverse. `--read-owner` asks workspace, then folder or
@@ -1518,34 +1516,26 @@ Every list and find goes through it; `k`, `l`, `K` and `m` on a derived row
 refuse, and opening one stamps nothing; a member row opens as an attachment of
 its agent or shell does, showing just that terminal.
 
-**The list is one section buffer for every level.** `rsr/agent-attachments-list`
-draws "*attachments*" from three buffer-locals (owner, kind, category): a section
-per owner of `--below` (the owner's own first), a section per kind in registry
-order, then that owner's inbox. Narrowing to a kind drops the inbox unless the
-category asks for it. Going up, down or narrowing calls the same function again,
-so the buffer, the offer to attach when a narrowed kind is empty, and the
-heading ("agent A1 in folder F in workspace W") have one path. The list's keys
-are `n`, `p` and the other kind letters, which replace Magit's motion keys in
-this buffer; `g` is agenda, so redraw is `G`. `RET` on a row opens it, on a level heading goes down into that level,
-and on a kind heading folds it. A narrowed list decides "nothing of this kind"
-from the attachments alone, since the inbox is hidden, and then offers to attach.
+**Choosing an existing row uses standard completion.** `rsr/agent-attachments-list`
+collects the level and its descendants once. A kind find skips the inbox and
+opens a sole match directly, offers to attach when empty, or reads a match.
+`SPC` / `e` and `b` always read. `--select-row` groups Inbox first, then kinds
+in registry order, and uses a hash table from unique candidate strings to
+rows. Consult adds kind narrowing when available; otherwise the same metadata
+is served by `completing-read`. `C-c ^` and `C-c +` are local to the prompt so
+they work even with no candidates. Optional Embark actions receive the row
+via a candidate property, not by parsing a label. The category
+`agent-attachment` lets the user opt into Vertico-posframe without changing
+other prompts; the repo does not manage the popup.
 
-**History is the list over a name's ended workspaces.** A workspace's past is
-kept by name, never by id (a new "W" starts empty, and two ended "W"s are two
-sections). `rsr/agent-attachments-history` draws `*attachments: history*` in
-`rsr/agent-attachments-history-mode`, a child of the list mode with two more keys
-(`a` attaches the row at point to the current workspace again as a plain
-attachment, leaving the history row; `D` asks, then `rsr/agent-workspace--history-clear`
-removes the ended workspaces of that name, their folders and rows). The list
-commands that edit, move or change level check `rsr/agent-attachments--history`
-and say "Not in history", so one keymap serves both buffers; kind narrowing and
-the inbox filter work. An ended workspace's folders are drawn even when empty
-(each a section, "nothing attached"), and `emacs-share history` prints a
-`folder NAME` line for each, so an empty folder is not lost to the reader. The
-text an agent reads (`rsr/agent-sessions-share-history`, which resolves the
-caller as the other share functions do and takes its workspace's current name)
-is one tab-separated line per row, oldest workspace first, built by
-`rsr/agent-attachments--history-lines` beside the buffer.
+**History is a separate completion category.** `rsr/agent-attachments-history`
+uses `agent-attachment-history`: rows of ended workspaces with the selected
+name, newest workspace first within each kind. Embark `a` reattaches a row to
+the current workspace without removing the history row. `C-c D` asks before
+clearing the ended workspaces of that name, their folders and rows. The history
+picker omits actions that edit live attachments. `emacs-share history` is still
+backed by `rsr/agent-attachments--history-lines`, a tab-separated text view
+that also includes empty historical folders.
 
 ## Editing
 
