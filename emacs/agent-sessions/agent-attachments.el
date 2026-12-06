@@ -1262,8 +1262,8 @@ workspace; nil for a workspace or a session that is no member."
   (seq-find (lambda (e) (member key (rsr/agent-sessions--member-keys (plist-get e :session))))
             (or rsr/agent-attachments--entries (rsr/agent-sessions--live-entries))))
 
-(defun rsr/agent-attachments--session-name (key &optional bare)
-  "\"agent TITLE\" or \"shell TITLE\" for member KEY, or just TITLE when BARE."
+(defun rsr/agent-attachments--session-label (key)
+  "The (TYPE . TITLE) label for session member KEY."
   (let* ((entry (rsr/agent-attachments--session-entry key))
          (session (plist-get entry :session))
          (shell (if session
@@ -1276,7 +1276,7 @@ workspace; nil for a workspace or a session that is no member."
                                            AND title IS NOT NULL AND title != '' ORDER BY id DESC LIMIT 1"
                                          (list key)))
                     key)))
-    (if bare title (format "%s %s" (if shell "shell" "agent") title))))
+    (cons (if shell "shell" "agent") title)))
 
 (defun rsr/agent-attachments--folder-name (id)
   "The name of folder ID, in a live or an ended workspace, or nil."
@@ -1284,34 +1284,40 @@ workspace; nil for a workspace or a session that is no member."
                        (format "SELECT name FROM %s WHERE id = ?" rsr/agent-workspace--folders-table)
                        (list id))))
 
-(defun rsr/agent-attachments--owner-name (owner &optional bare)
-  "OWNER named alone: \"workspace W\", \"folder F\", \"agent TITLE\".
-With BARE, leave off the owner type."
+(defun rsr/agent-attachments--owner-label (owner)
+  "The (TYPE . TITLE) label for OWNER."
   (pcase (car owner)
-    ('workspace (concat (unless bare "workspace ")
-                        (or (plist-get (rsr/agent-workspace--get (rsr/agent-attachments--owner-id owner))
-                                       :name)
-                            (cdr owner))))
-    ('folder (concat (unless bare "folder ")
-                     (or (rsr/agent-attachments--folder-name (rsr/agent-attachments--owner-id owner))
-                         (cdr owner))))
-    (_ (rsr/agent-attachments--session-name (cdr owner) bare))))
+    ('workspace (cons "workspace"
+                      (or (plist-get (rsr/agent-workspace--get (rsr/agent-attachments--owner-id owner)) :name)
+                          (cdr owner))))
+    ('folder (cons "folder"
+                   (or (rsr/agent-attachments--folder-name (rsr/agent-attachments--owner-id owner))
+                       (cdr owner))))
+    (_ (rsr/agent-attachments--session-label (cdr owner)))))
+
+(defun rsr/agent-attachments--owner-name (owner)
+  "OWNER named alone: \"workspace W\", \"folder F\", \"agent TITLE\"."
+  (pcase-let ((`(,type . ,title) (rsr/agent-attachments--owner-label owner)))
+    (concat type " " title)))
+
+(defun rsr/agent-attachments--owner-chain (owner)
+  "The owners from the workspace down to OWNER."
+  (let (chain)
+    (while owner
+      (push owner chain)
+      (setq owner (rsr/agent-attachments--up owner)))
+    chain))
 
 (defun rsr/agent-attachments--owner-description (owner)
   "OWNER with what it is in: \"agent A1 in folder F in workspace W\"."
-  (let (names)
-    (while owner
-      (push (rsr/agent-attachments--owner-name owner) names)
-      (setq owner (rsr/agent-attachments--up owner)))
-    (mapconcat #'identity (nreverse names) " in ")))
+  (mapconcat #'rsr/agent-attachments--owner-name
+             (nreverse (rsr/agent-attachments--owner-chain owner)) " in "))
 
-(defun rsr/agent-attachments--owner-prompt (owner)
-  "The picker breadcrumb from OWNER's workspace down to OWNER."
-  (let (names)
-    (while owner
-      (push (rsr/agent-attachments--owner-name owner t) names)
-      (setq owner (rsr/agent-attachments--up owner)))
-    (concat (mapconcat #'identity names " › ") " › ")))
+(defun rsr/agent-attachments--owner-prompt (owner group)
+  "The picker breadcrumb from OWNER's workspace down to OWNER and optional GROUP."
+  (concat (mapconcat (lambda (node) (cdr (rsr/agent-attachments--owner-label node)))
+                     (rsr/agent-attachments--owner-chain owner) " › ")
+           (when group (concat " › " group)) " › "))
 
 (defun rsr/agent-attachments--read-owner (&optional default)
   "Read an owner: a workspace, then a folder or the workspace, then an agent or
@@ -1344,9 +1350,7 @@ the folder.  DEFAULT, an owner, has its workspace and folder preselected."
                                (cons "folder"
                                      (mapcar (lambda (id)
                                                (let ((o (rsr/agent-attachments--owner 'folder id)))
-                                                 (cons (string-remove-prefix
-                                                        "folder " (rsr/agent-attachments--owner-name o))
-                                                       o)))
+                                                 (cons (cdr (rsr/agent-attachments--owner-label o)) o)))
                                              folders)))
                           (and loose
                                (cons "agent"
@@ -1494,6 +1498,11 @@ the same kind and target.  Derived rows are attachments, so none come with the
 (defun rsr/agent-attachments--group-kind (row)
   (if (eq (plist-get row :category) 'inbox) 'inbox (plist-get row :kind)))
 
+(defun rsr/agent-attachments--group-title (kind)
+  (plist-get (seq-find (lambda (group) (eq (plist-get group :kind) kind))
+                       rsr/agent-attachments--picker-groups)
+             :group))
+
 (defun rsr/agent-attachments--unread-p (row)
   (and (eq (plist-get row :category) 'inbox) (null (plist-get row :read-at))))
 
@@ -1547,9 +1556,7 @@ the same kind and target.  Derived rows are attachments, so none come with the
            (when-let ((ended (plist-get row :ended-on)))
              (propertize (concat "  · ended " ended) 'face 'shadow))
            (when (and sender (not (string-prefix-p "from " candidate)))
-             (propertize (concat "  from " (string-remove-prefix
-                                           "agent " (string-remove-prefix
-                                                     "shell " (rsr/agent-attachments--session-name sender))))
+             (propertize (concat "  from " (cdr (rsr/agent-attachments--session-label sender)))
                          'face 'shadow))
            (when (rsr/agent-attachments--missing-p row) (propertize "  (missing)" 'face 'error))
            (cond ((plist-get row :member) (propertize "  (member)" 'face 'success))
@@ -1633,10 +1640,7 @@ including when there is no candidate.  Return nil if no row was selected."
                (rsr/agent-sessions--pick
                 prompt choices category :ignore-case t :default (unless choices "")
                 :group (lambda (row)
-                         (plist-get (seq-find (lambda (g) (eq (plist-get g :kind)
-                                                            (rsr/agent-attachments--group-kind row)))
-                                              groups)
-                                    :group))
+                         (rsr/agent-attachments--group-title (rsr/agent-attachments--group-kind row)))
                 :affix #'rsr/agent-attachments--affix
                 :preview (and choices (cons 'auto #'rsr/agent-attachments--preview))
                 :narrow (list :keys (mapcar (lambda (g) (cons (aref (plist-get g :key) 0)
@@ -1685,7 +1689,9 @@ when none match.  CATEGORY optionally limits rows to `attachment' or `inbox'."
           ((and kind rows (not (cdr rows)))
            (rsr/agent-attachments-visit (car rows)))
           (t (when-let ((row (rsr/agent-attachments--select-row
-                             (rsr/agent-attachments--owner-prompt owner)
+                             (rsr/agent-attachments--owner-prompt
+                              owner (rsr/agent-attachments--group-title
+                                     (if (eq category 'inbox) 'inbox kind)))
                              rows 'agent-attachment
                              `(("C-c ^" . ,(lambda () (rsr/agent-attachments-up owner kind category)))
                                ("C-c +" . ,(lambda () (rsr/agent-attachments-attach-here owner)))))))

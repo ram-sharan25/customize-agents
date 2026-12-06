@@ -1263,9 +1263,13 @@ CHOOSE takes the candidates and may select one or invoke a prompt-local key."
           (should (member label (plist-get picker :candidates))))
         (should (equal "Sent" (car (plist-get picker :candidates))))
         (should (string-match-p "Sent.*from sid2.*unread" text)))
-      (should (equal '("Sent")
+      (let ((picker (rsr/agent-attachments-test--inspect-picker
+                      (rsr/agent-attachments-list ws nil 'inbox))))
+        (should (equal '("Sent") (plist-get picker :candidates)))
+        (should (equal "A › Inbox › " (plist-get picker :prompt))))
+      (should (equal "A › Plans › "
                      (plist-get (rsr/agent-attachments-test--inspect-picker
-                                  (rsr/agent-attachments-list ws nil 'inbox)) :candidates)))
+                                 (rsr/agent-attachments-list ws 'plan)) :prompt)))
       (should (equal '("Sent" "A1 link")
                      (plist-get (rsr/agent-attachments-test--inspect-picker
                                   (rsr/agent-attachments-list a1)) :candidates))))))
