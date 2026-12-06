@@ -34,7 +34,7 @@
 (declare-function rsr/agent-workspace--switch-to "agent-workspace" (id))
 (declare-function rsr/agent-workspace--by-name "agent-workspace" (name))
 (declare-function rsr/agent-workspace--live "agent-workspace" ())
-(declare-function rsr/agent-workspace--pick "agent-workspace" (prompt category live &optional projects))
+(declare-function rsr/agent-workspace--pick "agent-workspace" (prompt category live &rest options))
 (defvar rsr/agent-workspace--landing-override)
 (defvar rsr/agent-workspace--restoring)
 (defvar rsr/agent-workspace-current nil)
@@ -685,7 +685,8 @@ when there is none, with a shell in it."
   (interactive)
   (let ((pick (rsr/agent-workspace--pick "Workspace or project › " 'agent-sessionizer
                                          (rsr/agent-workspace--live)
-                                         (rsr/agent-keel--known-projects))))
+                                         :projects (rsr/agent-keel--known-projects)
+                                         :prefix "workspace " :require-match t)))
     (cond ((string-prefix-p "workspace " pick)
            (if-let ((workspace (rsr/agent-workspace--by-name (substring pick (length "workspace ")))))
                (rsr/agent-workspace--switch-to (plist-get workspace :id))

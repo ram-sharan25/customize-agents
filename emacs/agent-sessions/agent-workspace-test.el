@@ -330,6 +330,22 @@
                    (car table))))
         (should (eql previous (call-interactively #'rsr/agent-workspace-switch)))))))
 
+(ert-deftest rsr/agent-workspace-picker-options-are-independent-of-category ()
+  (cl-letf (((symbol-function 'rsr/agent-sessions--workspace-picker-summaries)
+             (lambda (_) (make-hash-table)))
+            ((symbol-function 'rsr/agent-sessions--picker-consult-p) #'ignore)
+            ((symbol-function 'completing-read)
+             (lambda (_prompt table pred match &rest _)
+               (let ((group (completion-metadata-get (completion-metadata "" table pred)
+                                                     'group-function)))
+                 (should match)
+                 (should (equal '("workspace A" "project /repo") (all-completions "" table)))
+                 (should (equal "Projects" (funcall group "project /repo" nil))))
+               "project /repo")))
+    (should (equal "project /repo" (rsr/agent-workspace--pick
+                                    "Pick › " 'example '((:id 1 :name "A"))
+                                    :prefix "workspace " :projects '("/repo") :require-match t)))))
+
 (ert-deftest rsr/agent-workspace-picker-preview-abort-restores-exact-screen ()
   (rsr/agent-workspace-test--with-db
     (let* ((a (rsr/agent-workspace--create "A"))

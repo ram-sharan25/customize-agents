@@ -584,20 +584,21 @@ running Emacs holds it."
     (rsr/agent-workspace--screen-restore
      state (selected-frame) #'rsr/agent-sessions--preview-file)))
 
-(defun rsr/agent-workspace--pick (prompt category live &optional projects)
-  "Pick from LIVE workspaces and optional PROJECTS, using completion CATEGORY."
-  (let* ((sessionizer (eq category 'agent-sessionizer))
-         (summaries (rsr/agent-sessions--workspace-picker-summaries live))
+(cl-defun rsr/agent-workspace--pick (prompt category live
+                                    &key projects prefix require-match empty-first)
+  "Pick from LIVE workspaces and optional PROJECTS, using completion CATEGORY.
+PREFIX, if non-nil, is added to workspace names."
+  (let* ((summaries (rsr/agent-sessions--workspace-picker-summaries live))
          (lookup (make-hash-table :test 'equal))
          (names (mapcar (lambda (row)
-                          (let ((name (concat (when sessionizer "workspace ") (plist-get row :name))))
+                          (let ((name (concat prefix (plist-get row :name))))
                             (puthash name row lookup)
                             name))
                         live))
          (project-icon (when projects (rsr/agent-workspace--picker-icon 'folder "P "))))
     (rsr/agent-sessions--pick
      prompt (append names (mapcar (lambda (path) (concat "project " path)) projects)) category
-     :require-match sessionizer :empty-first (not sessionizer)
+     :require-match require-match :empty-first empty-first
      ;; LIVE is already in used_seq order.  Put unread workspaces first, the
      ;; current workspace last among workspaces, and keep projects in order.
      :order (lambda (left right)
@@ -617,7 +618,7 @@ running Emacs holds it."
      :group (lambda (candidate transform)
               (cond (transform candidate)
                     ((gethash candidate lookup) "Live workspaces")
-                    (sessionizer "Projects")))
+                    (projects "Projects")))
      :affix (lambda (candidate)
               (if-let ((row (gethash candidate lookup)))
                   (rsr/agent-workspace--picker-affix
@@ -629,7 +630,7 @@ running Emacs holds it."
   (rsr/agent-workspace--pick
    (format "workspace (current: %s) › "
            (or (and rsr/agent-workspace-current rsr/agent-workspace--current-name) "none"))
-   'agent-workspace (rsr/agent-workspace--live)))
+   'agent-workspace (rsr/agent-workspace--live) :empty-first t))
 
 ;;;###autoload
 (defun rsr/agent-workspace-switch (name)
