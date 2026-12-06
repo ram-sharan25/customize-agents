@@ -459,23 +459,40 @@ PIECES are (TYPE START END), offsets used by the structural editor."
       (rsr/agent-search--lookup (completing-read "Search: " #'rsr/agent-search--table nil t line)))))
 
 ;;;###autoload
-(defun rsr/agent-search (&optional line)
-  "Search attachments at the level at point, or start with LINE as input.
-TAB enters a child level or settles a filter; RET opens the selection."
+(cl-defun rsr/agent-search (&optional start filters &key open-sole)
+  "Search attachments at START (an owner or line string), with FILTERS.
+Interactively, start at the level at point.  With OPEN-SOLE non-nil, a sole
+attachment matching FILTERS at START and below opens directly; inbox items do
+not count.  TAB enters a child level or settles a filter; RET opens."
   (interactive)
   (let* ((rsr/agent-attachments--entries (rsr/agent-sessions--live-entries))
          (rsr/agent-search--tree (rsr/agent-search--build-tree))
          (rsr/agent-search--affixes (make-hash-table :test #'equal))
          (rsr/agent-search--attach nil)
          (rsr/agent-sessions--previewing rsr/agent-sessions--previewing)
-         (v (rsr/agent-search--read (or line (rsr/agent-search--line (rsr/agent-attachments--level)))))
-         (owner (and (consp v) (plist-get v :level))))
-    (cond (rsr/agent-search--attach (rsr/agent-attachments-attach-here rsr/agent-search--attach))
-          ((not (consp v)) nil)
-          ((eq (car owner) 'workspace) (rsr/agent-workspace--switch-to (rsr/agent-attachments--owner-id owner)))
-          ((eq (car owner) 'session)
-           (rsr/agent-attachments-visit (or (plist-get v :jump) (user-error "No terminal to open"))))
-          ((plist-get v :target) (rsr/agent-attachments-visit v)))))
+         (line-given (stringp start))
+         (owner (if line-given nil (or start (rsr/agent-attachments--level))))
+         (line (if line-given start (rsr/agent-search--line owner filters)))
+         (scope (rsr/agent-search--scope (rsr/agent-search--path (rsr/agent-search--parse line))))
+         (sole (when (and open-sole filters (not (memq 'inbox filters)) scope)
+                 (let ((matches (cl-loop for s in (rsr/agent-search--scope-candidates scope)
+                                         for v = (rsr/agent-search--value s)
+                                         when (and (plist-get v :target)
+                                                   (not (eq (plist-get v :category) 'inbox))
+                                                   (rsr/agent-search--matches v filters owner))
+                                         collect v)))
+                   (and matches (not (cdr matches)) (car matches))))))
+    (if sole
+        (rsr/agent-attachments-visit sole)
+      (let* ((v (rsr/agent-search--read line))
+             (chosen (and (consp v) (plist-get v :level))))
+        (cond (rsr/agent-search--attach (rsr/agent-attachments-attach-here rsr/agent-search--attach))
+              ((not (consp v)) nil)
+              ((eq (car chosen) 'workspace)
+               (rsr/agent-workspace--switch-to (rsr/agent-attachments--owner-id chosen)))
+              ((eq (car chosen) 'session)
+               (rsr/agent-attachments-visit (or (plist-get v :jump) (user-error "No terminal to open"))))
+              ((plist-get v :target) (rsr/agent-attachments-visit v)))))))
 
 (provide 'agent-search)
 ;;; agent-search.el ends here

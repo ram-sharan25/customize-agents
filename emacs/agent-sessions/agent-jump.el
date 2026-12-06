@@ -34,13 +34,8 @@ With no workspace alive the keys say so and offer to create one."
 (defun rsr/agent-jump--find (kind owner)
   "Find at OWNER and below, with KIND prefilled when non-nil.
 A sole attachment of KIND opens directly; inbox items do not count."
-  (let* ((filters (and kind (list kind)))
-         (rows (when (and kind (not (eq kind 'inbox)))
-                 (rsr/agent-attachments--collect (rsr/agent-attachments--below owner)
-                                                 filters 'attachment))))
-    (if (and rows (not (cdr rows)))
-        (rsr/agent-attachments-visit (car rows))
-      (rsr/agent-search (rsr/agent-search--line owner filters)))))
+  (rsr/agent-search owner (and kind (list kind))
+                    :open-sole (and kind (not (eq kind 'inbox)) t)))
 
 (defun rsr/agent-jump--reach (owner key)
   "How to find what was attached to OWNER with the find KEY, from where point is.
