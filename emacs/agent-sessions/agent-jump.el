@@ -167,10 +167,13 @@ workspace or folder."
   (rsr/agent-attachments-history
    (plist-get (rsr/agent-workspace--get (rsr/agent-workspace--require-current)) :name)))
 
-(defun rsr/agent-jump-working-view ()
-  "Open the working view of the dashboard."
-  (interactive)
-  (rsr/agent-sessions-working-view))
+(defun rsr/agent-jump-working-view (&optional sidebar)
+  "Pick an agent or terminal in the working view and jump to it.
+With a prefix argument SIDEBAR, open the working-view dashboard in the sidebar."
+  (interactive "P")
+  (if sidebar
+      (rsr/agent-sessions-working-view)
+    (rsr/agent-sessions-working-view-pick)))
 
 (defun rsr/agent-jump-dashboard ()
   "Open the full dashboard."
@@ -200,8 +203,8 @@ Start it at this checkout's root, or this directory outside a checkout."
 (keymap-set rsr/agent-jump-map "s" #'rsr/agent-jump-switch)
 (keymap-set rsr/agent-jump-map "m" #'rsr/agent-jump-move)
 (keymap-set rsr/agent-jump-map "h" #'rsr/agent-jump-history)
-(keymap-set rsr/agent-jump-map "d" #'rsr/agent-jump-working-view)
-(keymap-set rsr/agent-jump-map "D" #'rsr/agent-jump-dashboard)
+(keymap-set rsr/agent-jump-map "d" #'rsr/agent-jump-dashboard)
+(keymap-set rsr/agent-jump-map "v" #'rsr/agent-jump-working-view)
 (keymap-set rsr/agent-jump-map "T" #'rsr/agent-jump-new-terminal)
 (keymap-set rsr/agent-jump-all-map "SPC" #'rsr/agent-jump-list-all)
 

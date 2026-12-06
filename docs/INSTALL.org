@@ -147,6 +147,7 @@ Add this to your init file:
 (add-to-list 'load-path (expand-file-name "~/.customize-agents/repo/emacs/agent-sessions"))
 (require 'agent-sessions)
 (require 'agent-workflow)
+(require 'agent-jump)
 
 ;; The default backend is vterm; keel is the one this repository is built for.
 (setq rsr/agent-sessions-terminal 'keel)
@@ -157,7 +158,8 @@ Add this to your init file:
 ;; `rsr/agent-sessions-linear-org-file' here would override them.
 
 ;; Keys.  These are the owner's; any free prefix works.
-(global-set-key (kbd "C-c i d") #'rsr/agent-sessions-list)            ; dashboard
+(keymap-global-set "C-c s" 'rsr/agent-jump-map)                       ; workspace jump (d = dashboard, v = working view)
+(keymap-global-set "C-c S" 'rsr/agent-jump-all-map)                   ; workspace jump at current workspace
 (global-set-key (kbd "C-c i i") #'rsr/agent-keel-default)             ; new agent
 (global-set-key (kbd "C-c i l") #'rsr/agent-sessions-visit-last-agent)
 (global-set-key (kbd "C-c i r") #'rsr/agent-sessions-send-region)
@@ -219,7 +221,7 @@ For Codex's =/orca= command, also run =M-x rsr/agent-orchestration-install-skill
 
 ** 7. Open your first agent
 
-1. Open a file inside any git repository, so Emacs's current directory is in it.  If you closed the dashboard after step 5, =C-c i d= brings it back.
+1. Open a file inside any git repository, so Emacs's current directory is in it.  If you closed the dashboard after step 5, =C-c s d= brings it back.
 2. =M-x rsr/agent-keel-claude= (or =C-c i i= with the keys above).
 
 You should see: a new terminal buffer running Claude Code in that directory, and Emacs asking =Folder for the new agent:=.  Pick =No folder=, or type a name to create a folder in that repository.  On the dashboard a row appears under the repository's heading.  A repository Claude has not run in asks first =Do you trust the contents of this folder?=: answer it in the terminal.  Then type a prompt: the row's glyph turns to running, and when Claude stops it shows that it needs you.

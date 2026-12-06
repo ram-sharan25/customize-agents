@@ -1,10 +1,10 @@
 #+title: Using customize-agents
 
-Task by task: the key or command, and what you should see.  Keys under =C-c i= are the ones [[file:INSTALL.org::*5. Configure Emacs][INSTALL.org]] suggests; if you bound others, use yours.  Every command name here is checked against the code; keys marked "harness" were also run in =tests/keel/=.
+Task by task: the key or command, and what you should see.  Keys under =C-c i= and =C-c s= are the ones [[file:INSTALL.org::*5. Configure Emacs][INSTALL.org]] suggests; if you bound others, use yours.  Every command name here is checked against the code; keys marked "harness" were also run in =tests/keel/=.
 
 * Open the dashboard
 
-=C-c i d= (=M-x rsr/agent-sessions-list=) opens the full dashboard (=*Agent Sessions*=); =M-x rsr/agent-sessions-working-view= opens the working view (=*agent-sessions: working*=).
+=C-c s d= (=M-x rsr/agent-sessions-list=) opens the full dashboard (=*Agent Sessions*=); =C-c s v= picks an agent or terminal in the working view, and =C-u C-c s v= (=M-x rsr/agent-sessions-working-view=) opens the working view (=*agent-sessions: working*=) in the sidebar.
 
 A side window opens on the left, 45 columns wide.  =*Agent Sessions*= lists every live workspace Emacs knows; =*agent-sessions: working*= filters the same tree (with every dashboard key) to only workspaces in the working view (or =No workspace in the working view; W on a workspace adds it= when empty), and refreshes keep both buffers in sync.  The tree is: workspace → folder (rows in no folder sit directly under the workspace; empty folders are shown dimmed) → session row.  Attachments are not drawn under rows; rows and workspace headings carry =✉N= for unread inbox items, and a workspace heading shows =● = when current, = [view]= when in the working view, and =!= when any row needs attention.  A worktree is not a heading; it shows as an =@branch= label.  =q= closes the window; the terminals keep running.  Change the side with =rsr/agent-sessions-display-side= (=nil= opens an ordinary window) and the width with =rsr/agent-sessions-window-width=.
 
@@ -203,7 +203,8 @@ The whole model, the lifecycle and the upgrade are in [[file:WORKSPACES.org][WOR
 | =l=                     | Attach the thing at point (a file, a heading, an agent, a URL) to an owner you choose; the level at point is preselected. |
 | =m=                     | Move the agent or shell at point, with what is attached to it, to another workspace or folder. |
 | =h=                     | The current workspace's history.                                                       |
-| =d= / =D=               | The working view / the full dashboard (=C-c i d= opens the same dashboard).            |
+| =d=                     | The full dashboard (=*Agent Sessions*=).                                               |
+| =v=                     | Pick an agent or terminal in the working view (=C-u v= opens the working-view sidebar; =M-.= previews a live pane on demand). |
 | =T=                     | A new shell at the checkout's root, in the workspace and folder at point.              |
 
 =C-c S= is the find letters (and =SPC=) at the current workspace.  After an attach the message names the key that opens it ("=C-c s p= opens it"; "=C-u C-c s p=" when you attached above the level you are at, since a find looks down from there).  The kinds: plan (=p=), codebase (=c=), worktree (=w=), agent (=a=), terminal (=t=), agenda (=g=, a TODO heading or an Area project file), note (=n=), issue (=i=, a Linear URL), pull request (=r=, a GitHub URL), file (=f=), other (=o=).  With no workspace alive, every key offers to create one.  See [[*The attachments picker][The attachments picker]] for actions.
