@@ -58,6 +58,8 @@ code says *what* it does; this file records *why*, so the intent survives edits.
   (see "Shared files") and `emacs-agent` (see "Orchestration"). On every session
   terminal's PATH.
 - `agent-workflow.el` — the planning workflow's keys (see "Workflow keys").
+- `agent-search.el` — `M-x rsr/agent-search`: one editable breadcrumb, filter
+  chips and search field over the live attachment levels. It binds no entry keys.
 - `bin/agent-launch` — the core launcher (see "Workflow keys").
 - `../../skills/orca/` (the repo's top-level `skills/`) — the `/orca` skill an
   agent loads to learn orchestration, and the two guides `emacs-agent guide`

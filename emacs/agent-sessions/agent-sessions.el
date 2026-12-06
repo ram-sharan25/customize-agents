@@ -38,7 +38,9 @@ shared things, which call them.")
   '(agent-sessions-spool agent-sessions-keel agent-sessions-keel-layout)
   "The keel backend's features, in load order: the base requires them first.")
 
-(defconst rsr/agent-sessions--extension-modules '(agent-workflow agent-jump)
+(autoload 'rsr/agent-search "agent-search" "Search attachments at the current workspace level." t)
+
+(defconst rsr/agent-sessions--extension-modules '(agent-workflow agent-jump agent-search)
   "The features that use the dashboard and are not required by it, in load order.
 They are loaded again only when they were loaded before.")
 
