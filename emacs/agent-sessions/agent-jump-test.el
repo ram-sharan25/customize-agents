@@ -96,13 +96,14 @@
 
 (ert-deftest rsr/agent-jump-find-one-opens-several-pick-none-offers ()
   (rsr/agent-jump-test--with-tree
-    (let (opened asked)
+    (let (opened asked accept picked)
       (cl-letf (((symbol-function 'rsr/agent-attachments--open)
                  (lambda (row) (push (plist-get row :target) opened) t))
                 ((symbol-function 'completing-read) (lambda (&rest _) (ert-fail "unexpected picker")))
-                ((symbol-function 'y-or-n-p) (lambda (prompt) (setq asked prompt) t))
+                ((symbol-function 'y-or-n-p) (lambda (prompt) (setq asked prompt) accept))
                 ((symbol-function 'rsr/agent-attachments--pick)
                  (lambda (kind owner)
+                   (setq picked t)
                    (should (eq 'pr kind))
                    (should (equal a2 owner))
                    '(:kind pr :target "https://github.com/o/r/pull/2" :label "Attached"))))
@@ -115,6 +116,11 @@
         (rsr/agent-attachments--attach a2 'pr "https://github.com/o/r/pull/1" "Sent" 'inbox)
         (rsr/agent-jump-test--at a2 (call-interactively #'rsr/agent-jump-find-pr))
         (should (string-match-p "Nothing of kind pull request here" asked))
+        (should-not picked)
+        (should-not (rsr/agent-jump-test--targets a2 'pr))
+        (setq accept t)
+        (rsr/agent-jump-test--at a2 (call-interactively #'rsr/agent-jump-find-pr))
+        (should picked)
         (should (equal '("https://github.com/o/r/pull/2") (rsr/agent-jump-test--targets a2 'pr)))
         ;; Two matches: pick just among the matching attachments, then open it.
         (rsr/agent-attachments--attach a1 'plan "file:/zz/two/" "Two")
