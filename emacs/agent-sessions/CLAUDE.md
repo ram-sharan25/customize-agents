@@ -1439,8 +1439,11 @@ attachment; one unaccounted for undoes the lot. What becomes what:
 
 **The kinds are a registry, and the classifier is the only recogniser.**
 `rsr/agent-attachments-kinds` lists the kinds in picker group order, with their
-letters, labels, icons and four functions: `:at-point`, `:pick`, `:open` and
-`:missing-p`. `--classify` takes any link, bracketed or not, and returns
+letters, labels, icons and five dispatch functions: `:at-point`, `:pick`,
+`:open`, `:missing-p` and `:preview` (defaulting to
+`rsr/agent-attachments--preview-target`; `agent` and `terminal` override it
+with `--preview-agent` and `--preview-terminal` so they only show an existing
+live pane and never start one). `--classify` takes any link, bracketed or not, and returns
 `(:kind :target :label)`: the first kind in `--classification-order` that
 accepts the normalised link wins, and the target is the canonical spelling
 (true name, directories with a slash, a search part kept only for a heading),
@@ -1541,13 +1544,22 @@ promote it ahead of the unread workspaces. The completion categories let the
 user opt into Vertico-posframe;
 the repo does not manage the popup.
 
-**Previews are not visits.** Consult state shows existing panes or temporary
-local file buffers. A workspace preview reads its saved state at most once
-per prompt and never calls the switch, arrival, or save code. The restoration
-binding spans the whole prompt so redisplay and timers cannot persist the
-preview. The state restores the original frame configuration before the real
-selection or on abort. `rsr/agent-sessions-picker-preview` can restrict it to
-attachments or turn it off.
+**Previews are not visits.** `rsr/agent-sessions--pick` takes one optional
+`:preview (MODE . FN)` argument, where `MODE` is `auto` (Consult's default
+preview key, used by attachment and history pickers) or `on-demand` (`M-.`,
+used by workspace switch and the sessionizer), and `FN` displays a candidate
+using `rsr/agent-sessions--preview-file` when a temporary file buffer is needed.
+`rsr/agent-sessions-picker-preview` (boolean, default `t`) toggles preview
+globally; when `nil` or when Consult is not loaded, `:preview` does nothing.
+Consult state shows existing panes or temporary local file buffers, and
+workspace preview reads its saved state at most once per prompt without calling
+switch, arrival, or save code. While a preview or minibuffer is active,
+`rsr/agent-sessions--previewing` (bound inside the layer) and
+`(active-minibuffer-window)` inhibit layout tracking, keel layout saves, and
+`rsr/agent-session--clear-attention-on-focus` (along with binding
+`buffer-list-update-hook` to `nil` around preview display and restore), and the
+state restores the original frame configuration before the real selection or on
+abort.
 
 **History is a separate completion category.** `rsr/agent-attachments-history`
 uses `agent-attachment-history`: rows of ended workspaces with the selected
