@@ -5,6 +5,10 @@
 
 (declare-function consult--read "consult" (table &rest options))
 (declare-function consult--temporary-files "consult" ())
+(defvar consult--narrow)
+
+(defvar-local rsr/agent-sessions--picker-lookup nil
+  "Look up a displayed candidate's value in the active picker.")
 
 (defvar rsr/agent-sessions--previewing nil
   "Non-nil while a picker preview is displayed or being restored.")
@@ -94,43 +98,84 @@ and restores pre-prompt windows, parameters, point and buffer lists on return."
            (set-marker point nil)
            (setq rsr/agent-sessions--previewing nil)))))))
 
-(cl-defun rsr/agent-sessions--pick (prompt candidates category
-                                   &key group affix narrow preview default order empty-first (require-match t))
-  "Read one of CANDIDATES, with PROMPT and completion CATEGORY.
-GROUP is a completion group function.  AFFIX maps one candidate to the
-\(candidate prefix suffix) triple.  Optional ORDER is a stable sort predicate;
-otherwise preserve the supplied order.  DEFAULT and REQUIRE-MATCH are as in
-`completing-read'.  With EMPTY-FIRST, empty input selects the first candidate
-without pinning a default.  NARROW is a Consult narrowing spec.  PREVIEW, when
-non-nil, is (MODE . FN) where MODE is `auto' or `on-demand' and FN takes
-one candidate to display it temporarily."
-  (when order
-    (setq candidates (seq-sort order candidates)))
-  (if (rsr/agent-sessions--picker-consult-p)
-      (let* ((active (and rsr/agent-sessions-picker-preview preview))
-             (mode (car active))
-             (fn (cdr active))
-             (rsr/agent-sessions--previewing rsr/agent-sessions--previewing))
-        (when active
-          (unless (and (memq mode '(auto on-demand)) (functionp fn))
-            (error "Invalid preview spec (expected (auto|on-demand . FN)): %S" preview)))
-        (apply #'consult--read candidates :prompt prompt :category category
-               :require-match require-match :default default :group group :annotate affix
-               :sort nil :narrow narrow
-               :state (and active (rsr/agent-sessions--preview-state fn))
-               (when (and active (eq mode 'on-demand))
-                 '(:preview-key "M-."))))
-    (let ((metadata `(metadata (category . ,category)
-                               ,@(when group `((group-function . ,group)))
-                               ,@(when affix `((affixation-function . ,(apply-partially #'mapcar affix))))
-                               (display-sort-function . identity)
-                               (cycle-sort-function . identity))))
-      (let ((choice (completing-read prompt
-                                     (lambda (input pred action)
-                                       (if (eq action 'metadata) metadata
-                                         (complete-with-action action candidates input pred)))
-                                     nil require-match nil nil default)))
-        (if (and empty-first candidates (equal choice "")) (car candidates) choice)))))
+(defun rsr/agent-sessions--picker-index (choices key)
+  "Index CHOICES by KEY of their labels, adding suffixes to duplicates.
+Return (INDEX . ENTRIES), where each entry is (unique-label . value)."
+  (let ((index (make-hash-table :test #'equal))
+        (reserved (make-hash-table :test #'equal))
+        (entries (mapcar (lambda (choice) (if (consp choice) choice (cons choice choice))) choices)))
+    (dolist (entry entries)
+      (puthash (funcall key (car entry)) t reserved))
+    (cons index
+          (mapcar (lambda (entry)
+                    (let* ((base (car entry)) (label base) (n 1))
+                      (while (or (gethash (funcall key label) index)
+                                 (and (> n 1) (gethash (funcall key label) reserved)))
+                        (setq label (concat base (format " (%d)" (cl-incf n)))))
+                      (puthash (funcall key label) (cons label (cdr entry)) index)))
+                  entries))))
+
+(cl-defun rsr/agent-sessions--pick (prompt choices category
+                                   &key group affix narrow preview default order empty-first
+                                   ignore-case (require-match t))
+  "Read with PROMPT and completion CATEGORY and return the chosen value.
+CHOICES are (label . value) pairs or strings used as both.  Duplicate labels
+get numeric suffixes; IGNORE-CASE folds case for lookup and disambiguation.
+GROUP maps a value to a group title.  AFFIX takes a label and value, and
+returns a (label prefix suffix) triple.  ORDER compares values stably.
+DEFAULT is a value to list first (or \"\" to allow an empty selection).
+EMPTY-FIRST selects the first entry on empty input without pinning a default.
+NARROW takes :keys and a :predicate called with the key and value.
+PREVIEW is (MODE . FN) with MODE `auto' or `on-demand' and FN taking the
+value to preview.  With REQUIRE-MATCH nil, unmatched input is returned as text."
+  (let* ((key (if ignore-case #'downcase #'identity))
+         (indexed (rsr/agent-sessions--picker-index choices key))
+         (index (car indexed))
+         (entries (if order (seq-sort (lambda (a b) (funcall order (cdr a) (cdr b))) (cdr indexed))
+                    (cdr indexed)))
+         (first (and default (rassoc default entries)))
+         (entries (if first (cons first (remq first entries)) entries))
+         (candidates (mapcar #'car entries))
+         (default (or (car first) (and (equal default "") "")))
+         (entry (lambda (label) (gethash (funcall key label) index)))
+         (value (lambda (label) (cdr (funcall entry label))))
+         (lookup (lambda (label &rest _)
+                   (if (and empty-first (equal label "") entries) (cdar entries)
+                     (if-let ((match (funcall entry label))) (cdr match)
+                       (unless require-match label)))))
+         (group (when group (lambda (label transform)
+                              (if transform label (funcall group (funcall value label))))))
+         (affix (when affix (lambda (label) (funcall affix label (funcall value label)))))
+         (predicate (plist-get narrow :predicate))
+         (narrow (if predicate
+                     (plist-put (copy-sequence narrow) :predicate
+                                (lambda (label) (funcall predicate consult--narrow (funcall value label))))
+                   narrow)))
+    (minibuffer-with-setup-hook
+        (lambda () (setq-local rsr/agent-sessions--picker-lookup value))
+      (if (rsr/agent-sessions--picker-consult-p)
+          (let* ((active (and rsr/agent-sessions-picker-preview preview))
+                 (mode (car active))
+                 (fn (cdr active))
+                 (rsr/agent-sessions--previewing rsr/agent-sessions--previewing))
+            (when active
+              (unless (and (memq mode '(auto on-demand)) (functionp fn))
+                (error "Invalid preview spec (expected (auto|on-demand . FN)): %S" preview)))
+            (apply #'consult--read candidates :prompt prompt :category category :lookup lookup
+                   :require-match require-match :default default :group group :annotate affix
+                   :sort nil :narrow narrow :state (and active (rsr/agent-sessions--preview-state fn))
+                   (when (and active (eq mode 'on-demand)) '(:preview-key "M-."))))
+        (let ((metadata `(metadata (category . ,category)
+                                   ,@(when group `((group-function . ,group)))
+                                   ,@(when affix `((affixation-function . ,(apply-partially #'mapcar affix))))
+                                   (display-sort-function . identity)
+                                   (cycle-sort-function . identity))))
+          (funcall lookup
+                   (completing-read
+                    prompt (lambda (input pred action)
+                             (if (eq action 'metadata) metadata
+                               (complete-with-action action candidates input pred)))
+                    nil require-match nil nil default)))))))
 
 (provide 'agent-sessions-picker)
 ;;; agent-sessions-picker.el ends here

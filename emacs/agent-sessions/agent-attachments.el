@@ -914,27 +914,15 @@ workspace by the usual landing rule and restores no screen."
 
 (defun rsr/agent-attachments--read (prompt groups &optional annotate default)
   "The VALUE chosen among GROUPS, each (NAME . ((LINE . VALUE) ...)).
-A line repeated in a later group gets \" (N)\"; ANNOTATE maps a VALUE to its
-annotation.  The line of DEFAULT, a VALUE, is listed first and is what RET
-on empty input takes."
-  (let ((count (make-hash-table :test #'equal))
-        lines)
-    (pcase-dolist (`(,name . ,alist) groups)
-      (pcase-dolist (`(,line . ,value) alist)
-        (let ((n (puthash line (1+ (gethash line count 0)) count)))
-          (push (list (if (= n 1) line (format "%s (%d)" line n)) name value) lines))))
-    (setq lines (nreverse lines))
-    (let* ((first (and default (seq-find (lambda (l) (equal (nth 2 l) default)) lines)))
-           (lines (if first (cons first (remq first lines)) lines))
-           (choice (rsr/agent-sessions--pick
-                    prompt (mapcar #'car lines) 'agent-attachments
-                    :group (lambda (line transform)
-                             (if transform line (nth 1 (assoc line lines))))
-                    :affix (when annotate
-                             (lambda (line)
-                               (list line "" (funcall annotate (nth 2 (assoc line lines))))))
-                    :default (if lines (car first) ""))))
-      (nth 2 (assoc choice lines)))))
+ANNOTATE maps a VALUE to its annotation.  RET on empty input takes DEFAULT."
+  (let* ((choices (cl-loop for (name . alist) in groups
+                           nconc (mapcar (lambda (entry) (cl-list* (car entry) name (cdr entry))) alist)))
+         (first (and default (seq-find (lambda (entry) (equal default (cddr entry))) choices))))
+    (cdr (rsr/agent-sessions--pick
+          prompt choices 'agent-attachments :group #'car
+          :affix (when annotate
+                   (lambda (line entry) (list line "" (funcall annotate (cdr entry)))))
+          :default (if choices (cdr first) "")))))
 
 (defun rsr/agent-attachments--thing (kind link &optional label)
   "LINK classified, but of KIND, as asked for; nil for an empty LINK."
@@ -1487,7 +1475,6 @@ the same kind and target.  Derived rows are attachments, so none come with the
 ;;;; Choosing an existing attachment
 
 (declare-function nerd-icons-octicon "nerd-icons" (icon &rest args))
-(defvar consult--narrow)
 (defvar embark-keymap-alist)
 (defvar embark-transformer-alist)
 (defvar embark-default-action-overrides)
@@ -1497,9 +1484,6 @@ the same kind and target.  Derived rows are attachments, so none come with the
 
 (defconst rsr/agent-attachments--picker-groups
   (cons '(:kind inbox :key "b" :group "Inbox") rsr/agent-attachments-kinds))
-
-(defvar-local rsr/agent-attachments--picker-rows nil
-  "Map of candidate strings to rows in this minibuffer.")
 
 (defun rsr/agent-attachments--optional (feature)
   (require feature nil t))
@@ -1632,70 +1616,42 @@ COMMANDS are (KEY . FUNCTION) bindings that leave the prompt to run FUNCTION,
 including when there is no candidate.  Return nil if no row was selected."
   ;; Keep kind narrowing available on the first attachment prompt if installed.
   (rsr/agent-attachments--optional 'consult)
-  (let ((rows (seq-sort #'rsr/agent-attachments--picker-before-p rows))
-        (lookup (make-hash-table :test #'equal))
-        (reserved (make-hash-table :test #'equal))
-        (affixes (make-hash-table :test #'equal))
-        (groups rsr/agent-attachments--picker-groups)
-        (map (make-sparse-keymap))
-        (leave (make-symbol "attachment-picker-action"))
-        candidates)
-    (dolist (row rows)
-      (puthash (downcase (rsr/agent-attachments--candidate-title row)) t reserved))
-    (dolist (group groups)
-      (dolist (row rows)
-        (when (eq (plist-get group :kind) (rsr/agent-attachments--group-kind row))
-          (let* ((base (rsr/agent-attachments--candidate-title row))
-                 (candidate base)
-                 (n 1))
-            ;; Also avoid collisions when completion ignores case or a label
-            ;; already ends with the suffix we would assign it.
-            (while (or (gethash (downcase candidate) lookup)
-                       (and (> n 1) (gethash (downcase candidate) reserved)))
-              (setq candidate (format "%s (%d)" base (cl-incf n))))
-            (puthash (downcase candidate) row lookup)
-            (push (propertize candidate 'rsr/agent-attachment-row row) candidates)))))
-    (setq candidates (nreverse candidates))
+  (let* ((rows (seq-sort #'rsr/agent-attachments--picker-before-p rows))
+         (groups rsr/agent-attachments--picker-groups)
+         (choices (cl-loop for group in groups
+                           nconc (cl-loop for row in rows
+                                          when (eq (plist-get group :kind)
+                                                   (rsr/agent-attachments--group-kind row))
+                                          collect (cons (propertize (rsr/agent-attachments--candidate-title row)
+                                                                    'rsr/agent-attachment-row row)
+                                                        row))))
+         (map (make-sparse-keymap))
+         (leave (make-symbol "attachment-picker-action")))
     (pcase-dolist (`(,key . ,command) commands)
       (keymap-set map key (lambda () (interactive) (throw leave command))))
-    (let* ((group (lambda (candidate transform)
-                    (if transform candidate
-                      (plist-get (seq-find
-                                  (lambda (g) (eq (plist-get g :kind)
-                                                  (rsr/agent-attachments--group-kind (gethash (downcase candidate) lookup))))
-                                  groups)
-                                 :group))))
-           (affix (lambda (candidate)
-                    (or (gethash candidate affixes)
-                        (puthash candidate (rsr/agent-attachments--affix candidate (gethash (downcase candidate) lookup))
-                                 affixes))))
-           (default (unless candidates ""))
-           (selected
-            (catch leave
-              (minibuffer-with-setup-hook
-                  (lambda ()
-                    (setq-local rsr/agent-attachments--picker-rows lookup)
-                    (when commands
-                      (use-local-map (make-composed-keymap map (current-local-map)))))
-                (rsr/agent-sessions--pick
-                 prompt candidates category :group group :affix affix :default default
-                 :preview (and candidates
-                               (cons 'auto (lambda (candidate)
-                                             (rsr/agent-attachments--preview
-                                              (gethash (downcase candidate) lookup)))))
-                 :narrow
-                 (list :keys (mapcar (lambda (g) (cons (aref (plist-get g :key) 0)
-                                                       (plist-get g :group)))
-                                     groups)
-                       :predicate
-                       (lambda (candidate)
-                         (let* ((row (gethash (downcase candidate) lookup))
-                                (kind (rsr/agent-attachments--kind (plist-get row :kind))))
-                           (or (and (eq consult--narrow ?b) (eq (plist-get row :category) 'inbox))
-                               (and kind (eq consult--narrow (aref (plist-get kind :key) 0))))))))))))
-      (if (functionp selected)
-          (progn (funcall selected) nil)
-        (and selected (gethash (downcase selected) lookup))))))
+    (let ((selected
+           (catch leave
+             (minibuffer-with-setup-hook
+                 (lambda ()
+                   (when commands (use-local-map (make-composed-keymap map (current-local-map)))))
+               (rsr/agent-sessions--pick
+                prompt choices category :ignore-case t :default (unless choices "")
+                :group (lambda (row)
+                         (plist-get (seq-find (lambda (g) (eq (plist-get g :kind)
+                                                            (rsr/agent-attachments--group-kind row)))
+                                              groups)
+                                    :group))
+                :affix #'rsr/agent-attachments--affix
+                :preview (and choices (cons 'auto #'rsr/agent-attachments--preview))
+                :narrow (list :keys (mapcar (lambda (g) (cons (aref (plist-get g :key) 0)
+                                                            (plist-get g :group)))
+                                           groups)
+                              :predicate
+                              (lambda (key row)
+                                (let ((kind (rsr/agent-attachments--kind (plist-get row :kind))))
+                                  (or (and (eq key ?b) (eq (plist-get row :category) 'inbox))
+                                      (and kind (eq key (aref (plist-get kind :key) 0))))))))))))
+      (if (functionp selected) (progn (funcall selected) nil) selected))))
 
 (defun rsr/agent-attachments--attach-picked (owner kind)
   (when-let ((thing (rsr/agent-attachments--pick kind owner)))
@@ -1878,8 +1834,8 @@ Inbox items are dismissed.  Nothing a row points at is touched."
   "Carry CANDIDATE's row through quitting the minibuffer for an Embark action.
 Embark passes the string directly to non-interactive action functions."
   (cons category
-        (if-let ((row (and rsr/agent-attachments--picker-rows
-                           (gethash (downcase candidate) rsr/agent-attachments--picker-rows))))
+        (if-let ((row (and rsr/agent-sessions--picker-lookup
+                           (funcall rsr/agent-sessions--picker-lookup candidate))))
             (propertize candidate 'rsr/agent-attachment-row row)
           candidate)))
 

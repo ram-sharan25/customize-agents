@@ -582,7 +582,7 @@
                  (lambda (_ &rest opts)
                    (should (equal "M-." (plist-get opts :preview-key)))
                    (should (plist-get opts :state))
-                   "workspace Mine"))
+                   (funcall (plist-get opts :lookup) "workspace Mine")))
                 ((symbol-function 'rsr/agent-workspace--switch-to) #'identity))
         (rsr/agent-keel-sessionizer)))))
 
@@ -635,6 +635,8 @@
     (let ((id (rsr/agent-workspace--create "Other")) switched)
       (rsr/agent-workspace--create "Mine")
       (cl-letf (((symbol-function 'completing-read) (lambda (&rest _) "workspace Other"))
+                ((symbol-function 'rsr/agent-workspace--by-name)
+                 (lambda (_) (ert-fail "looked up the selected workspace again")))
                 ((symbol-function 'rsr/agent-workspace--switch-to)
                  (lambda (to) (setq switched to))))
         (rsr/agent-keel-sessionizer))

@@ -32,7 +32,6 @@
 (declare-function rsr/agent-workspace-switch "agent-workspace" (name))
 (declare-function rsr/agent-workspace-from-repo "agent-workspace" (dir))
 (declare-function rsr/agent-workspace--switch-to "agent-workspace" (id))
-(declare-function rsr/agent-workspace--by-name "agent-workspace" (name))
 (declare-function rsr/agent-workspace--live "agent-workspace" ())
 (declare-function rsr/agent-workspace--pick "agent-workspace" (prompt category live &rest options))
 (defvar rsr/agent-workspace--landing-override)
@@ -687,12 +686,8 @@ when there is none, with a shell in it."
                                          (rsr/agent-workspace--live)
                                          :projects (rsr/agent-keel--known-projects)
                                          :prefix "workspace " :require-match t)))
-    (cond ((string-prefix-p "workspace " pick)
-           (if-let ((workspace (rsr/agent-workspace--by-name (substring pick (length "workspace ")))))
-               (rsr/agent-workspace--switch-to (plist-get workspace :id))
-             (user-error "No such workspace: %s" pick)))
-          ((string-prefix-p "project " pick)
-           (rsr/agent-workspace-from-repo (expand-file-name (substring pick (length "project ")))))
+    (cond ((consp pick) (rsr/agent-workspace--switch-to (plist-get pick :id)))
+          ((stringp pick) (rsr/agent-workspace-from-repo (expand-file-name pick)))
           (t (user-error "Nothing chosen")))))
 
 ;;; Agent commands

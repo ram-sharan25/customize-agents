@@ -575,7 +575,7 @@ running Emacs holds it."
 
 (defun rsr/agent-workspace--preview (workspace screens)
   "Preview WORKSPACE's saved screen on the selected frame, caching in SCREENS."
-  (when-let* ((id (plist-get workspace :id))
+  (when-let* ((id (and (consp workspace) (plist-get workspace :id)))
               ((not (eql id rsr/agent-workspace-current)))
               (state (let ((cached (gethash id screens 'unread)))
                        (if (eq cached 'unread)
@@ -588,45 +588,31 @@ running Emacs holds it."
                                     &key projects prefix require-match empty-first)
   "Pick from LIVE workspaces and optional PROJECTS, using completion CATEGORY.
 PREFIX, if non-nil, is added to workspace names."
-  (let* ((summaries (rsr/agent-sessions--workspace-picker-summaries live))
-         (lookup (make-hash-table :test 'equal))
-         (names (mapcar (lambda (row)
-                          (let ((name (concat prefix (plist-get row :name))))
-                            (puthash name row lookup)
-                            name))
-                        live))
-         (project-icon (when projects (rsr/agent-workspace--picker-icon 'folder "P "))))
+  (let ((summaries (rsr/agent-sessions--workspace-picker-summaries live))
+        (project-icon (when projects (rsr/agent-workspace--picker-icon 'folder "P "))))
     (rsr/agent-sessions--pick
-     prompt (append names (mapcar (lambda (path) (concat "project " path)) projects)) category
-     :require-match require-match :empty-first empty-first
-     ;; LIVE is already in used_seq order.  Put unread workspaces first, the
-     ;; current workspace last among workspaces, and keep projects in order.
-     :order (lambda (left right)
-              (let* ((l (gethash left lookup)) (r (gethash right lookup))
-                     (lid (plist-get l :id)) (rid (plist-get r :id)))
-                (and l (or (not r)
-                           (and (not (eql lid rsr/agent-workspace-current))
-                                (or (eql rid rsr/agent-workspace-current)
-                                    (and (> (plist-get (gethash lid summaries) :unread) 0)
-                                         (zerop (plist-get (gethash rid summaries) :unread)))))))))
-     :preview (and names
+     prompt (append (mapcar (lambda (row) (cons (concat prefix (plist-get row :name)) row)) live)
+                    (mapcar (lambda (path) (cons (concat "project " path) path)) projects))
+     category :require-match require-match :empty-first empty-first
+     ;; Preserve used_seq and project order within each rank.
+     :order (let ((rank (lambda (row)
+                          (cond ((stringp row) 3)
+                                ((eql (plist-get row :id) rsr/agent-workspace-current) 2)
+                                ((zerop (plist-get (gethash (plist-get row :id) summaries) :unread)) 1)
+                                (t 0)))))
+              (lambda (left right) (< (funcall rank left) (funcall rank right))))
+     :preview (and live
                    (let ((screens (make-hash-table :test #'eql)))
-                     (cons 'on-demand
-                           (lambda (candidate)
-                             (rsr/agent-workspace--preview
-                              (gethash candidate lookup) screens)))))
-     :group (lambda (candidate transform)
-              (cond (transform candidate)
-                    ((gethash candidate lookup) "Live workspaces")
-                    (projects "Projects")))
-     :affix (lambda (candidate)
-              (if-let ((row (gethash candidate lookup)))
+                     (cons 'on-demand (lambda (row) (rsr/agent-workspace--preview row screens)))))
+     :group (lambda (row) (if (consp row) "Live workspaces" "Projects"))
+     :affix (lambda (candidate row)
+              (if (consp row)
                   (rsr/agent-workspace--picker-affix
                    candidate row (gethash (plist-get row :id) summaries))
                 (list candidate project-icon ""))))))
 
-(defun rsr/agent-workspace--read-name ()
-  "Read a live workspace's name or a new one."
+(defun rsr/agent-workspace--read ()
+  "Read a live workspace row or a new name."
   (rsr/agent-workspace--pick
    (format "workspace (current: %s) › "
            (or (and rsr/agent-workspace-current rsr/agent-workspace--current-name) "none"))
@@ -634,15 +620,17 @@ PREFIX, if non-nil, is added to workspace names."
 
 ;;;###autoload
 (defun rsr/agent-workspace-switch (name)
-  "Switch to workspace NAME, creating a workspace and shell if new.
+  "Switch to workspace NAME (or a workspace row), creating a shell if new.
 Interactively, offer live names with unread workspaces first, then by use,
 with the current workspace last.  An empty NAME leaves things unchanged."
-  (interactive (list (rsr/agent-workspace--read-name)))
-  (let ((name (string-trim name)))
-    (unless (string-empty-p name)
-      (if-let* ((row (rsr/agent-workspace--by-name name)))
-          (rsr/agent-workspace--switch-to (plist-get row :id))
-        (rsr/agent-workspace-new name)))))
+  (interactive (list (rsr/agent-workspace--read)))
+  (if (consp name)
+      (rsr/agent-workspace--switch-to (plist-get name :id))
+    (let ((name (string-trim name)))
+      (unless (string-empty-p name)
+        (if-let* ((row (rsr/agent-workspace--by-name name)))
+            (rsr/agent-workspace--switch-to (plist-get row :id))
+          (rsr/agent-workspace-new name))))))
 
 ;;;###autoload
 (defun rsr/agent-workspace-new (name &optional home)

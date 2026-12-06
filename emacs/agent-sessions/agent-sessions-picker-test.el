@@ -23,10 +23,45 @@
                  "New"))))
     (should (equal "New" (rsr/agent-sessions--pick
                           "Pick › " '("B" "A") 'example
-                          :group (lambda (_ transform) (unless transform "Group"))
-                          :affix (lambda (s) (list s "* " " /a"))
+                          :group (lambda (_) "Group")
+                          :affix (lambda (s _) (list s "* " " /a"))
                           :preview (cons 'auto (lambda (_) (ert-fail "previewed without consult")))
                           :order #'string< :default "A" :require-match nil)))))
+
+(ert-deftest rsr/agent-picker-looks-up-the-same-value-in-both-frontends ()
+  (let ((choices '(("Same" . 1) ("SAME" . 2) ("Same (2)" . 3)))
+        (title (lambda (value) (format "Group %s" value)))
+        (affix (lambda (name value) (list name "" (number-to-string value))))
+        (rsr/agent-sessions-picker-preview t)
+        previewed)
+    (cl-letf (((symbol-function 'rsr/agent-sessions--picker-consult-p) #'ignore)
+              ((symbol-function 'completing-read)
+               (lambda (_ table _pred _match _init _history default)
+                 (should (equal '("SAME (3)" "Same" "Same (2)") (all-completions "" table)))
+                 (should (equal "SAME (3)" default))
+                 (let* ((meta (completion-metadata "" table nil))
+                        (group (completion-metadata-get meta 'group-function)))
+                   (should (equal "Group 2" (funcall group "same (3)" nil)))
+                   (should (equal "same (3)" (funcall group "same (3)" t))))
+                 "same (3)")))
+      (should (= 2 (rsr/agent-sessions--pick "Pick › " choices 'example
+                                             :group title :ignore-case t :default 2))))
+    (cl-letf (((symbol-function 'rsr/agent-sessions--picker-consult-p) (lambda () t))
+              ((symbol-function 'consult--read)
+               (lambda (candidates &rest opts)
+                 (let* ((value (funcall (plist-get opts :lookup) "same (3)" candidates "" nil))
+                        (state (plist-get opts :state)))
+                   (should (equal '("same (3)" "" "2")
+                                  (funcall (plist-get opts :annotate) "same (3)")))
+                   (funcall state 'setup nil)
+                   (funcall state 'preview value)
+                   (funcall state 'exit nil)
+                   (funcall state 'return value)
+                   value))))
+      (should (= 2 (rsr/agent-sessions--pick
+                    "Pick › " choices 'example :affix affix :ignore-case t
+                    :preview (cons 'auto (lambda (value) (setq previewed value)))))))
+    (should (= 2 previewed))))
 
 (ert-deftest rsr/agent-picker-consult-contract ()
   (let* ((narrow '((?x . "Example")))
@@ -53,7 +88,7 @@
                  "A")))
       (should (equal "A" (rsr/agent-sessions--pick
                           "Pick › " '("A") 'example
-                          :affix (lambda (s) (list s "* " ""))
+                          :affix (lambda (s _) (list s "* " ""))
                           :narrow narrow :preview (cons 'auto show))))
       (should (equal calls '("A"))))
     ;; On-demand mode: passes :preview-key "M-." and :state.
