@@ -783,20 +783,28 @@ its agent or shell; anywhere else what `org-store-link' stores, classified."
   (defalias (intern (format "rsr/agent-attachments--missing-%s-p" kind)) #'ignore
     "Nothing is missing: the target is a link, which is not checked."))
 
+(defun rsr/agent-attachments--terminal-target-buffer (row)
+  "Resolve ROW's terminal target to its live buffer, or nil."
+  (rsr/agent-attachments--terminal-buffer
+   (string-remove-prefix "agent-terminal:" (plist-get row :target))))
+
+(defun rsr/agent-attachments--agent-target (row)
+  "Resolve ROW's agent target to (SESSION-ID . LIVE-BUFFER), or nil."
+  (when-let ((sid (nth 1 (rsr/agent-sessions--parse-session-link (plist-get row :target)))))
+    (cons sid (rsr/agent-sessions--buffer-for-agent-session sid))))
+
 (defun rsr/agent-attachments--missing-terminal-p (row)
   "Non-nil when ROW's `agent-terminal:' id has no live buffer."
-  (not (rsr/agent-attachments--terminal-buffer
-        (string-remove-prefix "agent-terminal:" (plist-get row :target)))))
+  (not (rsr/agent-attachments--terminal-target-buffer row)))
 
 (defun rsr/agent-attachments--missing-agent-p (row)
   "Non-nil when ROW's `agent-session:' agent is neither live nor in the log."
-  (let ((sid (nth 1 (rsr/agent-sessions--parse-session-link (plist-get row :target)))))
-    (not (and sid
-              (or (rsr/agent-sessions--session-for-agent-id sid)
-                  (rsr/agent-keel-lost-for-agent sid)
-                  (sqlite-select (rsr/agent-sessions--db)
-                                 "SELECT 1 FROM sessions WHERE agent_sid = ? LIMIT 1"
-                                 (list sid)))))))
+  (pcase (rsr/agent-attachments--agent-target row)
+    (`(,sid . ,buffer)
+     (not (or buffer (rsr/agent-keel-lost-for-agent sid)
+              (sqlite-select (rsr/agent-sessions--db)
+                             "SELECT 1 FROM sessions WHERE agent_sid = ? LIMIT 1" (list sid)))))
+    (_ t)))
 
 (defun rsr/agent-attachments--missing-p (row)
   "Non-nil when the target of attachment ROW is gone.
@@ -838,16 +846,12 @@ Return nil when TARGET is not a directory."
 (defun rsr/agent-attachments--open-agent (row)
   "Show the one live terminal of ROW's agent, never its keel split set (R5);
 resume the agent when it has no live terminal."
-  (let* ((target (plist-get row :target))
-         (sid (nth 1 (rsr/agent-sessions--parse-session-link target)))
-         (buf (and sid (rsr/agent-sessions--buffer-for-agent-session sid))))
-    (if (buffer-live-p buf)
-        (rsr/agent-sessions--show-terminal buf nil t)
-      (rsr/agent-sessions--org-follow-link target))))
+  (if-let ((buf (cdr (rsr/agent-attachments--agent-target row))))
+      (rsr/agent-sessions--show-terminal buf nil t)
+    (rsr/agent-sessions--org-follow-link (plist-get row :target))))
 
 (defun rsr/agent-attachments--open-terminal (row)
-  (let ((buf (rsr/agent-attachments--terminal-buffer
-              (string-remove-prefix "agent-terminal:" (plist-get row :target)))))
+  (let ((buf (rsr/agent-attachments--terminal-target-buffer row)))
     (unless buf (user-error "That terminal is gone"))
     (rsr/agent-sessions--show-terminal buf nil t)))
 
@@ -1592,22 +1596,17 @@ the same kind and target.  Derived rows are attachments, so none come with the
 
 (defun rsr/agent-attachments--preview-agent (row)
   "Preview ROW's live agent pane behind the popup, or nothing if not running."
-  (when-let* ((target (plist-get row :target))
-              (sid (nth 1 (rsr/agent-sessions--parse-session-link target)))
-              (buffer (rsr/agent-sessions--buffer-for-agent-session sid))
-              ((buffer-live-p buffer)))
+  (when-let ((buffer (cdr (rsr/agent-attachments--agent-target row))))
     (rsr/agent-attachments--preview-in-window (selected-window) buffer)))
 
 (defun rsr/agent-attachments--preview-terminal (row)
   "Preview ROW's live terminal pane behind the popup, or nothing if absent."
-  (when-let* ((target (plist-get row :target))
-              (buffer (rsr/agent-attachments--terminal-buffer
-                       (string-remove-prefix "agent-terminal:" target))))
+  (when-let ((buffer (rsr/agent-attachments--terminal-target-buffer row)))
     (rsr/agent-attachments--preview-in-window (selected-window) buffer)))
 
 (defun rsr/agent-attachments--preview (row)
   "Preview attachment ROW by its kind's :preview slot, without visiting."
-  (when (and row (not (rsr/agent-attachments--missing-p row)))
+  (when row
     (let* ((kind (rsr/agent-attachments--kind (plist-get row :kind)))
            (fn (or (plist-get kind :preview)
                    #'rsr/agent-attachments--preview-target)))

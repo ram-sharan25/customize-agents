@@ -607,6 +607,9 @@ Return (MAIN . WORKTREE), canonical directory names."
                 (should (missing 'terminal "agent-terminal:t-dead"))
                 (should (missing 'terminal "agent-terminal:keel:nowhere"))
                 (should (missing 'agent "agent-session:claude::unknown::/tmp/"))
+                ;; A resumed pane is already live, even before its first agent hook.
+                (with-current-buffer shell (setq-local rsr/agent-session--resuming-session-id "resuming"))
+                (should-not (missing 'agent "agent-session:claude::resuming::/tmp/"))
                 ;; An agent the log knows is not missing, running or not.
                 (sqlite-execute (rsr/agent-sessions--db)
                                 "INSERT INTO sessions (emacs_sid, agent_type, agent_sid, worktree, opened_at)
