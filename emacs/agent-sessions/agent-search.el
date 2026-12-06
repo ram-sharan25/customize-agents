@@ -222,7 +222,7 @@ PIECES are (TYPE START END), offsets used by the structural editor."
                                                            (rsr/agent-search--scope-owner scope))) v)))))
 
 (defun rsr/agent-search--lookup (candidate &optional _ input &rest _ignored)
-  "Resolve even a property-free Consult selection; use a sentinel to reset previews."
+  "Resolve a property-free Consult selection, or reset the preview."
   (or (rsr/agent-search--resolve candidate (or input candidate)) 'no-row))
 
 (defun rsr/agent-search--group (s transform)
