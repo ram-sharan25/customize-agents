@@ -23,6 +23,8 @@
 (declare-function ghostel-end-terminal "ghostel")
 (declare-function ghostel-fit-window "ghostel")
 (declare-function ghostel--commit-frame "ghostel")
+(declare-function rsr/agent-sessions-end-terminal "agent-sessions-commands" (buf))
+(declare-function rsr/agent-sessions--emacsclient "agent-sessions-hooks")
 (declare-function rsr/agent-sessions--refresh-if-visible "agent-sessions-base")
 (declare-function rsr/agent-sessions--terminal-environment "agent-sessions-base")
 (declare-function rsr/agent-sessions--log-open "agent-sessions-db")
@@ -407,7 +409,32 @@ dropped here, as they are scheduled."
         (when rsr/agent-keel--id
           (ignore-errors (rsr/agent-keel--mark-ended rsr/agent-keel--id)))
         (when ghostel--pty-out-function (ghostel-end-terminal))
-        (rsr/agent-sessions--refresh-if-visible))))
+        (rsr/agent-sessions--refresh-if-visible)
+        ;; The frame carries the status only: whether a kill caused it is the
+        ;; owner's to say, once this frame is handled.
+        (run-at-time 0 nil #'rsr/agent-keel--end-if-killed buf))))
+
+(defun rsr/agent-keel--end-if-killed (buf &optional info)
+  "End pane BUF's row and buffer when its terminal was ended by an explicit kill.
+That is `keel kill ID' (the owner reports the terminal as `killed') or
+`keel kill --forget ID' (the terminal has left the owner's table), run from
+any shell: the same confirmed end as `k' and `emacs-agent kill', through
+`rsr/agent-sessions-end-terminal'.  An exit, a signal from elsewhere and a
+crash end nothing here, and neither does an owner that does not answer or that
+predates the field: the row stays, stopped, until `k'.  INFO is the owner's
+`list' entry for the terminal when the caller has it."
+  (when (and (buffer-live-p buf) (rsr/agent-keel-pane-p buf)
+             (or info (integerp (buffer-local-value 'rsr/agent-keel--exit buf)))
+             (not (buffer-local-value 'rsr/agent-sessions--ending buf)))
+    (let* ((owner-id (buffer-local-value 'rsr/agent-keel--id buf))
+           (reply (and (not info)
+                       (ignore-errors (rsr/agent-keel--call '((op . "list"))))))
+           (info (or info
+                     (seq-find (lambda (tm) (equal (alist-get 'id tm) owner-id))
+                               (alist-get 'terminals reply)))))
+      (when (and (or info reply) (or (null info) (eq (alist-get 'killed info) t)))
+        (when-let* ((reason (rsr/agent-sessions-end-terminal buf)))
+          (message "keel: %s was killed but could not be ended: %s" owner-id reason))))))
 
 (defun rsr/agent-keel--filter (proc chunk)
   "Read the owner's reply line, then its frames, from CHUNK for PROC's pane."
@@ -853,11 +880,20 @@ This Emacs never counts: an id of its own with no pane was detached here."
   (and (/= (string-to-number emacs-sid) (emacs-pid))
        (rsr/agent-sessions--emacs-alive-p emacs-sid)))
 
+(defun rsr/agent-keel--end-killed-orphan (owner-id)
+  "End OWNER-ID, a killed terminal that has no pane, as its pane's end would.
+That is `rsr/agent-keel-kill-terminal': forget it at the owner, mark its record
+ended and end its member.  An owner that does not answer leaves it for the
+next sync."
+  (condition-case err (rsr/agent-keel-kill-terminal owner-id)
+    (error (message "keel: %s was killed but could not be ended: %s"
+                    owner-id (error-message-string err)))))
+
 (defun rsr/agent-keel--take-up (terminals &optional skip-live-emacs)
   "Give each terminal in TERMINALS that has no pane a pane, and return them.
 TERMINALS are alists from the owner's `list'.  With SKIP-LIVE-EMACS, a
 terminal whose last log row belongs to another Emacs still running is left
-to it."
+to it.  A terminal the owner reports as killed gets no pane: it is ended."
   (let (made)
     (dolist (info terminals)
       (let* ((owner-id (alist-get 'id info))
@@ -872,7 +908,12 @@ to it."
              (agent-sid (plist-get row :agent-sid)))
         (unless (or (rsr/agent-keel--buffer-for-owner-id owner-id)
                     (and skip-live-emacs row
-                         (rsr/agent-keel--other-emacs-p (plist-get row :emacs-sid))))
+                         (rsr/agent-keel--other-emacs-p (plist-get row :emacs-sid)))
+                    ;; Killed while no pane held it: end it at the owner, as
+                    ;; the pane would have, rather than adopt what the spool
+                    ;; replay and the screen restore would then reach.
+                    (and (eq (alist-get 'killed info) t)
+                         (progn (rsr/agent-keel--end-killed-orphan owner-id) t)))
           (when-let* ((id (rsr/agent-keel--new-id))
                       (buf (rsr/agent-keel-attach
                             owner-id nil
@@ -962,6 +1003,23 @@ Terminals another running Emacs holds are left to it.  Returns the new panes."
       (rsr/agent-sessions--log-close-row rsr/agent-session--log-row "crash")
       (setq-local rsr/agent-session--log-row nil))))
 
+(defun rsr/agent-keel--end-forgotten (ids)
+  "End each pane whose terminal the same owner no longer lists among IDS.
+With the owner unrestarted, a terminal leaves its table only by
+`keel kill --forget', which a pane already exited or disconnected is never
+told of: it is as explicit as a kill, and the same teardown ends it.  A pane
+lost with an earlier owner (`gone'), one already being ended and one with no
+terminal yet are not this."
+  (dolist (buf (rsr/agent-keel--panes))
+    (let ((owner-id (buffer-local-value 'rsr/agent-keel--id buf)))
+      (when (and owner-id
+                 (not (member owner-id ids))
+                 (not (eq (buffer-local-value 'rsr/agent-keel--exit buf) 'gone))
+                 (not (buffer-local-value 'rsr/agent-sessions--ending buf)))
+        (when-let* ((reason (rsr/agent-sessions-end-terminal buf)))
+          (message "keel: %s was forgotten but could not be ended: %s"
+                   owner-id reason))))))
+
 (defvar rsr/agent-keel--reconcile-pending nil
   "Non-nil when startup could not reach the owner to sort the records.
 The first sync that reaches it does so instead.")
@@ -969,8 +1027,9 @@ The first sync that reaches it does so instead.")
 (defun rsr/agent-keel--sync ()
   "Bring the panes in line with the owner's terminals; the sync timer's body.
 A changed instance id means the owner restarted: panes on terminals it no
-longer lists read as gone.  Terminals another running Emacs holds are left
-to it.  Nothing escapes: an unreachable owner is nil."
+longer lists read as gone; with the same owner, a pane on a terminal it no
+longer lists was forgotten and is ended.  Terminals another running Emacs
+holds are left to it.  Nothing escapes: an unreachable owner is nil."
   (condition-case err
       ;; Not `rsr/agent-keel-list': an empty owner must not read as unreachable.
       (when-let* ((reply (rsr/agent-keel--call '((op . "list")))))
@@ -989,6 +1048,8 @@ to it.  Nothing escapes: an unreachable owner is nil."
               (message "keel restarted: %d terminal(s) gone" (length gone)))
             (unless rsr/agent-keel--reconcile-pending
               (rsr/agent-keel--reconcile-records ids nil)))
+          (when (and before (equal before rsr/agent-keel--instance))
+            (rsr/agent-keel--end-forgotten ids))
           (when rsr/agent-keel--reconcile-pending
             (rsr/agent-keel--reconcile-at-startup ids))
           (let (orphans)
@@ -1001,7 +1062,10 @@ to it.  Nothing escapes: an unreachable owner is nil."
                     (when-let* ((title (alist-get 'title info)))
                       (setq-local rsr/agent-session-title title))
                     (rsr/agent-keel--reconnect buf)
-                    (rsr/agent-keel--record buf info))
+                    (rsr/agent-keel--record buf info)
+                    ;; A kill whose frame this pane missed.
+                    (when (eq (alist-get 'killed info) t)
+                      (run-at-time 0 nil #'rsr/agent-keel--end-if-killed buf info)))
                 (push info orphans)))
             ;; Only `rsr/agent-keel-adopt-all' takes another live Emacs's.
             (rsr/agent-keel--take-up (nreverse orphans) t))

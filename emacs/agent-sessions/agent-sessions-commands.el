@@ -84,6 +84,48 @@ terminal."
           (message "Copied %s" value))
       (message "No session at point."))))
 
+(declare-function rsr/agent-keel-pane-p "agent-sessions-keel" (&optional buffer))
+(declare-function rsr/agent-keel-reachable-p "agent-sessions-keel" ())
+(declare-function rsr/agent-keel--recorded "agent-sessions-keel" (owner-id))
+
+(defun rsr/agent-sessions--end-buffer (buf &optional ask)
+  "Kill terminal buffer BUF, which ends its terminal and its row.
+What ends them is BUF's own `kill-buffer-hook' (a keel pane ends its terminal
+and its member, any other terminal its member).  The kill asks whether to
+end the terminal too only when ASK is non-nil: `k' asks, an agent's kill does
+not.  Return non-nil when the buffer went.  A buffer that lives on, because
+the question was declined or quit with `C-g', is as it was: its next end is
+its own."
+  (when (buffer-live-p buf)
+    ;; Bound in BUF, where a query function may be a buffer-local member.
+    (with-current-buffer buf
+      (let ((kill-buffer-query-functions (and ask kill-buffer-query-functions))
+            (killed nil))
+        (setq rsr/agent-sessions--ending t)
+        (unwind-protect (setq killed (kill-buffer buf))
+          (when (buffer-live-p buf)
+            (with-current-buffer buf (setq rsr/agent-sessions--ending nil))))
+        killed))))
+
+(defun rsr/agent-sessions-end-terminal (buf)
+  "End the terminal in BUF as `k' does, without asking.
+Its process ends, its buffer and dashboard row go, and its workspace member
+ends (`rsr/agent-workspace--member-ended': its attachments pass up, and the
+workspace ends with its last row).  Return nil on success, else a one-line
+reason nothing was ended.  A keel pane whose owner cannot be reached is not
+ended: killing it would only detach, and the terminal would go on running."
+  (cond
+   ((not (buffer-live-p buf)) "it has no terminal buffer")
+   ((and (rsr/agent-keel-pane-p buf) (not (rsr/agent-keel-reachable-p)))
+    "the keel owner cannot be reached to end its terminal")
+   (t
+    (let ((owner (and (rsr/agent-keel-pane-p buf)
+                      (buffer-local-value 'rsr/agent-keel--id buf))))
+      (cond
+       ((not (rsr/agent-sessions--end-buffer buf)) "the buffer would not die")
+       ((and owner (not (eql 1 (plist-get (rsr/agent-keel--recorded owner) :ended))))
+        "the keel owner did not end its terminal (only the pane went)"))))))
+
 (defun rsr/agent-sessions-kill ()
   "Kill the session at point; a not-running row is forgotten."
   (interactive)
@@ -111,7 +153,7 @@ A not-running row is forgotten: its record ends and its row goes."
      ((not (buffer-live-p buf))
       (message "No session at point."))
      (t
-      (when (kill-buffer buf)
+      (when (rsr/agent-sessions--end-buffer buf t)
         ;; The terminal's kill-buffer hook refreshes the dashboard once, but
         ;; the deleted section cannot be restored and that refresh lands at
         ;; point-min.  Re-render defensively (for terminals without the hook),

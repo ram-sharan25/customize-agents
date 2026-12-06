@@ -79,6 +79,8 @@ emacs-agent spawn --type claude --worktree ~/dev/sample-service_5 \
 emacs-agent send --to 11588-42 --type answer --subject "Use approach B" --body "..."
 emacs-agent send-and-wait --to 11588-42 --subject "Follow-up" --body "..."
 emacs-agent list                          # your workers and their live status
+emacs-agent kill --to 11588-42            # end a finished worker (see "Ending workers")
+emacs-agent kill --done                   # end every finished, clean worker
 ```
 
 ## 1. Choose where each worker runs — this is the decision that matters
@@ -342,8 +344,40 @@ than repeating the claim.
 - The human can jump into any worker's terminal (`RET`) and talk to it directly.
   So a worker may have been redirected by them without telling you — if a report
   contradicts your brief, believe the report.
-- Killing a worker's terminal is the human's call, not yours. There is no kill
-  verb: when you are finished with a worker, leave it idle and say so.
+- When you are finished with a worker, end it with `emacs-agent kill` (below),
+  not `keel kill`: `emacs-agent kill` checks the worker first and always ends
+  the terminal buffer, the dashboard row and the keel record with the process.
+  A plain `keel kill ID` only ends them too when the owner is a keel that
+  reports kills (see the design notes); an older one ends the process alone and
+  leaves a stopped row for the human to clear by hand.
+
+## Ending workers
+
+```bash
+emacs-agent kill --to ADDRESS [--force]   # one worker
+emacs-agent kill --done                   # every worker of yours that is finished
+```
+
+`kill` ends the worker the way the dashboard's `k` does, without asking: its
+process, its terminal buffer, its dashboard row and its keel record all go, and
+whatever it had attached passes up to its folder or workspace (the workspace
+ends with its last row). `ADDRESS` is read as `send --to` reads it.
+
+- It refuses (exit 1, one line saying why) when the worker has not sent `done`
+  and its worktree has uncommitted or untracked changes: that is work you would
+  lose. Read what it left, or pass `--force` when you mean to discard it.
+- It refuses, without `--force`, a terminal that is not a worker you spawned:
+  the human's own shells and other coordinators' workers are not yours to end.
+  It never ends your own terminal.
+- `--done` ends every worker of yours whose last mail was `done` and whose
+  worktree is clean, and prints each worker it killed and each it skipped, with
+  the reason. A worker that reported `done` and then sent more mail is not done
+  until it says so again, and a revived worker has sent no `done` until it sends
+  one of its own. Run it after you have read the reports, not before: a
+  worker is gone once killed, and a revived one comes back with only its
+  conversation.
+- Workers sharing a worktree share its dirt: a co-tenant's unfinished edits make
+  every one of them look unclean. Check by hand and use `--to`.
 
 ## Limits worth knowing
 

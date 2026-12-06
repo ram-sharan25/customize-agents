@@ -246,12 +246,15 @@ Talk to it:
 | =emacs-agent list=                                                 | Your workers and their status                              |
 | =emacs-agent done --summary S=                                     | A worker's final report to its coordinator                 |
 | =emacs-agent ask --question Q=                                     | A worker's question; waits for the answer                  |
+| =emacs-agent kill --to ID [--force]=                               | End a worker as =k= does: process, buffer, row, keel record |
+| =emacs-agent kill --done=                                          | End every worker of yours that sent =done= and left a clean worktree |
 
 More: flags, defaults and failure.
 
 | Verb or flag                                  | Detail                                                                 |
 |-----------------------------------------------+------------------------------------------------------------------------|
 | =emacs-agent guide [--main]=                  | print the worker guide (or the coordinator guide)                      |
+| =kill --to ID [--force]=                      | Refused (exit 1, one line) when the worker has not sent =done= and its worktree is not clean, or when it is not a worker of yours; =--force= overrides both.  Your own terminal is never ended |
 | =send --files A,B --report PATH=              | attach files or a report; =--type= defaults to =status=                |
 | =send-and-wait --type T --types A,B --body B --files F --report R --timeout N --interval N= | the question's type and the answer types to stop on |
 | =done --subject S --to ADDRESS --files --report= | =--to= defaults to your coordinator; subject to =Done=              |

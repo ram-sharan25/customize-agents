@@ -227,6 +227,8 @@ Nothing happens when it is ended or the size is the same."
         ("kill"
          (if (not tm)
              (rsr/agent-keel-test--send proc (rsr/agent-keel-test--err "no such terminal"))
+           ;; The owner says so, as keel does, of a program it ended itself.
+           (unless (alist-get 'exit tm) (rsr/agent-keel-test--update id 'killed t))
            ;; SIGHUP ends the program: 128 + 1.
            (rsr/agent-keel-test--end id 129)
            (when (eq (alist-get 'forget req) t)
@@ -2913,6 +2915,587 @@ row, closed by a crash.  `rsr/agent-keel-test--reconcile' makes it lost."
       (should-not (plist-get (plist-get shell :session) :agent-session-id))
       (should (equal "claude" (plist-get (plist-get agent :session) :agent-type)))
       (should (equal "live-sid" (plist-get (plist-get agent :session) :agent-session-id))))))
+
+;;; Ending workers: `emacs-agent kill' and a plain `keel kill'
+
+;; The workers here are real keel panes on the fake owner above, spawned the
+;; way `emacs-agent spawn' does, and their reports go through
+;; `rsr/agent-orchestration-send', so what the kill reads (the mail record, the
+;; worktree, the coordinator tag) is what a run writes.
+(defun rsr/agent-kill-test--git-dir (parent name)
+  "Make NAME in PARENT a git checkout with one commit; return its directory."
+  (let ((dir (file-name-as-directory (expand-file-name name parent))))
+    (make-directory dir t)
+    (let ((default-directory dir))
+      (dolist (args '(("init" "-q") ("config" "user.email" "t@example.org")
+                      ("config" "user.name" "T")
+                      ("commit" "-q" "--allow-empty" "-m" "start")))
+        (should (zerop (apply #'process-file "git" nil nil nil args)))))
+    dir))
+
+(defun rsr/agent-kill-test--dirty (dir)
+  "Leave an untracked file in the checkout DIR."
+  (with-temp-file (expand-file-name "wip.txt" dir) (insert "half done\n")))
+
+(defun rsr/agent-kill-test--worker (coordinator-id dir)
+  "Spawn a worker of COORDINATOR-ID in DIR; return its terminal id."
+  (let ((result (rsr/agent-orchestration-spawn
+                 coordinator-id "claude" dir (format "work in %s" dir) "" "")))
+    (should (string-prefix-p "Spawned" result))
+    (string-match "\\`Spawned \\(\\S-+\\)" result)
+    (match-string 1 result)))
+
+(defun rsr/agent-kill-test--report (worker-id coordinator-id type)
+  "Mail of TYPE from WORKER-ID to COORDINATOR-ID."
+  (should (string-prefix-p
+           "Sent"
+           (rsr/agent-orchestration-send
+            worker-id coordinator-id type (capitalize type) "ok" "" ""))))
+
+(defun rsr/agent-kill-test--live-p (id)
+  "Non-nil when terminal ID still has a live buffer."
+  (buffer-live-p (gethash id rsr/agent-session-id->buffer)))
+
+(defmacro rsr/agent-kill-test--with-run (&rest body)
+  "Run BODY with a coordinator `coord' (its id) and checkouts under `dir'.
+Binds `coord', `coord-buf' and `dir'; the owner and database are the fake's."
+  (declare (indent 0) (debug t))
+  `(rsr/agent-keel-test--with-ghostel
+     (rsr/agent-keel-test--with-fake-owner
+       (cl-letf (((symbol-function 'process-attributes) #'ignore)
+                 ((symbol-function 'rsr/agent-orchestration--ensure-trusted) #'ignore)
+                 ((symbol-function 'rsr/agent-orchestration--write-brief)
+                  (lambda (&rest _) "/tmp/kill-test-brief.md")))
+         (let* ((coord-buf (rsr/agent-keel-test--open
+                            (rsr/agent-kill-test--git-dir dir "coordinator")))
+                (coord (buffer-local-value 'rsr/agent-session-id coord-buf)))
+           ,@body)))))
+
+(ert-deftest rsr/agent-orchestration-kill-done-worker-leaves-nothing ()
+  "A done worker's buffer, row and keel record go, through `member-ended'."
+  (rsr/agent-kill-test--with-run
+    (let* ((wt (rsr/agent-kill-test--git-dir dir "w1"))
+           (worker (rsr/agent-kill-test--worker coord wt))
+           (buf (gethash worker rsr/agent-session-id->buffer))
+           (key (rsr/agent-keel--owner-key (buffer-local-value 'rsr/agent-keel--id buf)))
+           (ended (symbol-function 'rsr/agent-workspace--member-ended))
+           (refreshes 0) member-ended-keys)
+      (should (rsr/agent-workspace--member key))
+      (rsr/agent-kill-test--report worker coord "done")
+      (cl-letf (((symbol-function 'rsr/agent-workspace--member-ended)
+                 (lambda (k title) (push k member-ended-keys) (funcall ended k title)))
+                ((symbol-function 'rsr/agent-sessions--refresh-if-visible)
+                 (let ((orig (symbol-function 'rsr/agent-sessions--refresh-if-visible)))
+                   (lambda (&rest args) (cl-incf refreshes) (apply orig args)))))
+        (let ((out (rsr/agent-orchestration-kill coord worker nil)))
+          (should (string-prefix-p "Killed" out))))
+      (should-not (buffer-live-p buf))
+      (should-not (rsr/agent-kill-test--live-p worker))
+      (should (equal (list key) member-ended-keys))
+      (should-not (rsr/agent-workspace--member key))
+      (should-not (seq-find (lambda (e) (equal (plist-get e :id) worker))
+                            (rsr/agent-sessions--live-entries)))
+      (should (> refreshes 0))
+      ;; The process is ended and the owner told to forget it.
+      (let ((kills (rsr/agent-keel-test--kills)))
+        (should (= 1 (length kills)))
+        (should (eq t (alist-get 'forget (car kills)))))
+      (should (eql 1 (plist-get (rsr/agent-keel--recorded
+                                 (string-remove-prefix "keel:" key))
+                                :ended)))
+      ;; Its coordinator is untouched.
+      (should (buffer-live-p coord-buf)))))
+
+(ert-deftest rsr/agent-orchestration-kill-refuses-unfinished-dirty-worker ()
+  (rsr/agent-kill-test--with-run
+    (let* ((wt (rsr/agent-kill-test--git-dir dir "w1"))
+           (worker (rsr/agent-kill-test--worker coord wt))
+           (buf (gethash worker rsr/agent-session-id->buffer)))
+      (rsr/agent-kill-test--dirty wt)
+      (let ((out (rsr/agent-orchestration-kill coord worker nil)))
+        (should (string-prefix-p "Refusing" out))
+        (should (string-match-p "done" out))
+        (should-not (string-search "\n" (string-trim out))))
+      (should (buffer-live-p buf))
+      (should-not (rsr/agent-keel-test--kills))
+      ;; A status is not a done.
+      (rsr/agent-kill-test--report worker coord "status")
+      (should (string-prefix-p "Refusing" (rsr/agent-orchestration-kill coord worker nil)))
+      (should (buffer-live-p buf)))))
+
+(ert-deftest rsr/agent-orchestration-kill-force-ends-unfinished-dirty-worker ()
+  (rsr/agent-kill-test--with-run
+    (let* ((wt (rsr/agent-kill-test--git-dir dir "w1"))
+           (worker (rsr/agent-kill-test--worker coord wt))
+           (buf (gethash worker rsr/agent-session-id->buffer)))
+      (rsr/agent-kill-test--dirty wt)
+      (should (string-prefix-p "Killed" (rsr/agent-orchestration-kill coord worker t)))
+      (should-not (buffer-live-p buf))
+      (should (= 1 (length (rsr/agent-keel-test--kills)))))))
+
+(ert-deftest rsr/agent-orchestration-kill-takes-a-clean-worker-with-no-done ()
+  "The refusal is for a worker with neither a done nor a clean tree."
+  (rsr/agent-kill-test--with-run
+    (let* ((wt (rsr/agent-kill-test--git-dir dir "w1"))
+           (worker (rsr/agent-kill-test--worker coord wt)))
+      (should (string-prefix-p "Killed" (rsr/agent-orchestration-kill coord worker nil)))
+      (should-not (rsr/agent-kill-test--live-p worker)))))
+
+(ert-deftest rsr/agent-orchestration-kill-takes-a-done-worker-with-a-dirty-tree ()
+  (rsr/agent-kill-test--with-run
+    (let* ((wt (rsr/agent-kill-test--git-dir dir "w1"))
+           (worker (rsr/agent-kill-test--worker coord wt)))
+      (rsr/agent-kill-test--dirty wt)
+      (rsr/agent-kill-test--report worker coord "done")
+      (should (string-prefix-p "Killed" (rsr/agent-orchestration-kill coord worker nil))))))
+
+(ert-deftest rsr/agent-orchestration-kill-never-the-caller ()
+  (rsr/agent-kill-test--with-run
+    (dolist (force '(nil t))
+      (let ((out (rsr/agent-orchestration-kill coord coord force)))
+        (should (string-prefix-p "Refusing" out))
+        (should (string-match-p "your own" out)))
+      (should (buffer-live-p coord-buf)))
+    (should-not (rsr/agent-keel-test--kills))))
+
+(ert-deftest rsr/agent-orchestration-kill-not-a-worker-of-this-coordinator ()
+  "A shell of the user's, and another coordinator's worker, need --force."
+  (rsr/agent-kill-test--with-run
+    (let* ((shell-buf (rsr/agent-keel-test--open
+                       (rsr/agent-kill-test--git-dir dir "shell")))
+           (shell (buffer-local-value 'rsr/agent-session-id shell-buf))
+           (other-buf (rsr/agent-keel-test--open
+                       (rsr/agent-kill-test--git-dir dir "other")))
+           (other (buffer-local-value 'rsr/agent-session-id other-buf))
+           (theirs (rsr/agent-kill-test--worker
+                    other (rsr/agent-kill-test--git-dir dir "theirs"))))
+      (dolist (id (list shell theirs))
+        (let ((out (rsr/agent-orchestration-kill coord id nil)))
+          (should (string-prefix-p "Refusing" out))
+          (should (string-match-p "worker" out)))
+        (should (rsr/agent-kill-test--live-p id)))
+      (should-not (rsr/agent-keel-test--kills))
+      (should (string-prefix-p "Killed" (rsr/agent-orchestration-kill coord shell t)))
+      (should-not (buffer-live-p shell-buf))
+      (should (rsr/agent-kill-test--live-p theirs)))))
+
+(ert-deftest rsr/agent-orchestration-kill-unknown-address ()
+  (rsr/agent-kill-test--with-run
+    (should (string-prefix-p "No live" (rsr/agent-orchestration-kill coord "nope-1" nil)))
+    (should (string-prefix-p "No Emacs terminal"
+                             (rsr/agent-orchestration-kill "nope-2" coord nil)))))
+
+(ert-deftest rsr/agent-orchestration-kill-by-durable-id ()
+  "The agent's own session id addresses the worker, as `send --to' reads it."
+  (rsr/agent-kill-test--with-run
+    (let* ((wt (rsr/agent-kill-test--git-dir dir "w1"))
+           (worker (rsr/agent-kill-test--worker coord wt))
+           (buf (gethash worker rsr/agent-session-id->buffer)))
+      (rsr/agent-keel-test--hook worker "SessionStart" "durable-sid")
+      (rsr/agent-kill-test--report worker coord "done")
+      (should (string-prefix-p
+               "Killed" (rsr/agent-orchestration-kill coord "durable-sid" nil)))
+      (should-not (buffer-live-p buf)))))
+
+(ert-deftest rsr/agent-orchestration-kill-says-so-when-the-owner-cannot-end-it ()
+  "An unreachable owner would make the kill only a detach; nothing is killed."
+  (rsr/agent-kill-test--with-run
+    (let* ((wt (rsr/agent-kill-test--git-dir dir "w1"))
+           (worker (rsr/agent-kill-test--worker coord wt))
+           (buf (gethash worker rsr/agent-session-id->buffer)))
+      (rsr/agent-kill-test--report worker coord "done")
+      (cl-letf (((symbol-function 'rsr/agent-keel-reachable-p) (lambda () nil)))
+        (let ((out (rsr/agent-orchestration-kill coord worker nil)))
+          (should (string-prefix-p "Refusing" out))
+          (should (string-match-p "owner" out))))
+      (should (buffer-live-p buf)))))
+
+(ert-deftest rsr/agent-orchestration-kill-done-picks-only-eligible-workers ()
+  (rsr/agent-kill-test--with-run
+    (let* ((clean (rsr/agent-kill-test--worker
+                   coord (rsr/agent-kill-test--git-dir dir "clean")))
+           (dirty-wt (rsr/agent-kill-test--git-dir dir "dirty"))
+           (dirty (rsr/agent-kill-test--worker coord dirty-wt))
+           (working (rsr/agent-kill-test--worker
+                     coord (rsr/agent-kill-test--git-dir dir "working")))
+           (resumed (rsr/agent-kill-test--worker
+                     coord (rsr/agent-kill-test--git-dir dir "resumed")))
+           (other-buf (rsr/agent-keel-test--open
+                       (rsr/agent-kill-test--git-dir dir "other")))
+           (other (buffer-local-value 'rsr/agent-session-id other-buf))
+           (theirs (rsr/agent-kill-test--worker
+                    other (rsr/agent-kill-test--git-dir dir "theirs"))))
+      (rsr/agent-kill-test--dirty dirty-wt)
+      (dolist (id (list clean dirty resumed theirs))
+        (rsr/agent-kill-test--report id (if (equal id theirs) other coord) "done"))
+      ;; Reported done, then went on: its last word is a status.
+      (rsr/agent-kill-test--report resumed coord "status")
+      (let ((out (rsr/agent-orchestration-kill-done coord)))
+        (should (string-match-p (format "^killed %s" (regexp-quote clean)) out))
+        (should (string-match-p (format "^skipped %s.*not clean" (regexp-quote dirty)) out))
+        (should (string-match-p (format "^skipped %s.*not sent done" (regexp-quote working)) out))
+        (should (string-match-p (format "^skipped %s.*not sent done" (regexp-quote resumed)) out))
+        (should-not (string-match-p (regexp-quote theirs) out))
+        (should (string-match-p "killed 1, skipped 3" out)))
+      (should-not (rsr/agent-kill-test--live-p clean))
+      (dolist (id (list dirty working resumed theirs other coord))
+        (should (rsr/agent-kill-test--live-p id)))
+      (should (= 1 (length (rsr/agent-keel-test--kills)))))))
+
+(ert-deftest rsr/agent-orchestration-kill-done-with-no-workers ()
+  (rsr/agent-kill-test--with-run
+    (let ((out (rsr/agent-orchestration-kill-done coord)))
+      (should (string-match-p "killed 0, skipped 0" out)))))
+
+;;; A plain `keel kill' from any shell
+
+(defun rsr/agent-kill-test--keel-kill (owner-id &optional forget)
+  "What `keel kill OWNER-ID' sends to the owner, from outside Emacs's pane."
+  (rsr/agent-keel--call `((op . "kill") (id . ,owner-id) ,@(and forget '((forget . t))))))
+
+(defun rsr/agent-kill-test--settle ()
+  "Let the pane's frames and any timer they queued run."
+  (dotimes (_ 6) (accept-process-output nil 0.05)))
+
+(ert-deftest rsr/agent-keel-explicit-kill-runs-the-same-teardown ()
+  "A `keel kill ID' ends the row and buffer like `emacs-agent kill' and `k'."
+  (rsr/agent-kill-test--with-run
+    (let* ((worker (rsr/agent-kill-test--worker
+                    coord (rsr/agent-kill-test--git-dir dir "w1")))
+           (buf (gethash worker rsr/agent-session-id->buffer))
+           (owner (buffer-local-value 'rsr/agent-keel--id buf))
+           (key (rsr/agent-keel--owner-key owner))
+           (ended (symbol-function 'rsr/agent-workspace--member-ended))
+           member-ended-keys)
+      (cl-letf (((symbol-function 'rsr/agent-workspace--member-ended)
+                 (lambda (k title) (push k member-ended-keys) (funcall ended k title))))
+        (rsr/agent-kill-test--keel-kill owner)
+        (should (rsr/agent-keel-test--wait (lambda () (not (buffer-live-p buf))))))
+      (should (equal (list key) member-ended-keys))
+      (should-not (rsr/agent-workspace--member key))
+      (should-not (rsr/agent-kill-test--live-p worker))
+      (should (eql 1 (plist-get (rsr/agent-keel--recorded owner) :ended)))
+      ;; The record is forgotten at the owner too: the teardown asked for it.
+      (should-not (rsr/agent-keel-test--term owner))
+      (should (buffer-live-p coord-buf)))))
+
+(ert-deftest rsr/agent-keel-forgetting-kill-runs-the-teardown-too ()
+  "`keel kill --forget' leaves no record to ask, and is as explicit."
+  (rsr/agent-kill-test--with-run
+    (let* ((worker (rsr/agent-kill-test--worker
+                    coord (rsr/agent-kill-test--git-dir dir "w1")))
+           (buf (gethash worker rsr/agent-session-id->buffer))
+           (owner (buffer-local-value 'rsr/agent-keel--id buf)))
+      (rsr/agent-kill-test--keel-kill owner t)
+      (should (rsr/agent-keel-test--wait (lambda () (not (buffer-live-p buf)))))
+      (should-not (rsr/agent-workspace--member (rsr/agent-keel--owner-key owner))))))
+
+(ert-deftest rsr/agent-keel-exit-and-crash-keep-the-stopped-row ()
+  "An exit, a signal from elsewhere and a crash end no row: `k' does."
+  (rsr/agent-kill-test--with-run
+    (dolist (status '(0 3 129 137 139))
+      (let* ((buf (rsr/agent-keel-test--open
+                   (rsr/agent-kill-test--git-dir dir (format "sh-%d" status))))
+             (id (buffer-local-value 'rsr/agent-session-id buf))
+             (owner (buffer-local-value 'rsr/agent-keel--id buf)))
+        (rsr/agent-keel-test--end owner status)
+        (should (rsr/agent-keel-test--wait
+                 (lambda () (equal status (buffer-local-value 'rsr/agent-keel--exit buf)))))
+        (rsr/agent-kill-test--settle)
+        (should (buffer-live-p buf))
+        (should (rsr/agent-workspace--member (rsr/agent-keel--owner-key owner)))
+        (should (rsr/agent-kill-test--live-p id))
+        (should (rsr/agent-keel-test--term owner))))
+    (should-not (rsr/agent-keel-test--kills))))
+
+(ert-deftest rsr/agent-keel-an-owner-that-does-not-say-killed-ends-nothing ()
+  "An old owner never reports `killed': what it ended reads as an exit."
+  (rsr/agent-kill-test--with-run
+    (let* ((buf (rsr/agent-keel-test--open (rsr/agent-kill-test--git-dir dir "old")))
+           (owner (buffer-local-value 'rsr/agent-keel--id buf)))
+      (cl-letf (((symbol-function 'rsr/agent-keel-test--update)
+                 (let ((orig (symbol-function 'rsr/agent-keel-test--update)))
+                   (lambda (id key value)
+                     (unless (eq key 'killed) (funcall orig id key value))))))
+        (rsr/agent-kill-test--keel-kill owner))
+      (should (rsr/agent-keel-test--wait
+               (lambda () (buffer-local-value 'rsr/agent-keel--exit buf))))
+      (rsr/agent-kill-test--settle)
+      (should (buffer-live-p buf))
+      (should (rsr/agent-workspace--member (rsr/agent-keel--owner-key owner))))))
+
+(ert-deftest rsr/agent-keel-sync-ends-a-kill-whose-frame-the-pane-missed ()
+  (rsr/agent-kill-test--with-run
+    (let* ((buf (rsr/agent-keel-test--open (rsr/agent-kill-test--git-dir dir "missed")))
+           (owner (buffer-local-value 'rsr/agent-keel--id buf)))
+      ;; The owner ended it by a kill; no `x' reached the pane.
+      (rsr/agent-keel-test--update owner 'killed t)
+      (rsr/agent-keel-test--update owner 'alive :json-false)
+      (rsr/agent-keel-test--update owner 'exit 129)
+      (should (buffer-live-p buf))
+      (rsr/agent-keel--sync)
+      (should (rsr/agent-keel-test--wait (lambda () (not (buffer-live-p buf)))))
+      (should-not (rsr/agent-workspace--member (rsr/agent-keel--owner-key owner))))))
+
+(ert-deftest rsr/agent-keel-killing-from-the-dashboard-ends-once ()
+  "`k' and `emacs-agent kill' end the terminal themselves; the owner's
+report of the kill they caused finds no pane left to end."
+  (rsr/agent-kill-test--with-run
+    (let* ((worker (rsr/agent-kill-test--worker
+                    coord (rsr/agent-kill-test--git-dir dir "w1")))
+           (buf (gethash worker rsr/agent-session-id->buffer))
+           (ended (symbol-function 'rsr/agent-workspace--member-ended))
+           (calls 0))
+      (cl-letf (((symbol-function 'rsr/agent-workspace--member-ended)
+                 (lambda (k title) (cl-incf calls) (funcall ended k title))))
+        (should (string-prefix-p "Killed" (rsr/agent-orchestration-kill coord worker t)))
+        (rsr/agent-kill-test--settle))
+      (should-not (buffer-live-p buf))
+      (should (= 1 calls))
+      (should (= 1 (length (rsr/agent-keel-test--kills)))))))
+
+;;; A terminal killed while Emacs was not holding its pane
+
+(defun rsr/agent-kill-test--detached-worker (coord dir name)
+  "A worker of COORD whose pane is gone, as with an Emacs restart; its owner id.
+The terminal and its member row remain; the tables that name the pane are
+cleared, so a reattach finds a terminal with no pane."
+  (let* ((worker (rsr/agent-kill-test--worker
+                  coord (rsr/agent-kill-test--git-dir dir name)))
+         (buf (gethash worker rsr/agent-session-id->buffer))
+         (owner (buffer-local-value 'rsr/agent-keel--id buf)))
+    (with-current-buffer buf (setq rsr/agent-keel--detach-only t))
+    (let ((kill-buffer-query-functions nil)) (kill-buffer buf))
+    (rsr/agent-keel-test--cancel-timers)
+    (should (rsr/agent-workspace--member (rsr/agent-keel--owner-key owner)))
+    owner))
+
+(defun rsr/agent-kill-test--killed-meanwhile (owner)
+  "The owner's view of OWNER after `keel kill OWNER', Emacs holding no pane."
+  (rsr/agent-keel-test--update owner 'killed t)
+  (rsr/agent-keel-test--update owner 'alive :json-false)
+  (rsr/agent-keel-test--update owner 'exit 129))
+
+(defmacro rsr/agent-kill-test--counting-panes (var &rest body)
+  "Run BODY with VAR counting the panes `rsr/agent-keel-attach' opens."
+  (declare (indent 1) (debug t))
+  `(let ((,var 0)
+         (attach (symbol-function 'rsr/agent-keel-attach)))
+     (cl-letf (((symbol-function 'rsr/agent-keel-attach)
+                (lambda (&rest args) (cl-incf ,var) (apply attach args))))
+       ,@body)))
+
+(defun rsr/agent-kill-test--open-log-rows ()
+  "How many `sessions' rows are open."
+  (caar (sqlite-select (rsr/agent-sessions--db)
+                       "SELECT COUNT(*) FROM sessions WHERE closed_at IS NULL")))
+
+(ert-deftest rsr/agent-keel-reattach-ends-a-terminal-killed-while-emacs-was-down ()
+  "No pane, no log row and no registry entry: the teardown runs at the owner."
+  (rsr/agent-kill-test--with-run
+    (let* ((owner (rsr/agent-kill-test--detached-worker coord dir "w1"))
+           (key (rsr/agent-keel--owner-key owner))
+           (ended (symbol-function 'rsr/agent-workspace--member-ended))
+           (rows (rsr/agent-kill-test--open-log-rows))
+           (entries (hash-table-count rsr/agent-sessions))
+           member-ended-keys)
+      (rsr/agent-kill-test--killed-meanwhile owner)
+      (rsr/agent-kill-test--counting-panes panes
+        (cl-letf (((symbol-function 'rsr/agent-workspace--member-ended)
+                   (lambda (k title) (push k member-ended-keys) (funcall ended k title))))
+          (should-not (rsr/agent-keel-reattach)))
+        (should (= 0 panes)))
+      (should-not (rsr/agent-keel--buffer-for-owner-id owner))
+      (should (= rows (rsr/agent-kill-test--open-log-rows)))
+      (should (= entries (hash-table-count rsr/agent-sessions)))
+      (should (equal (list key) member-ended-keys))
+      (should-not (rsr/agent-workspace--member key))
+      (should (eql 1 (plist-get (rsr/agent-keel--recorded owner) :ended)))
+      ;; Forgotten at the owner, once.
+      (should-not (rsr/agent-keel-test--term owner))
+      (should (= 1 (length (rsr/agent-keel-test--kills)))))))
+
+(ert-deftest rsr/agent-keel-sync-ends-an-orphan-killed-while-emacs-was-down ()
+  (rsr/agent-kill-test--with-run
+    (let* ((owner (rsr/agent-kill-test--detached-worker coord dir "w1"))
+           (key (rsr/agent-keel--owner-key owner)))
+      (rsr/agent-keel--sync)
+      (rsr/agent-kill-test--killed-meanwhile owner)
+      (rsr/agent-kill-test--counting-panes panes
+        (rsr/agent-keel--sync)
+        (should (= 0 panes)))
+      (should-not (rsr/agent-keel--buffer-for-owner-id owner))
+      (should-not (rsr/agent-workspace--member key))
+      (should-not (rsr/agent-keel-test--term owner))
+      (should (buffer-live-p coord-buf)))))
+
+(ert-deftest rsr/agent-keel-startup-gives-spooled-events-no-pane-of-a-killed-terminal ()
+  "Spool replay and the screen restore run after the take-up: neither may find
+a pane for a terminal that was already killed."
+  (rsr/agent-kill-test--with-run
+    (let* ((owner (rsr/agent-kill-test--detached-worker coord dir "w1"))
+           seen)
+      (rsr/agent-kill-test--killed-meanwhile owner)
+      (cl-letf (((symbol-function 'rsr/agent-sessions-spool-replay)
+                 (lambda () (push (rsr/agent-keel--buffer-for-owner-id owner) seen)
+                   (push 'replay seen)))
+                ((symbol-function 'rsr/agent-workspace--startup-restore)
+                 (lambda () (push (rsr/agent-keel--buffer-for-owner-id owner) seen)
+                   (push 'restore seen))))
+        (rsr/agent-kill-test--counting-panes panes
+          (rsr/agent-keel-startup)
+          (should (= 0 panes))))
+      (should (equal '(restore nil replay nil) seen))
+      (rsr/agent-kill-test--settle)
+      (should-not (rsr/agent-keel--buffer-for-owner-id owner)))))
+
+(ert-deftest rsr/agent-keel-reattach-leaves-a-killed-terminal-of-a-live-emacs ()
+  "Another running Emacs holds it, as for any terminal: it is that Emacs's."
+  (rsr/agent-kill-test--with-run
+    (let ((wt (rsr/agent-kill-test--git-dir dir "theirs")))
+      (cl-letf (((symbol-function 'process-attributes)
+                 (lambda (pid) (and (= pid 88888) '((comm . "Emacs"))))))
+        (rsr/agent-keel-test--log-row "88888-5" "sid-c" wt "other")
+        (rsr/agent-keel-test--add-terminal-in "88888-5" wt)
+        (rsr/agent-kill-test--killed-meanwhile "88888-5")
+        (should-not (rsr/agent-keel-reattach))
+        (should-not (rsr/agent-keel-test--kills))))))
+
+;;; Ending a buffer: the query hooks and a quit
+
+(ert-deftest rsr/agent-sessions-end-buffer-quit-leaves-no-ending-flag ()
+  "`C-g' at `k's question leaves the pane as it was: a later `keel kill' ends it."
+  (rsr/agent-kill-test--with-run
+    (let* ((worker (rsr/agent-kill-test--worker
+                    coord (rsr/agent-kill-test--git-dir dir "w1")))
+           (buf (gethash worker rsr/agent-session-id->buffer))
+           (owner (buffer-local-value 'rsr/agent-keel--id buf)))
+      (cl-letf (((symbol-function 'y-or-n-p) (lambda (&rest _) (signal 'quit nil))))
+        (should (eq 'quit (condition-case err (rsr/agent-sessions--end-buffer buf t)
+                            (quit (car err))))))
+      (should (buffer-live-p buf))
+      (should-not (buffer-local-value 'rsr/agent-sessions--ending buf))
+      (should-not (rsr/agent-keel-test--kills))
+      ;; The owner's report of an outside kill still reaches the pane.
+      (rsr/agent-kill-test--keel-kill owner)
+      (should (rsr/agent-keel-test--wait (lambda () (not (buffer-live-p buf)))))
+      (should-not (rsr/agent-workspace--member (rsr/agent-keel--owner-key owner))))))
+
+(ert-deftest rsr/agent-sessions-end-buffer-declined-leaves-no-ending-flag ()
+  (rsr/agent-kill-test--with-run
+    (let* ((worker (rsr/agent-kill-test--worker
+                    coord (rsr/agent-kill-test--git-dir dir "w1")))
+           (buf (gethash worker rsr/agent-session-id->buffer)))
+      (with-current-buffer buf
+        (add-hook 'kill-buffer-query-functions #'ignore nil t)
+        (add-hook 'kill-buffer-query-functions (lambda () nil) 90 t))
+      (should-not (rsr/agent-sessions--end-buffer buf t))
+      (should (buffer-live-p buf))
+      (should-not (buffer-local-value 'rsr/agent-sessions--ending buf)))))
+
+(ert-deftest rsr/agent-orchestration-kill-ignores-a-buffer-local-query-hook ()
+  "A pane's own query hook must not make `emacs-agent kill' ask or refuse."
+  (rsr/agent-kill-test--with-run
+    (let* ((worker (rsr/agent-kill-test--worker
+                    coord (rsr/agent-kill-test--git-dir dir "w1")))
+           (buf (gethash worker rsr/agent-session-id->buffer))
+           (asked nil))
+      (with-current-buffer buf
+        (add-hook 'kill-buffer-query-functions
+                  (lambda () (setq asked t) nil) nil t))
+      (should (string-prefix-p "Killed" (rsr/agent-orchestration-kill coord worker nil)))
+      (should-not asked)
+      (should-not (buffer-live-p buf)))))
+
+;;; A forget the pane was never told of
+
+(ert-deftest rsr/agent-keel-sync-ends-an-exited-pane-whose-terminal-was-forgotten ()
+  "`keel kill --forget' of a terminal that had already exited sends no `x'."
+  (rsr/agent-kill-test--with-run
+    (let* ((buf (rsr/agent-keel-test--open (rsr/agent-kill-test--git-dir dir "sh")))
+           (owner (buffer-local-value 'rsr/agent-keel--id buf))
+           (key (rsr/agent-keel--owner-key owner)))
+      (rsr/agent-keel--sync)            ; the instance is known
+      (rsr/agent-keel-test--end owner 0)
+      (should (rsr/agent-keel-test--wait
+               (lambda () (equal 0 (buffer-local-value 'rsr/agent-keel--exit buf)))))
+      (rsr/agent-kill-test--settle)
+      (should (buffer-live-p buf))
+      (rsr/agent-kill-test--keel-kill owner t)
+      (should-not (rsr/agent-keel-test--term owner))
+      (rsr/agent-kill-test--settle)
+      (should (buffer-live-p buf))
+      (rsr/agent-keel--sync)
+      (should (rsr/agent-keel-test--wait (lambda () (not (buffer-live-p buf)))))
+      (should-not (rsr/agent-workspace--member key))
+      (should (buffer-live-p coord-buf)))))
+
+(ert-deftest rsr/agent-keel-sync-ends-a-dropped-pane-whose-terminal-was-forgotten ()
+  "A pane whose connection dropped misses the kill's `x' frame as well."
+  (rsr/agent-kill-test--with-run
+    (let* ((buf (rsr/agent-keel-test--open (rsr/agent-kill-test--git-dir dir "sh")))
+           (owner (buffer-local-value 'rsr/agent-keel--id buf))
+           (key (rsr/agent-keel--owner-key owner)))
+      (rsr/agent-keel--sync)            ; the instance is known
+      (delete-process (buffer-local-value 'rsr/agent-keel--proc buf))
+      (rsr/agent-keel-test--cancel-timers)
+      (rsr/agent-kill-test--keel-kill owner t)
+      (rsr/agent-kill-test--settle)
+      (should (buffer-live-p buf))
+      (rsr/agent-keel--sync)
+      (should (rsr/agent-keel-test--wait (lambda () (not (buffer-live-p buf)))))
+      (should-not (rsr/agent-workspace--member key))
+      (should (eql 1 (plist-get (rsr/agent-keel--recorded owner) :ended))))))
+
+(ert-deftest rsr/agent-keel-sync-keeps-panes-the-owner-still-lists-or-lost ()
+  "Only a terminal the same owner no longer lists is ended: a listed one, one
+lost with an earlier owner (`gone') and a pane still being made stay."
+  (rsr/agent-kill-test--with-run
+    (let* ((listed (rsr/agent-keel-test--open (rsr/agent-kill-test--git-dir dir "a")))
+           (lost (rsr/agent-keel-test--open (rsr/agent-kill-test--git-dir dir "b")))
+           (lost-owner (buffer-local-value 'rsr/agent-keel--id lost)))
+      (rsr/agent-keel--sync)
+      (rsr/agent-keel--gone lost)
+      (rsr/agent-keel-test--update lost-owner 'alive :json-false)
+      (setq rsr/agent-keel-test--terminals
+            (seq-remove (lambda (tm) (equal (alist-get 'id tm) lost-owner))
+                        rsr/agent-keel-test--terminals))
+      (rsr/agent-keel--sync)
+      (rsr/agent-kill-test--settle)
+      (should (buffer-live-p listed))
+      (should (buffer-live-p lost))
+      (should-not (rsr/agent-keel-test--kills)))))
+
+;;; A worker revived after it reported done
+
+(ert-deftest rsr/agent-orchestration-kill-ignores-a-done-from-before-a-revival ()
+  "A `done' filed under the conversation's id by an earlier terminal is not the
+revived worker's: it has sent nothing since it started."
+  (rsr/agent-kill-test--with-run
+    (let* ((wt (rsr/agent-kill-test--git-dir dir "w1"))
+           (first (rsr/agent-kill-test--worker coord wt)))
+      (rsr/agent-keel-test--hook first "SessionStart" "durable-sid")
+      (rsr/agent-kill-test--report first coord "done")
+      (should (string-prefix-p "Killed" (rsr/agent-orchestration-kill coord first nil)))
+      ;; Long enough ago to precede the terminal that revives the conversation.
+      (sqlite-execute (rsr/agent-sessions--db)
+                      "UPDATE mail SET sent_at = sent_at - 100")
+      (let* ((second (rsr/agent-kill-test--worker coord wt))
+             (buf (gethash second rsr/agent-session-id->buffer)))
+        (rsr/agent-keel-test--hook second "SessionStart" "durable-sid")
+        (rsr/agent-kill-test--dirty wt)
+        (let ((out (rsr/agent-orchestration-kill coord second nil)))
+          (should (string-prefix-p "Refusing" out))
+          (should (string-match-p "not sent done" out)))
+        (should (buffer-live-p buf))
+        ;; --done reads the same record.
+        (should (string-match-p "^skipped .*not sent done"
+                                (rsr/agent-orchestration-kill-done coord)))
+        (should (buffer-live-p buf))
+        ;; Its own done counts.
+        (rsr/agent-kill-test--report second coord "done")
+        (should (string-prefix-p "Killed" (rsr/agent-orchestration-kill coord second nil)))
+        (should-not (buffer-live-p buf))))))
 
 (provide 'agent-sessions-keel-test)
 ;;; agent-sessions-keel-test.el ends here

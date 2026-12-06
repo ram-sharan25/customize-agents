@@ -487,6 +487,29 @@
         (should (= (1- before) (length (window-list nil 'nomini))))
         (should (get-buffer-window b))))))
 
+(ert-deftest rsr/agent-keel-kill-pane-keeps-a-pane-whose-owner-cannot-end-it ()
+  "With the owner out of reach, ending would only detach and the program would
+run on with no pane: the pane and its window stay, and the user is told."
+  (rsr/agent-keel-layout-test--with
+    (let* ((a (rsr/agent-keel-layout-test--pane "ta" "g1"))
+           (b (rsr/agent-keel-layout-test--pane "tb" "g1"))
+           (said nil))
+      (set-window-buffer (selected-window) a)
+      (set-window-buffer (split-window-right) b)
+      (let ((before (length (window-list nil 'nomini))))
+        (cl-letf (((symbol-function 'y-or-n-p) (lambda (&rest _) t))
+                  ((symbol-function 'rsr/agent-keel-reachable-p) (lambda () nil))
+                  ((symbol-function 'message)
+                   (lambda (fmt &rest args) (push (apply #'format fmt args) said))))
+          (with-selected-window (get-buffer-window a)
+            (rsr/agent-keel-kill-pane)))
+        (should (buffer-live-p a))
+        (should (get-buffer-window a))
+        (should (= before (length (window-list nil 'nomini))))
+        (should-not (rsr/agent-keel-test--kills))
+        (should (rsr/agent-workspace--member "keel:ta"))
+        (should (seq-find (lambda (m) (string-search "owner cannot be reached" m)) said))))))
+
 (ert-deftest rsr/agent-keel-split-opens-in-the-same-cwd-and-group ()
   (rsr/agent-keel-layout-test--with
     (let* ((a (rsr/agent-keel-layout-test--pane "ta" "g1" "/private/tmp")))

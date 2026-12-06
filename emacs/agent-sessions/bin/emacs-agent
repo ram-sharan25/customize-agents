@@ -11,6 +11,8 @@
 #   emacs-agent wait [--types csv] [--timeout SECONDS] [--interval SECONDS]
 #   emacs-agent list
 #   emacs-agent worktrees
+#   emacs-agent kill --to ADDRESS [--force]
+#   emacs-agent kill --done
 #   emacs-agent guide [--main]
 #
 # Every verb but `guide' is an emacsclient call into the Emacs that owns this
@@ -32,7 +34,7 @@ find_emacsclient || true
 selfdir=$(cd -- "$(dirname -- "$0")" 2>/dev/null && pwd -P) || selfdir=""
 
 usage() {
-  sed -n '3,14p' "$0" | sed -e 's/^# \{0,1\}//'
+  sed -n '3,16p' "$0" | sed -e 's/^# \{0,1\}//'
 }
 
 die() { echo "emacs-agent: $1" >&2; exit 1; }
@@ -131,13 +133,13 @@ esac
 type_=""; to=""; subject=""; body=""; files=""; report_path=""
 worktree=""; task=""; title=""; summary=""; question=""; types=""; model=""
 effort=""; strength=""; avoid=""; only=""; strength_given=""
-timeout=90; interval=3; peek=""; main=""
+timeout=90; interval=3; peek=""; main=""; force=""; done_=""
 
 while [ $# -gt 0 ]; do
   # A value option at the end of the line would make `shift 2' fail and,
   # without -e, loop here for ever.
   case "$1" in
-    --peek|--main|-h|--help) ;;
+    --peek|--main|--force|--done|-h|--help) ;;
     -*) [ $# -ge 2 ] || die "$1 needs a value" ;;
   esac
   case "$1" in
@@ -163,6 +165,8 @@ while [ $# -gt 0 ]; do
     --interval) interval=${2:-}; shift 2 ;;
     --peek) peek=1; shift ;;
     --main) main=1; shift ;;
+    --force) force=1; shift ;;
+    --done) done_=1; shift ;;
     -h|--help) usage; exit 0 ;;
     *) die "unknown option: $1 (try 'emacs-agent help')" ;;
   esac
@@ -346,6 +350,24 @@ case "$verb" in
     need_session
     out=$(call_or_die "(rsr/agent-orchestration-worktrees \"$(esc "$EMACS_AGENT_SESSION_ID")\")")
     report "$out" 'repo:*'
+    ;;
+
+  kill)
+    need_session
+    # End a worker the way the dashboard's `k' does: its process, buffer, row
+    # and keel record, through one entry point in Emacs.  Refusals come back
+    # as the printed value, like every other verb's.
+    if [ -n "$done_" ]; then
+      [ -z "$to" ] || die "kill --done takes no --to"
+      [ -z "$force" ] || die "kill --done takes no --force"
+      out=$(call_or_die "(rsr/agent-orchestration-kill-done \"$(esc "$EMACS_AGENT_SESSION_ID")\")")
+      report "$out" '*Done: killed*'
+    else
+      [ -n "$to" ] || die "kill needs --to ADDRESS (or --done)"
+      f=nil; [ -z "$force" ] || f=t
+      out=$(call_or_die "(rsr/agent-orchestration-kill \"$(esc "$EMACS_AGENT_SESSION_ID")\" \"$(esc "$to")\" $f)")
+      report "$out" 'Killed*'
+    fi
     ;;
 
   *)

@@ -609,7 +609,7 @@ damaged file is exit 2 rather than "no blocks". The tests point
 
 `bin/emacs-agent` lets an agent start another agent in another worktree and
 block until it reports. Its verbs are spawn, send, send-and-wait, done, ask,
-check, wait, list, and worktrees. It reaches Emacs the way `emacs-share`
+check, wait, list, worktrees, and kill. It reaches Emacs the way `emacs-share`
 does, and returns its failures as the printed value for the same reason.
 
 **Emacs owns only what an agent cannot do for itself.** There are no task rows,
@@ -619,6 +619,82 @@ and a second copy in a table would be a second thing to keep honest — with the
 table losing, because only the agent knows why it changed its mind. What is left
 is the part an agent genuinely cannot do: start a terminal, address a live one,
 and wait for it.
+
+**A finished worker is ended through the dashboard's own end, not by keel.**
+`emacs-agent kill` exists because `keel kill ID` ends only the process: the
+pane buffer, the row and the ended record stayed, and dozens of dead workers
+piled up for the user to clear by hand. Ending a worker is killing its pane
+buffer without the question `k` asks (`rsr/agent-sessions--end-buffer`, with
+the query functions bound to nil as every programmatic kill does), because the
+buffer's own hooks are the end: a keel pane tells the owner to kill and forget,
+marks the record ended and calls `rsr/agent-workspace--member-ended`, which passes
+its attachments up and ends the workspace with its last row. So there is one
+teardown, `rsr/agent-sessions-end-terminal`, and the verb, `k` and any future
+caller share it; a second implementation would drift from what `k` does.
+`C-b x` (`rsr/agent-keel-kill-pane`) asks once and then calls it too, so it
+too refuses to end a pane whose owner cannot be reached, keeping the pane and
+its window and saying why, instead of detaching and leaving the program running
+with no pane.
+
+The query functions are bound inside the buffer, because a buffer-local one is
+what a binding made from another buffer would not shadow, and the
+`rsr/agent-sessions--ending` mark is cleared by `unwind-protect`, so a `C-g` at
+`k`'s question (which unwinds past the kill) leaves no mark that would silence
+the owner's report of a later outside `keel kill`. One
+case it refuses: an unreachable owner, where the hook can only detach and the
+terminal would go on running under a pane that is gone.
+
+**A plain `keel kill` takes the same road, because keel now says it was a kill.**
+The exit status cannot: `keel kill` gives 129 (`SIGHUP`) or, when the program
+ignores it, 137, and so does a `kill -HUP` or `kill -9` from anywhere else, and
+the `x` frame carries the status alone. So the owner marks the terminal before
+it signals and reports `"killed": true` in `list` (and its `.meta` file), left
+out for an exit, a crash and a kill of an ended terminal. On an `x` frame
+(deferred by a zero timer, since the frame is handled inside the process filter)
+and in the sync, `rsr/agent-keel--end-if-killed` asks `list` and, for a killed
+terminal, calls the one teardown above. Only a confirmed end removes
+membership, and an explicit kill is one; an exit or crash still leaves the
+stopped row until `k`. Two readings go with it: a terminal missing from the
+table right after its `x` was forgotten (`keel kill --forget`, which is as
+explicit and leaves no record to ask), and a missing field means not killed, so
+an owner that predates the change ends nothing, and an Emacs that predates it
+ignores the field. `rsr/agent-sessions--ending` marks a buffer already being
+ended, so the owner's report of the kill `k` or `emacs-agent kill` caused ends
+nothing twice.
+
+A kill that happened while no pane held the terminal (Emacs down, or the pane
+detached) never reaches an `x` frame, and the owner lists the terminal with
+`killed`. `rsr/agent-keel--take-up`, which startup, the sync and
+`rsr/agent-keel-adopt-all` use to give panes to terminals that have none, ends
+such a terminal without ever adopting it (`rsr/agent-keel--end-killed-orphan`,
+which is `rsr/agent-keel-kill-terminal`: forget at the owner, mark the record
+ended, end the member). Adopting it first would open a log row and a registry
+entry, and the spool replay and the screen restore that follow the take-up
+would deliver mail to, or restore a workspace around, a terminal about to be
+torn down. A terminal another running Emacs holds is still left to it.
+
+The same gap exists for a pane that is already exited, or whose connection
+dropped, when `keel kill --forget` runs: no `x` frame reaches it, and the
+terminal is simply gone from the table. With the owner unrestarted (the same
+instance id as the last sync), the sync ends every pane whose owner id the list
+no longer holds (`rsr/agent-keel--end-forgotten`, through
+`rsr/agent-sessions-end-terminal`). A restarted owner is the other case, and
+unchanged: those panes read as `gone`, their rows stay until `k`, and a `gone`
+pane is never ended here.
+
+The checks are about what the coordinator could lose, not about who may kill.
+A worker that has not sent `done` and has a dirty worktree is refused, because
+its edits are the one thing nothing can bring back; a clean tree or a `done` is
+enough for an explicit kill, and `--done` asks for both. "Sent `done`" is the
+type of the last mail *from* the worker in the mail record (so a `done` followed
+by a status is not done), read under both identities the sender could have been
+filed under, and only mail sent since the terminal began: a revived worker has
+the conversation's id, so a `done` the terminal before it sent would otherwise
+read as its own and let a kill take the revived worker at its first minute. A terminal that is not a worker of the caller (the user's own
+shells, another coordinator's worker) needs `--force`, and the caller's own
+terminal is refused even then: its reply would never be read. "A worker of the
+caller" is the buffer-local coordinator tag spawn and revival set, compared by
+buffer as well as id so an id an Emacs restart replaced still matches.
 
 **Several workers may share a worktree, and nothing here stops them.** The
 constraint is not one agent per checkout — parallel readers (research, review,

@@ -587,6 +587,10 @@ once its first hook fires, and preserved across subsequent hook events.")
 This prevents fork auto-detection from restoring a relationship removed with
 `rsr/agent-sessions-detach-parent'.")
 
+(defvar-local rsr/agent-sessions--ending nil
+  "Non-nil while this terminal buffer is being ended (`rsr/agent-sessions--end-buffer').
+The owner's report of the kill that caused it must not end it a second time.")
+
 (defvar-local rsr/agent-session--marked-unread nil
   "When non-nil, the user marked this session as needing attention (`u').
 Kept on the buffer rather than in `rsr/agent-sessions' so it works for a plain
