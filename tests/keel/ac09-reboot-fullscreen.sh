@@ -13,8 +13,15 @@ wait_for 'pane_text "$oid" | grep -q before-vim-two' 10 || fail AC9 "the shell d
 pane_run "$buf" "vim -u NONE -N $keel_dir/f.txt"
 wait_for 'pane_all "$oid" | grep -q line-in-file' 15 || fail AC9 "vim did not draw"
 old=$oid
-keel kill "$old" >/dev/null          # the reboot: the program ends, the file stays
+# The reboot: the program ends by a signal from outside keel, the file stays.
+# Not `keel kill`: that is an explicit kill, which the dashboard answers by
+# forgetting the terminal and its file; a signal leaves the stopped row.
+pid=$(keel list | awk -v id="$old" '$1==id { for (i = 2; i <= NF; i++) if ($i ~ /^pid=/) print substr($i, 5) }')
+[ -n "$pid" ] || fail AC9 "no pid for $old"
+kill -HUP "$pid"
 wait_for 'keel list | grep -q "^$old ended"' 5 || fail AC9 "$old did not end"
+sleep 2
+keel list | grep -q "^$old ended" || fail AC9 "the dashboard forgot $old: a signal is not a kill"
 ev "(let ((rsr/agent-keel--seed \"$old\")) (rsr/agent-keel-open \"$keel_dir/repo\" \"ac9-pane\") t)" >/dev/null
 wait_for '[ "$(ev "(and (get-buffer \"ac9-pane\") t)")" = t ]' 10 || fail AC9 "no new pane"
 sleep 3

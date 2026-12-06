@@ -57,7 +57,7 @@ Run with =KEEL_TEST_GUI=1 bash tests/keel/<name>.sh=: =lib.sh='s =emacs_start= p
 * AC9. Reboot replay of a full-screen program
 - Script: =tests/keel/ac09-reboot-fullscreen.sh=
 - Where: terminal Emacs (private tmux server =keel-test-tmux-<run>=), test owner, test Emacs =keel-test-<run>=.
-- Terminal Emacs. vim open in a shell pane with two lines printed before it; its terminal is killed (file kept); =rsr/agent-keel-open= with that terminal as the seed starts a new one: the pane is not on the alternate screen (=ghostel-alt-screen-p= nil), the new shell answers, and the two old lines are above it.
+- Terminal Emacs. vim open in a shell pane with two lines printed before it; its program ends by =kill -HUP= from outside keel (the reboot; file kept, and the stopped row stays: a =keel kill= would be an explicit kill that the dashboard forgets, file and all); =rsr/agent-keel-open= with that terminal as the seed starts a new one: the pane is not on the alternate screen (=ghostel-alt-screen-p= nil), the new shell answers, and the two old lines are above it.
 - Result: PASS on 2026-12-03 (Task 29, owner at f1f3604).
 
 * AC10. Starts at login
