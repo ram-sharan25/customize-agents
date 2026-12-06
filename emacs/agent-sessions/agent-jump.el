@@ -30,13 +30,8 @@ With no workspace alive the keys say so and offer to create one."
                (or (rsr/agent-attachments--current-owner) (user-error "No workspace"))))))
 
 (defun rsr/agent-jump--find (kind owner)
-  "Open the one thing of KIND at OWNER and below it, else list them narrowed to KIND.
-With none, the list offers to attach one."
-  (let ((rows (rsr/agent-attachments--collect (rsr/agent-attachments--below owner)
-                                              (list kind) 'attachment)))
-    (if (and rows (null (cdr rows)))
-        (rsr/agent-attachments--open (car rows))
-      (rsr/agent-attachments-list owner kind))))
+  "Find an attachment of KIND at OWNER or below it."
+  (rsr/agent-attachments-list owner kind))
 
 (defun rsr/agent-jump--reach (owner key)
   "How to find what was attached to OWNER with the find KEY, from where point is.
@@ -128,12 +123,12 @@ With a prefix argument, start at the current workspace."
   (rsr/agent-attachments-list (rsr/agent-jump--owner all) nil 'inbox))
 
 (defun rsr/agent-jump-list-all ()
-  "List everything attached in the current workspace, grouped by owner and kind."
+  "List everything attached in the current workspace, grouped by kind."
   (interactive)
   (rsr/agent-attachments-list (rsr/agent-jump--owner t)))
 
 (defalias 'rsr/agent-jump-edit #'rsr/agent-jump-list
-  "Edit what is attached: the list, where k, l, K and m remove, relabel, re-kind and move.")
+  "Pick an attachment and use Embark to remove, relabel, re-kind or move it.")
 
 (defun rsr/agent-jump-attach (&optional _arg)
   "Attach the thing at point to a workspace, folder or agent you pick.
