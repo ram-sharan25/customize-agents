@@ -605,7 +605,7 @@ damaged file is exit 2 rather than "no blocks". The tests point
 
 `bin/emacs-agent` lets an agent start another agent in another worktree and
 block until it reports. Its verbs are spawn, send, send-and-wait, done, ask,
-check, wait, list, and worktrees. It reaches Emacs the way `emacs-share`
+check, wait, list, worktrees, and kill. It reaches Emacs the way `emacs-share`
 does, and returns its failures as the printed value for the same reason.
 
 **Emacs owns only what an agent cannot do for itself.** There are no task rows,
@@ -615,6 +615,32 @@ and a second copy in a table would be a second thing to keep honest — with the
 table losing, because only the agent knows why it changed its mind. What is left
 is the part an agent genuinely cannot do: start a terminal, address a live one,
 and wait for it.
+
+**A finished worker is ended through the dashboard's own end, not by keel.**
+`emacs-agent kill` exists because `keel kill ID` ends only the process: the
+pane buffer, the row and the ended record stayed, and dozens of dead workers
+piled up for the user to clear by hand. Ending a worker is killing its pane
+buffer without the question `k` asks (`rsr/agent-sessions--end-buffer`, with
+the query functions bound to nil as every programmatic kill does), because the
+buffer's own hooks are the end: a keel pane tells the owner to kill and forget,
+marks the record ended and calls `rsr/agent-workspace--member-ended`, which passes
+its attachments up and ends the workspace with its last row. So there is one
+teardown, `rsr/agent-sessions-end-terminal`, and the verb, `k` and any future
+caller share it; a second implementation would drift from what `k` does. One
+case it refuses: an unreachable owner, where the hook can only detach and the
+terminal would go on running under a pane that is gone.
+
+The checks are about what the coordinator could lose, not about who may kill.
+A worker that has not sent `done` and has a dirty worktree is refused, because
+its edits are the one thing nothing can bring back; a clean tree or a `done` is
+enough for an explicit kill, and `--done` asks for both. "Sent `done`" is the
+type of the last mail *from* the worker in the mail record (so a `done` followed
+by a status is not done), read under both identities the sender could have been
+filed under. A terminal that is not a worker of the caller (the user's own
+shells, another coordinator's worker) needs `--force`, and the caller's own
+terminal is refused even then: its reply would never be read. "A worker of the
+caller" is the buffer-local coordinator tag spawn and revival set, compared by
+buffer as well as id so an id an Emacs restart replaced still matches.
 
 **Several workers may share a worktree, and nothing here stops them.** The
 constraint is not one agent per checkout — parallel readers (research, review,

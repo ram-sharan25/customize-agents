@@ -55,6 +55,11 @@ Rules:
 - `emacs-share file FILE "why"` hands a file to the *human* in their dashboard.
   That is not a substitute for reporting `done` to your coordinator.
 
+Your coordinator ends you with `emacs-agent kill` once you have reported
+`done`, and refuses while you have not and your worktree has uncommitted
+changes. So commit what your task says to commit, or say in `done` what you
+left, before you report: a clean tree after `done` is what lets it end you.
+
 The human can also talk to you directly in this terminal. If they redirect you,
 do what they say — and say so in your `done` summary, because your coordinator's
 plan is now out of date.
