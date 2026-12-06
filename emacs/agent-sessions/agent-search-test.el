@@ -5,6 +5,10 @@
 (require 'agent-search)
 (require 'agent-attachments-test)
 
+(defvar vertico--input)
+(defvar vertico--index)
+(defvar vertico--candidates)
+
 (defmacro rsr/agent-search-test--tree (&rest body)
   "Run BODY against a private database and a live workspace/folder/session."
   (declare (indent 0))
@@ -47,7 +51,14 @@
         (dolist (spelling (list short (symbol-name full)))
           (should (equal (rsr/agent-search--filters (rsr/agent-search--parse (concat "@" spelling " ")))
                          (list full))))
-        (should (equal (list (list :chip full)) (rsr/agent-search-test--rows (concat "@" short))))))))
+        (should (equal (list (list :chip full)) (rsr/agent-search-test--rows (concat "@" short)))))
+      (dolist (short '("r" "."))  ; non-prefix shorts must work for try-completion, too.
+        (let* ((base "A › @plan ") (line (concat base "@" short))
+               (result (try-completion line #'rsr/agent-search--table)))
+          (should (string-prefix-p base result))
+          (should (equal result (concat base (car (all-completions line #'rsr/agent-search--table)))))
+          (should (eq (rsr/agent-search--filter short)
+                      (plist-get (rsr/agent-search--lookup result) :chip))))))))
 
 (ert-deftest rsr/agent-search-scope-order-filtering-and-cache ()
   (rsr/agent-search-test--tree
@@ -128,7 +139,8 @@
   (declare (indent 2))
   `(with-temp-buffer
      (insert ,line) (goto-char (+ (point-min) ,pos))
-     (cl-letf (((symbol-function 'minibuffer-contents-no-properties) (lambda () (buffer-string)))
+     (cl-letf (((symbol-function 'minibuffer-contents-no-properties)
+                (lambda () (buffer-substring-no-properties (point-min) (point-max))))
                ((symbol-function 'minibuffer-prompt-end) #'point-min)
                ((symbol-function 'delete-minibuffer-contents) #'erase-buffer)) ,@body)))
 
@@ -157,6 +169,63 @@
         (should (equal (buffer-string) "A › feat/one › @plan @here @file needle"))
         (call-interactively (keymap-lookup rsr/agent-search--map "C-c DEL"))
         (should (equal (buffer-string) "A › feat/one › needle"))))))
+
+(defmacro rsr/agent-search-test--vertico (index &rest body)
+  "Drive commands with Vertico's selected INDEX over real search candidates."
+  (declare (indent 1))
+  `(let ((vertico--input t) (vertico--index ,index) vertico--candidates)
+     (cl-letf (((symbol-function 'vertico--update)
+                (lambda (&optional _)
+                  (setq vertico--candidates
+                        (rsr/agent-search--completions (minibuffer-contents-no-properties)
+                                                       #'rsr/agent-search--table)))))
+       ,@body)))
+
+(ert-deftest rsr/agent-search-slash-follows-selection-on-empty-field ()
+  (rsr/agent-search-test--tree
+    (rsr/agent-search--scope '("A"))
+    (let ((completion-styles '(basic)))
+      (rsr/agent-search-test--edit "A › " (length "A › ")
+        (rsr/agent-search-test--vertico 0
+          (rsr/agent-search--slash)
+          (should (equal (buffer-string) "A › feat/one › "))))
+      (rsr/agent-search-test--edit "A › " (length "A › ")
+        (rsr/agent-search-test--vertico 1
+          (should (equal (plist-get (rsr/agent-search--selected) :label) "Masthead"))
+          (rsr/agent-search--slash)
+          (should (equal (buffer-string) "A › /")))))))
+
+(ert-deftest rsr/agent-search-slash-descends-or-inserts-literal ()
+  (rsr/agent-search-test--tree
+    (dolist (name '("feat/two" "feat/one-more"))
+      (rsr/agent-sessions--folder-create name w))
+    (let ((rsr/agent-search--tree (rsr/agent-search--build-tree))
+          (completion-styles '(basic)))
+      (pcase-dolist (`(,field . ,result)
+                    '(("feat" . "A › @plan feat/")
+                      ("feat/one" . "A › feat/one › @plan ") ; exact, despite `feat/one-more'
+                      ("feat/t" . "A › feat/two › @plan ")
+                      ("/tmp/unknown" . "A › @plan /tmp/unknown/")))
+        (let ((line (concat "A › @plan " field)))
+          (rsr/agent-search-test--edit line (length line)
+            (rsr/agent-search--slash)
+            (should (equal (buffer-string) result))))))))
+
+(ert-deftest rsr/agent-search-tab-settles-chip-and-leaves-attachment-query-intact ()
+  (rsr/agent-search-test--tree
+    (rsr/agent-search--scope '("A"))
+    (let ((completion-styles '(basic)))
+      (dolist (vertico '(nil t))
+        (cl-labels ((tab () (if vertico (rsr/agent-search-test--vertico 0 (rsr/agent-search--tab))
+                              (rsr/agent-search--tab))))
+          (rsr/agent-search-test--edit "A › @plan @fi" (length "A › @plan @fi")
+            (tab)
+            (should (equal (buffer-string) "A › @plan @file ")))
+          (rsr/agent-search-test--edit "A › Mas" (length "A › Mas")
+            (cl-letf (((symbol-function 'vertico-insert) (lambda () (ert-fail "TAB inserted a raw candidate")))
+                      ((symbol-function 'minibuffer-complete) (lambda () (ert-fail "TAB completed a raw candidate"))))
+              (tab)
+              (should (equal (buffer-string) "A › Mas")))))))))
 
 (ert-deftest rsr/agent-search-local-fuzzy-and-orderless-base ()
   (rsr/agent-search-test--tree
