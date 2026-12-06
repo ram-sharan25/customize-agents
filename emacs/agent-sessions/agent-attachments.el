@@ -623,16 +623,17 @@ the Notes folder, but not the Area's hub `<Area>/<Area>.org'."
 
 (defconst rsr/agent-attachments-kinds
   (mapcar
-   (pcase-lambda (`(,kind ,key ,label ,group ,icon))
+   (pcase-lambda (`(,kind ,key ,label ,group ,icon . ,preview))
      (let ((name (symbol-name kind)))
        (list :kind kind :key key :label label :group group :icon icon
              :at-point (intern (format "rsr/agent-attachments--at-point-%s" name))
              :pick (intern (format "rsr/agent-attachments--pick-%s" name))
              :open (intern (format "rsr/agent-attachments--open-%s" name))
-             :missing-p (intern (format "rsr/agent-attachments--missing-%s-p" name)))))
+             :missing-p (intern (format "rsr/agent-attachments--missing-%s-p" name))
+             :preview (or (car preview) 'rsr/agent-attachments--preview-target))))
    '((worktree "w" "worktree" "Worktrees" "git_branch")
-     (agent "a" "agent" "Agents" "person")
-     (terminal "t" "terminal" "Terminals" "terminal")
+     (agent "a" "agent" "Agents" "person" rsr/agent-attachments--preview-agent)
+     (terminal "t" "terminal" "Terminals" "terminal" rsr/agent-attachments--preview-terminal)
      (plan "p" "plan" "Plans" "project")
      (codebase "c" "codebase" "Codebases" "repo")
      (issue "i" "issue" "Issues" "issue_opened")
@@ -645,7 +646,8 @@ the Notes folder, but not the Area's hub `<Area>/<Area>.org'."
 Each plist gives a kind, key, singular label, group heading, Octicon name,
 and dispatch functions.  :at-point takes an Org link and says whether it is of the
 kind, :pick takes (OWNER) and reads one, :open takes a row and opens it,
-:missing-p takes a row and says whether its target is gone.")
+:missing-p takes a row and says whether its target is gone, and :preview takes
+a row and shows it temporarily (default `rsr/agent-attachments--preview-target').")
 
 (defun rsr/agent-attachments--kind (kind)
   "The registry's plist of KIND, a symbol, or nil."
@@ -1575,34 +1577,6 @@ the same kind and target.  Derived rows are attachments, so none come with the
            (when (rsr/agent-attachments--unread-p row)
              (propertize "  unread" 'face 'warning))))))
 
-(defun rsr/agent-attachments--picker-preview (lookup)
-  "Preview a candidate in LOOKUP without visiting or changing its row."
-  (when (and rsr/agent-sessions-picker-preview (rsr/agent-sessions--picker-consult-p))
-    (rsr/agent-sessions--picker-window-preview
-     (lambda (candidate frame open)
-       (when-let* ((row (gethash (downcase candidate) lookup))
-                   (target (plist-get row :target)))
-         (cond
-          ((eq (plist-get row :kind) 'agent)
-           (when-let* ((sid (nth 1 (rsr/agent-sessions--parse-session-link target)))
-                       (buffer (rsr/agent-sessions--buffer-for-agent-session sid)))
-             (rsr/agent-attachments--preview-in-window (selected-window) buffer)))
-          ((eq (plist-get row :kind) 'terminal)
-           (when-let ((buffer (rsr/agent-attachments--terminal-buffer
-                               (string-remove-prefix "agent-terminal:" target))))
-             (rsr/agent-attachments--preview-in-window (selected-window) buffer)))
-          ((string-prefix-p "file:" target)
-           (when-let* ((buffer (funcall open (car (rsr/agent-attachments--file-parts target))))
-                       (here (selected-window))
-                       (other (or (seq-find (lambda (window)
-                                             (and (not (eq here window))
-                                                  (not (window-dedicated-p window))
-                                                  (not (window-parameter window 'window-side))))
-                                           (window-list frame 'nomini))
-                                  (ignore-errors (split-window here nil 'right))
-                                  (ignore-errors (split-window here nil 'below)))))
-             (rsr/agent-attachments--preview-in-window other buffer)))))))))
-
 (defun rsr/agent-attachments--preview-in-window (window buffer)
   "Show BUFFER in WINDOW for preview, using a main window from a side pane."
   (when (window-parameter window 'window-side)
@@ -1612,6 +1586,45 @@ the same kind and target.  Derived rows are attachments, so none come with the
   (when window
     (set-window-dedicated-p window nil)
     (set-window-buffer window buffer)))
+
+(defun rsr/agent-attachments--preview-target (row)
+  "Preview local `file:' target of ROW in another window as a temporary buffer."
+  (when-let* ((target (plist-get row :target))
+              ((string-prefix-p "file:" target))
+              (buffer (rsr/agent-sessions--preview-file
+                       (car (rsr/agent-attachments--file-parts target))))
+              (here (selected-window))
+              (other (or (seq-find (lambda (window)
+                                     (and (not (eq here window))
+                                          (not (window-dedicated-p window))
+                                          (not (window-parameter window 'window-side))))
+                                   (window-list (selected-frame) 'nomini))
+                         (ignore-errors (split-window here nil 'right))
+                         (ignore-errors (split-window here nil 'below)))))
+    (rsr/agent-attachments--preview-in-window other buffer)))
+
+(defun rsr/agent-attachments--preview-agent (row)
+  "Preview ROW's live agent pane behind the popup, or nothing if not running."
+  (when-let* ((target (plist-get row :target))
+              (sid (nth 1 (rsr/agent-sessions--parse-session-link target)))
+              (buffer (rsr/agent-sessions--buffer-for-agent-session sid))
+              ((buffer-live-p buffer)))
+    (rsr/agent-attachments--preview-in-window (selected-window) buffer)))
+
+(defun rsr/agent-attachments--preview-terminal (row)
+  "Preview ROW's live terminal pane behind the popup, or nothing if absent."
+  (when-let* ((target (plist-get row :target))
+              (buffer (rsr/agent-attachments--terminal-buffer
+                       (string-remove-prefix "agent-terminal:" target))))
+    (rsr/agent-attachments--preview-in-window (selected-window) buffer)))
+
+(defun rsr/agent-attachments--preview (row)
+  "Preview attachment ROW by its kind's :preview slot, without visiting."
+  (when (and row (not (rsr/agent-attachments--missing-p row)))
+    (let* ((kind (rsr/agent-attachments--kind (plist-get row :kind)))
+           (fn (or (plist-get kind :preview)
+                   #'rsr/agent-attachments--preview-target)))
+      (funcall fn row))))
 
 (defun rsr/agent-attachments--select-row (prompt rows category &optional commands)
   "Read a row of ROWS with PROMPT and completion CATEGORY.
@@ -1666,7 +1679,10 @@ including when there is no candidate.  Return nil if no row was selected."
                       (use-local-map (make-composed-keymap map (current-local-map)))))
                 (rsr/agent-sessions--pick
                  prompt candidates category :group group :affix affix :default default
-                 :preview (and candidates (rsr/agent-attachments--picker-preview lookup))
+                 :preview (and candidates
+                               (cons 'auto (lambda (candidate)
+                                             (rsr/agent-attachments--preview
+                                              (gethash (downcase candidate) lookup)))))
                  :narrow
                  (list :keys (mapcar (lambda (g) (cons (aref (plist-get g :key) 0)
                                                        (plist-get g :group)))

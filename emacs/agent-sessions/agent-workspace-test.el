@@ -317,6 +317,7 @@
       (unwind-protect
           (save-window-excursion
             (delete-other-windows)
+            (set-window-configuration (current-window-configuration))
             (set-window-buffer (selected-window) shown)
             (rsr/agent-workspace--screen-save b (rsr/agent-workspace--screen-capture))
             (set-window-buffer (selected-window) original)
@@ -336,6 +337,7 @@
                          (lambda (id) (cl-incf reads) (funcall read-screen id)))
                         ((symbol-function 'consult--read)
                          (lambda (_ &rest opts)
+                           (should (equal "M-." (plist-get opts :preview-key)))
                            (let ((state (plist-get opts :state)))
                              (funcall state 'setup nil)
                              (funcall state 'preview "B")
@@ -348,8 +350,9 @@
                              (should (get-buffer-window original))
                              (funcall state 'preview "B")
                              (should (= reads 1))
-                             ;; Exercise the wrapper's unwind even if the reader quits abruptly.
-                             (signal 'quit nil)))))
+                             (funcall state 'exit nil)
+                             (funcall state 'return nil))
+                           (signal 'quit nil))))
                 (should (eq 'quit (condition-case nil (rsr/agent-workspace--read-name) (quit 'quit)))))
               (should (compare-window-configurations before (current-window-configuration)))
               (should (= 4 (window-point)))

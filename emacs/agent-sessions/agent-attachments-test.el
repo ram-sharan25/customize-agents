@@ -1577,10 +1577,11 @@ CHOOSE takes the candidates and may select one or invoke a prompt-local key."
   (rsr/agent-attachments-test--with-db
     (let ((file (make-temp-file "attachment-preview-"))
           (pane (generate-new-buffer " *attachment-preview-pane*"))
-          (rsr/agent-sessions-picker-preview 'attachments-only))
+          (rsr/agent-sessions-picker-preview t))
       (unwind-protect
           (save-window-excursion
             (delete-other-windows)
+            (set-window-configuration (current-window-configuration))
             (let* ((behind (selected-window))
                    (original (window-buffer behind))
                    (before (current-window-configuration))
@@ -1588,13 +1589,24 @@ CHOOSE takes the candidates and may select one or invoke a prompt-local key."
                    (id (plist-get (rsr/agent-attachments--attach
                                     s 'file (concat "file:" file) "Report" 'inbox) :id))
                    (row (rsr/agent-attachments--row id))
-                   (shell '(:kind terminal :target "agent-terminal:123" :label "Shell")))
-              (cl-letf (((symbol-function 'rsr/agent-attachments--terminal-buffer) (lambda (_) pane))
+                   (shell '(:kind terminal :target "agent-terminal:123" :label "Shell"))
+                   (dead-shell '(:kind terminal :target "agent-terminal:dead-shell" :label "Dead Shell"))
+                   (dead-agent '(:kind agent :target "agent-session:claude::dead-sid::/tmp/" :label "Dead Agent"))
+                   (missing-file '(:kind file :target "file:/nonexistent/missing-preview-file" :label "Missing"))
+                   (issue '(:kind issue :target "https://example.invalid/ENG-1" :label "Issue")))
+              (cl-letf (((symbol-function 'rsr/agent-attachments--terminal-buffer)
+                         (lambda (key) (and (equal key "123") pane)))
+                        ((symbol-function 'rsr/agent-sessions--buffer-for-agent-session) #'ignore)
                         ((symbol-function 'rsr/agent-attachments--open) (lambda (_) (ert-fail "opened a row")))
+                        ((symbol-function 'rsr/agent-sessions--org-follow-link) (lambda (&rest _) (ert-fail "started agent")))
+                        ((symbol-function 'rsr/agent-sessions--create-terminal) (lambda (&rest _) (ert-fail "started terminal")))
+                        ((symbol-function 'browse-url) (lambda (&rest _) (ert-fail "browsed url")))
                         ((symbol-function 'consult--read)
                          (lambda (_ &rest opts)
                            (let ((state (plist-get opts :state)))
                              (should state)
+                             ;; Attachment pickers use Consult's auto preview (no :preview-key override).
+                             (should-not (plist-member opts :preview-key))
                              (funcall state 'setup nil)
                              (funcall state 'preview "Report")
                              (should (eq original (window-buffer behind)))
@@ -1604,16 +1616,46 @@ CHOOSE takes the candidates and may select one or invoke a prompt-local key."
                                                                     (window-list nil 'nomini))))
                              (funcall state 'preview "Shell")
                              (should (eq pane (window-buffer behind)))
+                             ;; Dead/missing/URL targets preview nothing and never start anything.
+                             (funcall state 'preview "Dead Shell")
+                             (should (eq original (window-buffer behind)))
+                             (funcall state 'preview "Dead Agent")
+                             (should (eq original (window-buffer behind)))
+                             (funcall state 'preview "Missing")
+                             (should (eq original (window-buffer behind)))
+                             (funcall state 'preview "Issue")
+                             (should (eq original (window-buffer behind)))
                              (funcall state 'preview nil)
                              (funcall state 'exit nil)
                              (funcall state 'return nil))
                            "")))
-                (should-not (rsr/agent-attachments--select-row "Preview: " (list row shell) 'agent-attachment)))
+                (should-not (rsr/agent-attachments--select-row
+                             "Preview: " (list row shell dead-shell dead-agent missing-file issue)
+                             'agent-attachment)))
               (should (compare-window-configurations before (current-window-configuration)))
               (should (buffer-live-p pane))
               (should (equal row (rsr/agent-attachments--row id)))))
         (kill-buffer pane)
         (delete-file file)))))
+
+(ert-deftest rsr/agent-attachments-kind-registry-preview-default-and-override ()
+  (should (eq 'rsr/agent-attachments--preview-target
+              (plist-get (rsr/agent-attachments--kind 'file) :preview)))
+  (should (eq 'rsr/agent-attachments--preview-target
+              (plist-get (rsr/agent-attachments--kind 'plan) :preview)))
+  (should (eq 'rsr/agent-attachments--preview-agent
+              (plist-get (rsr/agent-attachments--kind 'agent) :preview)))
+  (should (eq 'rsr/agent-attachments--preview-terminal
+              (plist-get (rsr/agent-attachments--kind 'terminal) :preview)))
+  (let* ((seen nil)
+         (rsr/agent-attachments-kinds
+          (cons (list :kind 'custom :key "x" :label "custom" :group "Custom" :icon "file"
+                      :at-point #'ignore :pick #'ignore :open #'ignore :missing-p #'ignore
+                      :preview (lambda (row) (push row seen)))
+                rsr/agent-attachments-kinds))
+         (row '(:kind custom :target "custom:1" :label "C")))
+    (rsr/agent-attachments--preview row)
+    (should (equal seen (list row)))))
 
 (ert-deftest rsr/agent-attachments-picker-keeps-the-dashboard-visible-during-pane-preview ()
   (let ((dashboard (generate-new-buffer " *preview-dashboard*"))

@@ -573,19 +573,16 @@ running Emacs holds it."
                   (when (plist-get summary :attention) (propertize " !" 'face 'warning))
                   (when (> unread 0) (propertize (format " ✉%d" unread) 'face 'warning))))))
 
-(defun rsr/agent-workspace--picker-preview (lookup)
-  "Preview saved screens for candidates in LOOKUP; cache both hits and misses."
-  (when (and (eq rsr/agent-sessions-picker-preview t) (rsr/agent-sessions--picker-consult-p))
-    (let ((screens (make-hash-table :test #'eql)))
-      (rsr/agent-sessions--picker-window-preview
-       (lambda (candidate frame open)
-         (when-let* ((id (plist-get (gethash candidate lookup) :id))
-                     ((not (eql id rsr/agent-workspace-current)))
-                     (state (let ((cached (gethash id screens 'unread)))
-                              (if (eq cached 'unread)
-                                  (puthash id (rsr/agent-workspace--screen id) screens)
-                                cached))))
-           (rsr/agent-workspace--screen-restore state frame open)))))))
+(defun rsr/agent-workspace--preview (workspace screens)
+  "Preview WORKSPACE's saved screen on the selected frame, caching in SCREENS."
+  (when-let* ((id (plist-get workspace :id))
+              ((not (eql id rsr/agent-workspace-current)))
+              (state (let ((cached (gethash id screens 'unread)))
+                       (if (eq cached 'unread)
+                           (puthash id (rsr/agent-workspace--screen id) screens)
+                         cached))))
+    (rsr/agent-workspace--screen-restore
+     state (selected-frame) #'rsr/agent-sessions--preview-file)))
 
 (defun rsr/agent-workspace--pick (prompt category live &optional projects)
   "Pick from LIVE workspaces and optional PROJECTS, using completion CATEGORY."
@@ -609,7 +606,12 @@ running Emacs holds it."
                 (and l (or (not r)
                            (and (> (plist-get (gethash (plist-get l :id) summaries) :unread) 0)
                                 (zerop (plist-get (gethash (plist-get r :id) summaries) :unread)))))))
-     :preview (and names (rsr/agent-workspace--picker-preview lookup))
+     :preview (and names
+                   (let ((screens (make-hash-table :test #'eql)))
+                     (cons 'on-demand
+                           (lambda (candidate)
+                             (rsr/agent-workspace--preview
+                              (gethash candidate lookup) screens)))))
      :group (lambda (candidate transform)
               (cond (transform candidate)
                     ((gethash candidate lookup) "Live workspaces")

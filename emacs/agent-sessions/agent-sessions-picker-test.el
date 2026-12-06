@@ -21,15 +21,18 @@
                  (should-not match)
                  (should (equal default "A"))
                  "New"))))
-    (should (equal "New" (rsr/agent-sessions--pick "Pick › " '("B" "A") 'example
-                                                   :group (lambda (_ transform) (unless transform "Group"))
-                                                   :affix (lambda (s) (list s "* " " /a"))
-                                                   :order #'string< :default "A" :require-match nil)))))
+    (should (equal "New" (rsr/agent-sessions--pick
+                          "Pick › " '("B" "A") 'example
+                          :group (lambda (_ transform) (unless transform "Group"))
+                          :affix (lambda (s) (list s "* " " /a"))
+                          :preview (cons 'auto (lambda (_) (ert-fail "previewed without consult")))
+                          :order #'string< :default "A" :require-match nil)))))
 
 (ert-deftest rsr/agent-picker-consult-contract ()
   (let* ((narrow '((?x . "Example")))
          (calls nil)
-         (preview (lambda (action candidate) (push (cons action candidate) calls))))
+         (show (lambda (candidate) (push candidate calls))))
+    ;; Auto mode: passes :state, omits :preview-key so Consult uses its default.
     (cl-letf (((symbol-function 'rsr/agent-sessions--picker-consult-p) (lambda () t))
               ((symbol-function 'consult--read)
                (lambda (choices &rest opts)
@@ -37,16 +40,58 @@
                  (should (equal (plist-get opts :prompt) "Pick › "))
                  (should (eq (plist-get opts :category) 'example))
                  (should (equal (plist-get opts :narrow) narrow))
-                 (funcall (plist-get opts :state) 'preview "A")
-                 (funcall (plist-get opts :state) 'return "A")
+                 (should-not (plist-member opts :preview-key))
+                 (should (plist-get opts :state))
+                 (let ((state (plist-get opts :state)))
+                   (funcall state 'setup nil)
+                   (funcall state 'preview "A")
+                   (funcall state 'exit nil)
+                   (funcall state 'return "A"))
                  (should-not (plist-get opts :sort))
                  (should (plist-get opts :require-match))
                  (should (equal '("A" "* " "") (funcall (plist-get opts :annotate) "A")))
                  "A")))
-      (should (equal "A" (rsr/agent-sessions--pick "Pick › " '("A") 'example
-                                                  :affix (lambda (s) (list s "* " ""))
-                                                  :narrow narrow :preview preview)))
-      (should (equal calls '((return . "A") (preview . "A")))))))
+      (should (equal "A" (rsr/agent-sessions--pick
+                          "Pick › " '("A") 'example
+                          :affix (lambda (s) (list s "* " ""))
+                          :narrow narrow :preview (cons 'auto show))))
+      (should (equal calls '("A"))))
+    ;; On-demand mode: passes :preview-key "M-." and :state.
+    (setq calls nil)
+    (cl-letf (((symbol-function 'rsr/agent-sessions--picker-consult-p) (lambda () t))
+              ((symbol-function 'consult--read)
+               (lambda (_ &rest opts)
+                 (should (equal "M-." (plist-get opts :preview-key)))
+                 (let ((state (plist-get opts :state)))
+                   (should state)
+                   (funcall state 'setup nil)
+                   (funcall state 'preview "A")
+                   (funcall state 'exit nil)
+                   (funcall state 'return "A"))
+                 "A")))
+      (should (equal "A" (rsr/agent-sessions--pick
+                          "Pick › " '("A") 'example
+                          :preview (cons 'on-demand show))))
+      (should (equal calls '("A"))))
+    ;; Disabled globally via `rsr/agent-sessions-picker-preview'.
+    (let ((rsr/agent-sessions-picker-preview nil))
+      (cl-letf (((symbol-function 'rsr/agent-sessions--picker-consult-p) (lambda () t))
+                ((symbol-function 'consult--read)
+                 (lambda (_ &rest opts)
+                   (should-not (plist-get opts :state))
+                   (should-not (plist-member opts :preview-key))
+                   "A")))
+        (should (equal "A" (rsr/agent-sessions--pick
+                            "Pick › " '("A") 'example
+                            :preview (cons 'auto (lambda (_) (ert-fail "previewed when disabled"))))))))
+    ;; No :preview spec passes :state nil.
+    (cl-letf (((symbol-function 'rsr/agent-sessions--picker-consult-p) (lambda () t))
+              ((symbol-function 'consult--read)
+               (lambda (_ &rest opts)
+                 (should-not (plist-get opts :state))
+                 (should-not (plist-member opts :preview-key))
+                 "A")))
+      (should (equal "A" (rsr/agent-sessions--pick "Pick › " '("A") 'example))))))
 
 (ert-deftest rsr/agent-picker-preview-restores-window-parameters ()
   (save-window-excursion
@@ -56,8 +101,8 @@
       (unwind-protect
           (progn
             (set-window-parameter window parameter 'before)
-            (let ((state (rsr/agent-sessions--picker-window-preview
-                          (lambda (&rest _)
+            (let ((state (rsr/agent-sessions--preview-state
+                          (lambda (_)
                             (set-window-parameter window parameter 'preview)
                             (set-window-parameter window 'rsr/agent-picker-test-new t)))))
               (funcall state 'setup nil)
