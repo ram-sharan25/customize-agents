@@ -205,7 +205,7 @@ The whole model, the lifecycle and the upgrade are in [[file:WORKSPACES.org][WOR
 | =m=                     | Move the agent or shell at point, with what is attached to it, to another workspace or folder. |
 | =h=                     | The current workspace's history.                                                       |
 | =d=                     | The full dashboard (=*Agent Sessions*=).                                               |
-| =v=                     | Pick an agent or terminal in the working view (=C-u v= opens the working-view sidebar; =M-.= previews a live pane on demand). |
+| =v=                     | Pick an agent or terminal by workspace and folder, with provider/terminal icons (=C-u C-c s v= opens the sidebar; =M-.= previews a live pane on demand). |
 | =T=                     | A new shell at the checkout's root, in the workspace and folder at point.              |
 
 =C-c S= is the find letters (and =SPC=) at the current workspace.  After an attach the message names the key that opens it ("=C-c s p= opens it"; "=C-u C-c s p=" when you attached above the level you are at, since a find looks down from there).  The kinds: plan (=p=), codebase (=c=), worktree (=w=), agent (=a=), terminal (=t=), agenda (=g=, a TODO heading or an Area project file), note (=n=), issue (=i=, a Linear URL), pull request (=r=, a GitHub URL), file (=f=), other (=o=).  With no workspace alive, every key offers to create one.  See [[*The attachments picker][The attachments picker]] for actions.

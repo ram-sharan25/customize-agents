@@ -126,11 +126,10 @@ more.")
 
 (declare-function nerd-icons-icon-for-file "nerd-icons")
 
-(defun rsr/agent-sessions--icon (kind &optional file)
+(defun rsr/agent-sessions--icon (kind &optional file face-property)
   "The icon for line KIND and a space, or \"\" with icons off or unavailable.
-With FILE, the icon is the one `nerd-icons' gives that file's type.  The
-icon's font goes on `font-lock-face': these buffers run font-lock, which
-strips a plain `face', and without its font the glyph does not render."
+With FILE, use the icon `nerd-icons' gives that file's type.  Dress it in
+FACE-PROPERTY, defaulting to `font-lock-face' for font-locked dashboard rows."
   (if (not (and rsr/agent-sessions-icons (require 'nerd-icons nil t)))
       ""
     (let* ((spec (and (not file)
@@ -140,22 +139,23 @@ strips a plain `face', and without its font the glyph does not render."
                      (nerd-icons-icon-for-file file)
                    (funcall (nth 1 spec) (nth 2 spec))))
            (font (get-text-property 0 'face icon)))
-      (concat (propertize (substring-no-properties icon) 'font-lock-face
+      (concat (propertize (substring-no-properties icon) (or face-property 'font-lock-face)
                           (if spec (list font (nth 3 spec)) font))
               " "))))
 
-(defun rsr/agent-sessions--dress (string face)
-  "STRING with FACE as the `font-lock-face' of every part, layered with its own.
+(defun rsr/agent-sessions--dress (string face &optional face-property)
+  "Layer FACE over STRING's parts, using FACE-PROPERTY (default `font-lock-face').
 A plain `propertize' would replace an icon's font and the parts' colors.  A
 part's own face wins, except under a highlight face (attention, error, an
 unopened file or link), whose color must hold across the whole line."
   (let ((s (copy-sequence string))
         (pos 0)
-        (len (length string)))
+        (len (length string))
+        (prop (or face-property 'font-lock-face)))
     (while (< pos len)
-      (let ((end (next-single-property-change pos 'font-lock-face s len))
-            (own (get-text-property pos 'font-lock-face s)))
-        (put-text-property pos end 'font-lock-face
+      (let ((end (next-single-property-change pos prop s len))
+            (own (get-text-property pos prop s)))
+        (put-text-property pos end prop
                            (cond ((null own) face)
                                  ((memq face rsr/agent-sessions--highlight-faces)
                                   (list face own))
