@@ -2941,6 +2941,66 @@ Each payload is camelCase with no event name, as agy sends it."
                                      items)))))
         (mapc #'kill-buffer (list b1 b2 b3 b4))))))
 
+(ert-deftest rsr/agent-sessions-V-toggles-dashboard-view-and-keeps-point ()
+  "`V' toggles between full and working-view dashboards in the same side window, keeping point on the same row or workspace."
+  (should (eq #'rsr/agent-sessions-toggle-dashboard-view
+              (lookup-key rsr/agent-sessions-mode-map (kbd "V"))))
+  (rsr/agent-sessions-test--with-temp-db
+    (let* ((w1 (rsr/agent-workspace--create "Focus"))
+           (w2 (rsr/agent-workspace--create "Other"))
+           (b1 (generate-new-buffer " *vt-1*"))
+           (b2 (generate-new-buffer " *vt-2*"))
+           (s1 (list :buffer b1 :agent-session-id "sid-vt1" :status 'running))
+           (s2 (list :buffer b2 :agent-session-id "sid-vt2" :status 'running))
+           (rsr/agent-sessions-display-side 'left)
+           (entries (list (list :id "vt1" :title "FocusRow" :session s1)
+                          (list :id "vt2" :title "OtherRow" :session s2))))
+      (rsr/agent-workspace--working-view-set w1 t)
+      (rsr/agent-workspace--working-view-set w2 nil)
+      (rsr/agent-workspace--member-set "sid-vt1" w1)
+      (rsr/agent-workspace--member-set "sid-vt2" w2)
+      (unwind-protect
+          (save-window-excursion
+            (delete-other-windows)
+            (cl-letf (((symbol-function 'rsr/agent-sessions--live-entries) (lambda () entries)))
+              (rsr/agent-sessions-list)
+              (let ((side-win (selected-window)))
+                (should (equal rsr/agent-sessions-buffer-name (buffer-name)))
+                (should (eq 'left (window-parameter side-win 'window-side)))
+                ;; Row in working view keeps point across both toggles.
+                (goto-char (point-min))
+                (search-forward "FocusRow")
+                (beginning-of-line)
+                (rsr/agent-sessions-toggle-dashboard-view)
+                (should (eq side-win (selected-window)))
+                (should (equal rsr/agent-sessions-working-view-buffer-name (buffer-name)))
+                (should (eq 'working rsr/agent-sessions--view-filter))
+                (should (equal "vt1" (oref (magit-current-section) value)))
+                (rsr/agent-sessions-toggle-dashboard-view)
+                (should (eq side-win (selected-window)))
+                (should (equal rsr/agent-sessions-buffer-name (buffer-name)))
+                (should-not rsr/agent-sessions--view-filter)
+                (should (equal "vt1" (oref (magit-current-section) value)))
+                ;; Workspace heading in working view keeps point.
+                (goto-char (point-min))
+                (search-forward "Focus")
+                (beginning-of-line)
+                (rsr/agent-sessions-toggle-dashboard-view)
+                (should (eq 'rsr/agent-session-workspace (oref (magit-current-section) type)))
+                (should (eql w1 (plist-get (oref (magit-current-section) value) :id)))
+                ;; Row outside working view falls back to point-min.
+                (rsr/agent-sessions-toggle-dashboard-view)
+                (goto-char (point-min))
+                (search-forward "OtherRow")
+                (beginning-of-line)
+                (rsr/agent-sessions-toggle-dashboard-view)
+                (should (equal rsr/agent-sessions-working-view-buffer-name (buffer-name)))
+                (should (= (point-min) (point))))))
+        (dolist (b (list b1 b2
+                         (get-buffer rsr/agent-sessions-buffer-name)
+                         (get-buffer rsr/agent-sessions-working-view-buffer-name)))
+          (when (buffer-live-p b) (kill-buffer b)))))))
+
 ;;;; emacs-share through the attachments core
 
 (defmacro rsr/agent-sessions-test--with-share-sessions (sessions &rest body)

@@ -559,6 +559,25 @@ folders and workspace names; `W' toggles working-view membership."
   (rsr/agent-sessions--open-buffer
    rsr/agent-sessions-working-view-buffer-name 'working))
 
+;;;###autoload
+(defun rsr/agent-sessions-toggle-dashboard-view ()
+  "Toggle between the full dashboard and the working-view dashboard.
+Displays the other buffer in the same side window and keeps point on
+the same workspace or row when it exists there."
+  (interactive)
+  (let* ((section (magit-current-section))
+         (ident (and section (magit-section-ident section)))
+         (working-p (eq rsr/agent-sessions--view-filter 'working)))
+    (rsr/agent-sessions--open-buffer
+     (if working-p
+         rsr/agent-sessions-buffer-name
+       rsr/agent-sessions-working-view-buffer-name)
+     (unless working-p 'working))
+    (when-let ((target (and ident (magit-get-section ident))))
+      (goto-char (oref target start))
+      (when-let ((win (get-buffer-window (current-buffer))))
+        (set-window-point win (point))))))
+
 (provide 'agent-sessions-display)
 
 ;;; agent-sessions-display.el ends here
