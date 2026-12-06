@@ -59,7 +59,7 @@ Binds `coord', `coord-buf' and `dir'; the owner and database are the fake's."
                 (coord (buffer-local-value 'rsr/agent-session-id coord-buf)))
            ,@body)))))
 
-(ert-deftest rsr/agent-orchestration-kill-done-worker-leaves_nothing ()
+(ert-deftest rsr/agent-orchestration-kill-done-worker-leaves-nothing ()
   "A done worker's buffer, row and keel record go, through `member-ended'."
   (rsr/agent-kill-test--with-run
     (let* ((wt (rsr/agent-kill-test--git-dir dir "w1"))
