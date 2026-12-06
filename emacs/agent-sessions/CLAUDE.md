@@ -1474,12 +1474,11 @@ through `rsr/agent-sessions--open-url`, the same function the dashboard's
 `RET` on an issue or pr attachment uses: a Linear issue to its Org heading, else the app, else the
 browser.
 
-**A picker per kind, all through one reader.** `rsr/agent-attachments--pick
+**A picker per kind, all through one reader.** `rsr/agent-attachments--read-new-item
 KIND OWNER` runs the kind's `:pick` and returns `(:kind :target :label)`, or nil
-on `C-g` or an empty answer, writing nothing. Each picker is a `completing-read`
-through `--read`, which groups its lines (a workspace's agents under its name,
-a plan's tasks apart from "[a file…]"), numbers a repeated line and puts the
-default first. The picker names the kind the user asked for and the classifier
+on `C-g` or an empty answer, writing nothing. List-based kind prompts use
+`--read` to supply groups (a workspace's agents under its name, a plan's tasks
+apart from "[a file…]") and a default to the shared picker. The picker names the kind the user asked for and the classifier
 supplies the canonical target, so a file picked with `P` outside the Plans
 folder is still a `plan`, while the same file captured at point would be a
 `file`; the URL pickers refuse a URL their kind does not recognise. A codebase
@@ -1525,10 +1524,10 @@ its agent or shell does, showing just that terminal.
 collects the level and its descendants once. A kind find skips the inbox and
 opens a sole match directly, offers to attach when empty, or reads a match.
 `SPC` / `e` and `b` always read. `--select-row` groups Inbox first, then kinds
-in registry order, and uses a hash table from unique candidate strings to
-rows. Each group sorts stably by unread, then existing `attachments.visited_at`
-(stamped only by a real open); no schema addition was needed. `C-c ^` and `C-c +`
-are local to the breadcrumb prompt, even with no candidates. Optional Embark
+in registry order. Each group sorts stably by unread, then existing
+`attachments.visited_at` (stamped only by a real open); no schema addition was
+needed. `C-c ^` and `C-c +` are local to the breadcrumb prompt, even with no
+candidates. A kind or inbox find ends the breadcrumb with its group title. Optional Embark
 actions receive the row via a candidate property, not by parsing a label.
 `k`, `m`, and `l` are Embark multi-target actions; all editing is validated
 and written in a single SQLite transaction with one refresh. Remove confirms
@@ -1537,20 +1536,23 @@ from Embark's own optional confirmation). Derived rows are skipped in a batch.
 
 **One completion layer.** `rsr/agent-sessions--pick` provides the same
 category, grouping, affixation and identity sorting to Consult and stock
-`completing-read`. Workspace switch (`agent-workspace`, accepts new names)
-and the sessionizer (`agent-sessionizer`, also groups known projects) share
-`rsr/agent-workspace--pick`. Workspace rows take unread and other markers
-from the dashboard summary; stable unread priority preserves `used_seq`
-order. The switch does not set a default candidate, since Vertico would
-promote it ahead of the unread workspaces. The completion categories let the
-user opt into Vertico-posframe;
-the repo does not manage the popup.
+`completing-read`. The layer disambiguates `(label . value)` pairs once and
+uses the same index for group titles, affixes, preview, final selection and
+Embark. Workspace switch (`agent-workspace`, accepts new names) and the
+sessionizer (`agent-sessionizer`, also groups known projects) share
+`rsr/agent-workspace--pick`. Workspace rows share marker formatting with the
+dashboard; unread choices preserve `used_seq` order and the current workspace
+is last. Empty input chooses the first switch candidate without pinning a
+default. Live/history attachments and both workspace pickers can opt into
+Vertico-posframe; `agent-attachment-choice` is separate for the ordinary
+minibuffer prompts to choose what or where to attach. The repo does not manage
+the popup.
 
 **Previews are not visits.** `rsr/agent-sessions--pick` takes one optional
 `:preview (MODE . FN)` argument, where `MODE` is `auto` (Consult's default
 preview key, used by attachment and history pickers) or `on-demand` (`M-.`,
-used by workspace switch and the sessionizer), and `FN` displays a candidate
-using `rsr/agent-sessions--preview-file` when a temporary file buffer is needed.
+used by workspace switch and the sessionizer), and `FN` displays the looked-up
+value using `rsr/agent-sessions--preview-file` for temporary file buffers.
 `rsr/agent-sessions-picker-preview` (boolean, default `t`) toggles preview
 globally; when `nil` or when Consult is not loaded, `:preview` does nothing.
 Consult state shows existing panes or temporary local file buffers, and

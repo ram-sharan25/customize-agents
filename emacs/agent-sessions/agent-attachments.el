@@ -919,7 +919,7 @@ ANNOTATE maps a VALUE to its annotation.  RET on empty input takes DEFAULT."
                            nconc (mapcar (lambda (entry) (cl-list* (car entry) name (cdr entry))) alist)))
          (first (and default (seq-find (lambda (entry) (equal default (cddr entry))) choices))))
     (cdr (rsr/agent-sessions--pick
-          prompt choices 'agent-attachments :group #'car
+          prompt choices 'agent-attachment-choice :group #'car
           :affix (when annotate
                    (lambda (line entry) (list line "" (funcall annotate (cdr entry)))))
           :default (if choices (cdr first) "")))))
@@ -1153,7 +1153,7 @@ OWNER itself, and a terminal that is not running, are never offered."
   (rsr/agent-attachments--thing
    'other (string-trim (completing-read "Link: " (mapcar #'car org-stored-links)))))
 
-(defun rsr/agent-attachments--pick (kind owner)
+(defun rsr/agent-attachments--read-new-item (kind owner)
   "Read one thing of KIND for OWNER through the kind's picker.
 Return (:kind :target :label), or nil on \\[keyboard-quit] or an empty answer.
 KIND is a registry kind, or `both' for an agent or a shell."
@@ -1653,7 +1653,7 @@ including when there is no candidate.  Return nil if no row was selected."
       (if (functionp selected) (progn (funcall selected) nil) selected))))
 
 (defun rsr/agent-attachments--attach-picked (owner kind)
-  (when-let ((thing (rsr/agent-attachments--pick kind owner)))
+  (when-let ((thing (rsr/agent-attachments--read-new-item kind owner)))
     (rsr/agent-attachments--attach owner (plist-get thing :kind) (plist-get thing :target)
                                    (plist-get thing :label))))
 

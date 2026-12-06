@@ -221,7 +221,7 @@ when it is the last, does."
                           :worktree-path "/tmp/")
                rsr/agent-sessions)
       (unwind-protect
-          (cl-letf (((symbol-function 'rsr/agent-attachments--pick)
+          (cl-letf (((symbol-function 'rsr/agent-attachments--read-new-item)
                      (lambda (_kind _owner)
                        (list :kind 'plan :target "file:/zz/the-plan/" :label "The plan")))
                     ((symbol-function 'message) #'ignore))
@@ -262,7 +262,7 @@ attach adds to that folder and W stays current."
       (rsr/agent-workspace--set-current w)
       (rsr/agent-attachments-test--with-dashboard
         (cl-letf (((symbol-function 'rsr/agent-sessions--live-entries) (lambda () entries))
-                  ((symbol-function 'rsr/agent-attachments--pick)
+                  ((symbol-function 'rsr/agent-attachments--read-new-item)
                    (lambda (_kind _owner)
                      (list :kind 'plan :target "file:/zz/for-fv/" :label "For FV")))
                   ((symbol-function 'message) #'ignore))
@@ -303,13 +303,13 @@ entry; relabelling one leaves the other."
       (unwind-protect
           (cl-letf (((symbol-function 'message) #'ignore))
             ;; 1. The key, from inside A1's window; the picker gives "~/…".
-            (cl-letf (((symbol-function 'rsr/agent-attachments--pick)
+            (cl-letf (((symbol-function 'rsr/agent-attachments--read-new-item)
                        (lambda (&rest _) (list :kind 'plan :target "file:~/Plans/task"
                                                :label "My plan"))))
               (with-current-buffer buf (call-interactively #'rsr/agent-jump-attach-plan)))
             ;; 2. The key at A1's dashboard row (its level), the true spelling, another label.
             (cl-letf (((symbol-function 'rsr/agent-attachments--level) (lambda () a1))
-                      ((symbol-function 'rsr/agent-attachments--pick)
+                      ((symbol-function 'rsr/agent-attachments--read-new-item)
                        (lambda (&rest _) (list :kind 'plan :target (concat "file:" plans)
                                                :label "From the row"))))
               (call-interactively #'rsr/agent-jump-attach-plan))
@@ -322,7 +322,7 @@ entry; relabelling one leaves the other."
               (should (equal (concat "file:" plans) (plist-get (car rows) :target))))
             ;; On F as well: a second entry.
             (cl-letf (((symbol-function 'rsr/agent-attachments--level) (lambda () f))
-                      ((symbol-function 'rsr/agent-attachments--pick)
+                      ((symbol-function 'rsr/agent-attachments--read-new-item)
                        (lambda (&rest _) (list :kind 'plan :target (concat "file:" plans)
                                                :label "F's plan"))))
               (call-interactively #'rsr/agent-jump-attach-plan))
@@ -434,7 +434,7 @@ attachments while in W, V's while in V, and never asks which."
       (rsr/agent-workspace--set-current w)
       (rsr/agent-attachments--attach vagent 'plan "file:/zz/v-plan/" "V's plan")
       (rsr/agent-attachments--attach vagent 'other "https://example.invalid/r" "Sent" 'inbox)
-      (cl-letf (((symbol-function 'rsr/agent-attachments--pick)
+      (cl-letf (((symbol-function 'rsr/agent-attachments--read-new-item)
                  (lambda (&rest _) (list :kind 'agent :target target :label "V's agent")))
                 ((symbol-function 'message) #'ignore))
         (cl-letf (((symbol-function 'rsr/agent-attachments--level) (lambda () ws)))
@@ -675,7 +675,7 @@ a workspace changes only what is shown."
                   (rsr/agent-attachments-test--goto 'rsr/agent-session-row "t1")
                   (should (equal (rsr/agent-attachments--owner 'session "sid1")
                                  (rsr/agent-attachments--level)))
-                  (cl-letf (((symbol-function 'rsr/agent-attachments--pick)
+                  (cl-letf (((symbol-function 'rsr/agent-attachments--read-new-item)
                              (lambda (&rest _)
                                (list :kind 'other
                                      :target (format "https://example.invalid/%d" (cl-incf n))

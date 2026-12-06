@@ -187,7 +187,7 @@ still brings its split set.
 - =C-b f=, the sessionizer, lists the live workspaces by name, then Magit's repositories (=magit-repository-directories=, scanned to their configured depth) and Projectile's known projects (only if Projectile is already loaded); it does not search the whole disk.  A workspace is switched to; a project is that repository's workspace, made when there is none, named after the repository, with a shell in it.  A project outside git is refused.
 - On the dashboard, =RET= on any row jumps there; =RET= on a workspace heading switches to it.
 
-The switch prompt names the current workspace. Live choices show home, member count, and the same current (=●=), working-view (=[view]=), attention (=!=), and inbox (=✉N=) markers as the dashboard. Unread workspaces come first, then most recently used. With Consult loaded, =M-.= previews a live workspace's saved screen on demand; =C-g= restores your original windows without switching or changing attention. Set =rsr/agent-sessions-picker-preview= to =nil= to turn off picker previews.
+The switch prompt names the current workspace. Live choices show home, member count, and the same current (=●=), working-view (=[view]=), attention (=!=), and inbox (=✉N=) markers as the dashboard. Unread workspaces come first, then most recently used, with the current workspace last. With no unread mail, =C-c s s RET= switches to the previous workspace. With Consult loaded, =M-.= previews a live workspace's saved screen on demand; =C-g= restores your original windows without switching or changing attention. Set =rsr/agent-sessions-picker-preview= to =nil= to turn off picker previews.
 
 * The =C-c s= keys
 

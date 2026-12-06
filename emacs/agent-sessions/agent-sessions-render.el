@@ -575,8 +575,8 @@ Workspaces are in manual order, else most recently used first (`used_at')."
           :member-count (length members)
           :unread (rsr/agent-sessions--workspace-unread-count id folders members entries))))
 
-(defun rsr/agent-sessions--workspace-picker-summaries (workspaces)
-  "Snapshot dashboard summaries for WORKSPACES before entering the picker."
+(defun rsr/agent-sessions--workspace-summaries (workspaces)
+  "Snapshot dashboard summaries for WORKSPACES, keyed by id."
   (when workspaces
     (let ((rsr/agent-sessions--unread-table (rsr/agent-attachments--unread-table))
           (working-ids (rsr/agent-workspace--working-view))
@@ -589,6 +589,14 @@ Workspaces are in manual order, else most recently used first (`used_at')."
                        (gethash id entries) working-ids)
                    summaries))))))
 
+(defun rsr/agent-sessions--workspace-markers (summary face-property)
+  "Format SUMMARY as (CURRENT . STATUS), styling with FACE-PROPERTY."
+  (let ((unread (plist-get summary :unread)))
+    (cons (and (plist-get summary :current) "●")
+          (concat (when (plist-get summary :in-view) (propertize " [view]" face-property 'shadow))
+                  (when (plist-get summary :attention) (propertize " !" face-property 'warning))
+                  (when (> unread 0) (propertize (format " ✉%d" unread) face-property 'warning))))))
+
 (defun rsr/agent-sessions--insert-workspace (node)
   "Insert workspace tree NODE into the dashboard buffer."
   (let* ((ws (plist-get node :workspace))
@@ -599,15 +607,13 @@ Workspaces are in manual order, else most recently used first (`used_at')."
          (folders (plist-get node :folders))
          (summary (rsr/agent-sessions--workspace-summary id folders entries
                                                          (rsr/agent-workspace--working-view)))
-         (unread (plist-get summary :unread)))
+         (markers (rsr/agent-sessions--workspace-markers summary 'font-lock-face)))
     (magit-insert-section (rsr/agent-session-workspace (list :id id :name name))
       (magit-insert-heading
         (rsr/agent-sessions--icon 'workspace)
-        (if (plist-get summary :current) "● " "")
+        (if (car markers) (concat (car markers) " ") "")
         (propertize name 'font-lock-face 'rsr/agent-session-workspace)
-        (if (plist-get summary :in-view) (propertize " [view]" 'font-lock-face 'shadow) "")
-        (if (plist-get summary :attention) (propertize " !" 'font-lock-face 'warning) "")
-        (if (> unread 0) (propertize (format " ✉%d" unread) 'font-lock-face 'warning) "")
+        (cdr markers)
         (if-let ((label (rsr/agent-sessions--shared-at-label
                          (rsr/agent-sessions--folder-entries
                           (list :id nil) entries)

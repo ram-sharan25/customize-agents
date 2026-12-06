@@ -331,7 +331,7 @@
         (should (eql previous (call-interactively #'rsr/agent-workspace-switch)))))))
 
 (ert-deftest rsr/agent-workspace-picker-options-are-independent-of-category ()
-  (cl-letf (((symbol-function 'rsr/agent-sessions--workspace-picker-summaries)
+  (cl-letf (((symbol-function 'rsr/agent-sessions--workspace-summaries)
              (lambda (_)
                (let ((summaries (make-hash-table)))
                  (puthash 1 '(:unread 0) summaries)

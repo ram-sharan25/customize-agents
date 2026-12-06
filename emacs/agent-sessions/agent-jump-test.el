@@ -101,7 +101,7 @@
                  (lambda (row) (push (plist-get row :target) opened) t))
                 ((symbol-function 'completing-read) (lambda (&rest _) (ert-fail "unexpected picker")))
                 ((symbol-function 'y-or-n-p) (lambda (prompt) (setq asked prompt) accept))
-                ((symbol-function 'rsr/agent-attachments--pick)
+                ((symbol-function 'rsr/agent-attachments--read-new-item)
                  (lambda (kind owner)
                    (setq picked t)
                    (should (eq 'pr kind))
@@ -236,7 +236,7 @@ knowing all four.  Agents A1 and A2 are in F."
   (rsr/agent-jump-test--with-tree
     (let ((thing (list :kind 'plan :target "file:/zz/p/" :label "Plan P"))
           picked messages)
-      (cl-letf (((symbol-function 'rsr/agent-attachments--pick)
+      (cl-letf (((symbol-function 'rsr/agent-attachments--read-new-item)
                  (lambda (kind owner) (push (list kind owner) picked) thing))
                 ((symbol-function 'message)
                  (lambda (fmt &rest args) (push (apply #'format fmt args) messages))))
@@ -260,11 +260,11 @@ knowing all four.  Agents A1 and A2 are in F."
           (should (equal a1 default))
           (should (equal '("file:/zz/p/") (rsr/agent-jump-test--targets f 'plan))))
         ;; C-g in the picker attaches nothing.
-        (cl-letf (((symbol-function 'rsr/agent-attachments--pick) (lambda (&rest _) nil)))
+        (cl-letf (((symbol-function 'rsr/agent-attachments--read-new-item) (lambda (&rest _) nil)))
           (rsr/agent-jump-test--at a2 (call-interactively #'rsr/agent-jump-attach-plan)))
         (should-not (rsr/agent-jump-test--targets a2))
         ;; The agent key picks an agent or a shell, and names its own find key.
-        (cl-letf (((symbol-function 'rsr/agent-attachments--pick)
+        (cl-letf (((symbol-function 'rsr/agent-attachments--read-new-item)
                    (lambda (kind _owner) (push kind picked)
                      (list :kind 'terminal :target "agent-terminal:t1" :label "Shell"))))
           (rsr/agent-jump-test--at a2 (call-interactively #'rsr/agent-jump-attach-agent)))

@@ -11,7 +11,8 @@
 
 (declare-function rsr/agent-sessions--create-terminal "agent-sessions-commands")
 (declare-function rsr/agent-sessions--session-for-id "agent-sessions-terminals")
-(declare-function rsr/agent-sessions--workspace-picker-summaries "agent-sessions-render" (workspaces))
+(declare-function rsr/agent-sessions--workspace-summaries "agent-sessions-render" (workspaces))
+(declare-function rsr/agent-sessions--workspace-markers "agent-sessions-render" (summary face-property))
 (declare-function rsr/agent-sessions--icon "agent-sessions-render" (kind &optional file))
 (declare-function rsr/agent-keel--record "agent-sessions-keel")
 (declare-function rsr/agent-attachments--owner "agent-attachments")
@@ -564,14 +565,11 @@ running Emacs holds it."
   "Affix CANDIDATE from WORKSPACE and its dashboard SUMMARY."
   (let ((home (plist-get workspace :home))
         (count (plist-get summary :member-count))
-        (unread (plist-get summary :unread)))
+        (markers (rsr/agent-sessions--workspace-markers summary 'face)))
     (list candidate (rsr/agent-workspace--picker-icon 'workspace "W ")
           (concat (when home (propertize (concat "  " (abbreviate-file-name home)) 'face 'shadow))
                   (propertize (format "  %d member%s" count (if (= 1 count) "" "s")) 'face 'shadow)
-                  (when (plist-get summary :current) " ●")
-                  (when (plist-get summary :in-view) (propertize " [view]" 'face 'shadow))
-                  (when (plist-get summary :attention) (propertize " !" 'face 'warning))
-                  (when (> unread 0) (propertize (format " ✉%d" unread) 'face 'warning))))))
+                  (when (car markers) (concat " " (car markers))) (cdr markers)))))
 
 (defun rsr/agent-workspace--preview (workspace screens)
   "Preview WORKSPACE's saved screen on the selected frame, caching in SCREENS."
@@ -588,7 +586,7 @@ running Emacs holds it."
                                     &key projects prefix require-match empty-first)
   "Pick from LIVE workspaces and optional PROJECTS, using completion CATEGORY.
 PREFIX, if non-nil, is added to workspace names."
-  (let ((summaries (rsr/agent-sessions--workspace-picker-summaries live))
+  (let ((summaries (rsr/agent-sessions--workspace-summaries live))
         (project-icon (when projects (rsr/agent-workspace--picker-icon 'folder "P "))))
     (rsr/agent-sessions--pick
      prompt (append (mapcar (lambda (row) (cons (concat prefix (plist-get row :name)) row)) live)

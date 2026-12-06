@@ -104,7 +104,7 @@ One match opens, several show a picker, and none offers to attach one." label))
             (interactive "P")
             (let* ((level (rsr/agent-jump--owner))
                    (owner (if ask (rsr/agent-attachments--read-owner level) level)))
-              (when-let ((thing (rsr/agent-attachments--pick pick owner)))
+              (when-let ((thing (rsr/agent-attachments--read-new-item pick owner)))
                 (rsr/agent-jump--attach-thing owner pick thing))))
           (format "Attach a %s%s to the level at point, picked by its own picker.
 With a prefix argument, ask which workspace, folder or agent first." label
