@@ -3335,5 +3335,51 @@ a pane for a terminal that was already killed."
         (should-not (rsr/agent-keel-reattach))
         (should-not (rsr/agent-keel-test--kills))))))
 
+;;; Ending a buffer: the query hooks and a quit
+
+(ert-deftest rsr/agent-sessions-end-buffer-quit-leaves-no-ending-flag ()
+  "`C-g' at `k's question leaves the pane as it was: a later `keel kill' ends it."
+  (rsr/agent-kill-test--with-run
+    (let* ((worker (rsr/agent-kill-test--worker
+                    coord (rsr/agent-kill-test--git-dir dir "w1")))
+           (buf (gethash worker rsr/agent-session-id->buffer))
+           (owner (buffer-local-value 'rsr/agent-keel--id buf)))
+      (cl-letf (((symbol-function 'y-or-n-p) (lambda (&rest _) (signal 'quit nil))))
+        (should (eq 'quit (condition-case err (rsr/agent-sessions--end-buffer buf t)
+                            (quit (car err))))))
+      (should (buffer-live-p buf))
+      (should-not (buffer-local-value 'rsr/agent-sessions--ending buf))
+      (should-not (rsr/agent-keel-test--kills))
+      ;; The owner's report of an outside kill still reaches the pane.
+      (rsr/agent-kill-test--keel-kill owner)
+      (should (rsr/agent-keel-test--wait (lambda () (not (buffer-live-p buf)))))
+      (should-not (rsr/agent-workspace--member (rsr/agent-keel--owner-key owner))))))
+
+(ert-deftest rsr/agent-sessions-end-buffer-declined-leaves-no-ending-flag ()
+  (rsr/agent-kill-test--with-run
+    (let* ((worker (rsr/agent-kill-test--worker
+                    coord (rsr/agent-kill-test--git-dir dir "w1")))
+           (buf (gethash worker rsr/agent-session-id->buffer)))
+      (with-current-buffer buf
+        (add-hook 'kill-buffer-query-functions #'ignore nil t)
+        (add-hook 'kill-buffer-query-functions (lambda () nil) 90 t))
+      (should-not (rsr/agent-sessions--end-buffer buf t))
+      (should (buffer-live-p buf))
+      (should-not (buffer-local-value 'rsr/agent-sessions--ending buf)))))
+
+(ert-deftest rsr/agent-orchestration-kill-ignores-a-buffer-local-query-hook ()
+  "A pane's own query hook must not make `emacs-agent kill' ask or refuse."
+  (rsr/agent-kill-test--with-run
+    (let* ((worker (rsr/agent-kill-test--worker
+                    coord (rsr/agent-kill-test--git-dir dir "w1")))
+           (buf (gethash worker rsr/agent-session-id->buffer))
+           (asked nil))
+      (with-current-buffer buf
+        (add-hook 'kill-buffer-query-functions
+                  (lambda () (setq asked t) nil) nil t))
+      (should (string-prefix-p "Killed" (rsr/agent-orchestration-kill coord worker nil)))
+      (should-not asked)
+      (should-not (buffer-live-p buf)))))
+
 (provide 'agent-sessions-keel-test)
 ;;; agent-sessions-keel-test.el ends here

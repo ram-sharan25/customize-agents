@@ -626,7 +626,12 @@ buffer's own hooks are the end: a keel pane tells the owner to kill and forget,
 marks the record ended and calls `rsr/agent-workspace--member-ended`, which passes
 its attachments up and ends the workspace with its last row. So there is one
 teardown, `rsr/agent-sessions-end-terminal`, and the verb, `k` and any future
-caller share it; a second implementation would drift from what `k` does. One
+caller share it; a second implementation would drift from what `k` does.
+The query functions are bound inside the buffer, because a buffer-local one is
+what a binding made from another buffer would not shadow, and the
+`rsr/agent-sessions--ending` mark is cleared by `unwind-protect`, so a `C-g` at
+`k`'s question (which unwinds past the kill) leaves no mark that would silence
+the owner's report of a later outside `keel kill`. One
 case it refuses: an unreachable owner, where the hook can only detach and the
 terminal would go on running under a pane that is gone.
 

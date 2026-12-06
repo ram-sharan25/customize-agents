@@ -93,14 +93,19 @@ terminal."
 What ends them is BUF's own `kill-buffer-hook' (a keel pane ends its terminal
 and its member, any other terminal its member).  The kill asks whether to
 end the terminal too only when ASK is non-nil: `k' asks, an agent's kill does
-not.  Return non-nil when the buffer went."
-  (let ((kill-buffer-query-functions (and ask kill-buffer-query-functions)))
-    (when (buffer-live-p buf)
-      (with-current-buffer buf (setq rsr/agent-sessions--ending t)))
-    (or (kill-buffer buf)
-        ;; Declined: it lives on, and its next end is its own.
-        (and (buffer-live-p buf)
-             (with-current-buffer buf (setq rsr/agent-sessions--ending nil))))))
+not.  Return non-nil when the buffer went.  A buffer that lives on, because
+the question was declined or quit with `C-g', is as it was: its next end is
+its own."
+  (when (buffer-live-p buf)
+    ;; Bound in BUF, where a query function may be a buffer-local member.
+    (with-current-buffer buf
+      (let ((kill-buffer-query-functions (and ask kill-buffer-query-functions))
+            (killed nil))
+        (setq rsr/agent-sessions--ending t)
+        (unwind-protect (setq killed (kill-buffer buf))
+          (when (buffer-live-p buf)
+            (with-current-buffer buf (setq rsr/agent-sessions--ending nil))))
+        killed))))
 
 (defun rsr/agent-sessions-end-terminal (buf)
   "End the terminal in BUF as `k' does, without asking.
