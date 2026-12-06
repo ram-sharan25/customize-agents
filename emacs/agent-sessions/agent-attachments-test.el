@@ -147,7 +147,7 @@
              (owner (rsr/agent-attachments--owner 'workspace next))
              (stay (plist-get (rsr/agent-attachments--attach owner 'file "file:report" "User label" 'inbox) :id)))
         (rsr/agent-attachments--set stay 'read_at 1)
-        (rsr/agent-attachments--move id owner)
+        (rsr/agent-attachments--move-many (list id) owner)
         (should-not (rsr/agent-attachments--row id))
         (should (= 0 (rsr/agent-attachments--unread-count f)))
         (should (= 1 (rsr/agent-attachments--unread-count owner)))
@@ -180,7 +180,7 @@ and any it carried from an earlier merge, stay reachable from it."
       (should (equal "sid" (plist-get (rsr/agent-attachments--row a) :snapshot-key)))
       (should (equal '(("session" "sid2" "/report")) (rsr/agent-attachments--snapshots a)))
       ;; The merged row merges again, into a row with versions of its own.
-      (rsr/agent-attachments--move a owner)
+      (rsr/agent-attachments--move-many (list a) owner)
       (should-not (rsr/agent-attachments--row a))
       (should (equal "sid3" (plist-get (rsr/agent-attachments--row c) :snapshot-key)))
       (should (equal '(("session" "sid" "/report") ("session" "sid2" "/report"))
@@ -206,7 +206,7 @@ and any it carried from an earlier merge, stay reachable from it."
       (let ((id2 (plist-get (rsr/agent-attachments--attach s 'file "file:other" nil) :id)))
         (rsr/agent-attachments--pass-up "sid" f "Sender")
         (let ((source (plist-get (rsr/agent-attachments--attach s 'file "file:other" "from my notes") :id)))
-          (rsr/agent-attachments--move source f)
+          (rsr/agent-attachments--move-many (list source) f)
           (should (equal "from my notes" (plist-get (rsr/agent-attachments--row id2) :label)))
           (should-not (rsr/agent-attachments--row source)))))))
 
@@ -225,7 +225,7 @@ and any it carried from an earlier merge, stay reachable from it."
                               :type 'user-error))))
         (should (equal "No workspace for this owner"
                        (cadr (should-error
-                              (rsr/agent-attachments--move live-id owner)
+                              (rsr/agent-attachments--move-many (list live-id) owner)
                               :type 'user-error))))
         (should (equal "No workspace for this owner"
                        (cadr (should-error
@@ -2007,3 +2007,80 @@ shows no diff, so stays unread."
       (let ((err (should-error (rsr/agent-attachments-test--diff s) :type 'user-error)))
         (should (string-match-p "not a regular file" (cadr err))))
       (should-not (plist-get (rsr/agent-attachments--row id) :snapshot-key)))))
+
+;;; Bulk edit actions
+
+(ert-deftest rsr/agent-picker-bulk-remove-confirms-filtered-matches-once ()
+  (skip-unless (require 'embark nil t))
+  ;; Test both Embark's own confirmation and the batch action's fallback.
+  (dolist (native-confirm '(t nil))
+    (rsr/agent-attachments-test--with-db
+      (let* ((a (plist-get (rsr/agent-attachments--attach s 'other "https://example.invalid/a" "Drop A") :id))
+             (b (plist-get (rsr/agent-attachments--attach s 'other "https://example.invalid/b" "Drop B") :id))
+             (c (plist-get (rsr/agent-attachments--attach s 'other "https://example.invalid/c" "Keep C") :id))
+             (embark-confirm-act-all native-confirm)
+             (embark-quit-after-action nil)
+             (embark-indicators nil)
+             (embark-prompter (lambda (map &rest _) (keymap-lookup map "k")))
+             (refreshes 0)
+             questions)
+        (cl-letf (((symbol-function 'rsr/agent-sessions--refresh-if-visible)
+                   (lambda (&rest _) (cl-incf refreshes)))
+                  ((symbol-function 'y-or-n-p)
+                   (lambda (question) (push question questions) t)))
+          (rsr/agent-attachments-test--inspect
+           (lambda () (rsr/agent-attachments-list s))
+           (lambda (choices)
+             (with-temp-buffer
+               (run-hooks 'minibuffer-setup-hook)
+               (let ((embark-candidate-collectors
+                      (list (lambda () (cons 'agent-attachment
+                                             (mapcar #'substring-no-properties
+                                                     (seq-filter (lambda (name) (string-prefix-p "Drop" name))
+                                                                 choices)))))))
+                 (embark-act-all)))
+             "")))
+        (should (= (length questions) 1))
+        (unless native-confirm (should (equal '("Remove 2 attachments? ") questions)))
+        (should (= refreshes 1))
+        (should-not (rsr/agent-attachments--row a))
+        (should-not (rsr/agent-attachments--row b))
+        (should (rsr/agent-attachments--row c))))))
+
+(ert-deftest rsr/agent-picker-bulk-move-and-relabel-share-one-destination-and-label ()
+  (rsr/agent-attachments-test--with-db
+    (let* ((dest (rsr/agent-attachments--owner 'workspace w))
+           (a (plist-get (rsr/agent-attachments--attach s 'other "https://example.invalid/a" "A") :id))
+           (b (plist-get (rsr/agent-attachments--attach s 'other "https://example.invalid/b" "B" 'inbox) :id))
+           (derived '(:derived t :target "file:/repo/"))
+           (targets (cons derived (mapcar #'rsr/agent-attachments--row (list a b))))
+           (refreshes 0) (destinations 0) (labels 0) messages)
+      (cl-letf (((symbol-function 'rsr/agent-sessions--refresh-if-visible) (lambda (&rest _) (cl-incf refreshes)))
+                ((symbol-function 'y-or-n-p) (lambda (_) (ert-fail "asked for extra confirmation")))
+                ((symbol-function 'message) (lambda (fmt &rest args) (push (apply #'format fmt args) messages)))
+                ((symbol-function 'rsr/agent-attachments--read-owner)
+                 (lambda (&rest _) (cl-incf destinations) dest))
+                ((symbol-function 'read-string) (lambda (&rest _) (cl-incf labels) "Shared")))
+        (rsr/agent-attachments-move-row targets)
+        (rsr/agent-attachments-relabel (cons derived (mapcar #'rsr/agent-attachments--row (list a b)))))
+      (should (= 2 refreshes))
+      (should (equal '("Skipped 1 derived row" "Skipped 1 derived row") messages))
+      (should (= 1 destinations labels))
+      (dolist (id (list a b))
+        (let ((row (rsr/agent-attachments--row id)))
+          (should (equal (rsr/agent-attachments--row-owner row) dest))
+          (should (equal (plist-get row :label) "Shared")))))))
+
+(ert-deftest rsr/agent-picker-bulk-remove-rolls-back-if-any-write-fails ()
+  (rsr/agent-attachments-test--with-db
+    (let* ((a (plist-get (rsr/agent-attachments--attach s 'other "https://example.invalid/a" "A") :id))
+           (b (plist-get (rsr/agent-attachments--attach s 'other "https://example.invalid/b" "B") :id))
+           (detach (symbol-function 'rsr/agent-attachments--detach)))
+      (cl-letf (((symbol-function 'y-or-n-p) (lambda (_) t))
+                ((symbol-function 'rsr/agent-attachments--detach)
+                 (lambda (id &optional db)
+                   (should db)
+                   (if (= id b) (error "write failed") (funcall detach id db)))))
+        (should-error (rsr/agent-attachments-remove (mapcar #'rsr/agent-attachments--row (list a b)))))
+      (should (rsr/agent-attachments--row a))
+      (should (rsr/agent-attachments--row b)))))

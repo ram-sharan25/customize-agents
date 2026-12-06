@@ -351,10 +351,6 @@ has its destination category."
             (rsr/agent-attachments--relocate db row owner workspace)))))
     (rsr/agent-attachments--changed)))
 
-(defun rsr/agent-attachments--move (id owner)
-  "Move attachment ID to OWNER, merging with an existing match if present."
-  (rsr/agent-attachments--move-many (list id) owner))
-
 (defun rsr/agent-attachments--pass-up (session-key owner title &optional db)
   "Pass SESSION-KEY's rows up to OWNER, identified as coming from TITLE.
 Use the caller's transaction if DB is supplied; otherwise open our own."
