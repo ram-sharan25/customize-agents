@@ -14,7 +14,8 @@
 (require 'seq)
 (require 'subr-x)
 (require 'agent-sessions)
-(require 'agent-search)
+;; During a hot reload, only the old checkout may be on `load-path'.
+(require 'agent-search (expand-file-name "agent-search" rsr/agent-sessions--dir))
 
 (declare-function rsr/agent-attachments-history "agent-attachments" (name))
 
