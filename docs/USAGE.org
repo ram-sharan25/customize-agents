@@ -192,7 +192,7 @@ The whole model, the lifecycle and the upgrade are in [[file:WORKSPACES.org][WOR
 | =s= (=C-c s s=)         | Switch workspace; a new name creates one.  =C-b s= does the same inside a pane.         |
 | =p c w a t g n i r f o= | Find that kind at the level at point and below: one opens, several show a picker, none offers to attach one.  =C-u= looks at the whole current workspace. |
 | =SPC=, =e=              | Pick from everything at the level and below; use Embark to edit. |
-| =b=                     | Open the picker narrowed to the inbox.                                                        |
+| =b=                     | Pick from the inbox only.                                                        |
 | =P C W A G N I R F O=   | Attach one of that kind here, picked as the kind needs: task folders for a plan, repositories for a codebase, the owner's linked worktrees, live agents and shells (=A=), TODO headings, notes, a typed URL, any file, any link.  =C-u= asks which workspace, folder or agent first. |
 | =l=                     | Attach the thing at point (a file, a heading, an agent, a URL) to an owner you choose; the level at point is preselected. |
 | =m=                     | Move the agent or shell at point, with what is attached to it, to another workspace or folder. |
