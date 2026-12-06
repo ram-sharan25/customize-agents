@@ -360,6 +360,84 @@
         (kill-buffer shown)
         (kill-buffer original)))))
 
+(ert-deftest rsr/agent-workspace-picker-preview-preserves-attention-and-db ()
+  "An aborted workspace preview must not clear attention or write the db."
+  (rsr/agent-workspace-test--with-db
+    (let* ((a (rsr/agent-workspace--create "A"))
+           (b (rsr/agent-workspace--create "B"))
+           (db (rsr/agent-sessions--db))
+           (rsr/agent-workspace--startup-state 'done)
+           (rsr/agent-sessions (make-hash-table :test 'equal))
+           (rsr/agent-session-id->buffer (make-hash-table :test 'equal))
+           (shared-file (make-temp-file "preview-shared-"))
+           (shared-buf (find-file-noselect shared-file))
+           (agent-buf (generate-new-buffer " *attention-agent*"))
+           (orig-buf (generate-new-buffer " *original-buf*")))
+      (unwind-protect
+          (save-window-excursion
+            (delete-other-windows)
+            (set-window-configuration (current-window-configuration))
+            (with-current-buffer agent-buf
+              (setq-local rsr/agent-session-id "tid-b")
+              (setq-local rsr/agent-session--marked-unread t))
+            (puthash "tid-b" agent-buf rsr/agent-session-id->buffer)
+            (puthash "tid-b" (list :status 'needs-attention :agent-session-id "sid-b"
+                                   :agent-type "claude" :buffer agent-buf)
+                     rsr/agent-sessions)
+            (rsr/agent-workspace--member-set "tid-a" a)
+            (rsr/agent-workspace--member-set "sid-b" b)
+            (rsr/agent-attachments--attach (rsr/agent-attachments--owner 'session "sid-b")
+                                           'file (concat "file:" shared-file) "Shared" 'inbox)
+            (set-window-buffer (selected-window) agent-buf)
+            (set-window-buffer (split-window-right) shared-buf)
+            (rsr/agent-workspace--screen-save b (rsr/agent-workspace--screen-capture))
+            (delete-other-windows)
+            (set-window-buffer (selected-window) orig-buf)
+            (rsr/agent-workspace--set-current a)
+            (rsr/agent-workspace--arrive-seed a nil)
+            (rsr/agent-workspace--flush-screen)
+            (cl-labels ((dump ()
+                          (mapcar (lambda (row)
+                                    (cons (car row)
+                                          (sqlite-select db (format "SELECT * FROM \"%s\" ORDER BY rowid"
+                                                                    (car row)))))
+                                  (sqlite-select db "SELECT name FROM sqlite_master
+                                                     WHERE type = 'table' AND name NOT LIKE 'sqlite_%'
+                                                     ORDER BY name"))))
+              (let ((buffer-list-update-hook
+                     (cons #'rsr/agent-session--clear-attention-on-focus buffer-list-update-hook))
+                    (window-configuration-change-hook
+                     (cons #'rsr/agent-workspace--track window-configuration-change-hook))
+                    (window-selection-change-functions
+                     (cons #'rsr/agent-workspace--on-window-change window-selection-change-functions))
+                    (window-buffer-change-functions
+                     (cons #'rsr/agent-workspace--on-window-change window-buffer-change-functions))
+                    (rsr/agent-sessions--last-focused-buffer orig-buf)
+                    (before (current-window-configuration))
+                    (before-db (dump)))
+                (cl-letf (((symbol-function 'rsr/agent-sessions--picker-consult-p) (lambda () t))
+                          ((symbol-function 'consult--read)
+                           (lambda (_ &rest opts)
+                             (let ((state (plist-get opts :state)))
+                               (funcall state 'setup nil)
+                               (funcall state 'preview "B")
+                               (should (eq agent-buf (window-buffer (selected-window))))
+                               (funcall state 'exit nil)
+                               (funcall state 'return nil))
+                             (signal 'quit nil))))
+                  (should (eq 'quit (condition-case nil (rsr/agent-workspace--read-name) (quit 'quit)))))
+                (should (eq 'needs-attention (plist-get (gethash "tid-b" rsr/agent-sessions) :status)))
+                (should (buffer-local-value 'rsr/agent-session--marked-unread agent-buf))
+                (should (eq orig-buf rsr/agent-sessions--last-focused-buffer))
+                (should (compare-window-configurations before (current-window-configuration)))
+                (should (eql a rsr/agent-workspace-current))
+                (should (eql a (rsr/agent-workspace--current)))
+                (should (equal before-db (dump))))))
+        (kill-buffer shared-buf)
+        (delete-file shared-file)
+        (kill-buffer agent-buf)
+        (kill-buffer orig-buf)))))
+
 (ert-deftest rsr/agent-workspace-current-no-workspace-opens-list ()
   (rsr/agent-workspace-test--with-db
     (let (prompt)

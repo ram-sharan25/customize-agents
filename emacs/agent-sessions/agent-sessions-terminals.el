@@ -106,8 +106,10 @@ it is thinking/outputting).
 Deliberately does not rely on `current-buffer' here: vterm's process filter
 briefly makes its buffer current while inserting output even when it isn't
 the buffer the user is actually looking at, which would clear the flag
-spuriously."
-  (rsr/agent-session--clear-attention (window-buffer (selected-window))))
+spuriously.  Also skips while a minibuffer or picker preview is active."
+  (unless (or (active-minibuffer-window)
+              (bound-and-true-p rsr/agent-sessions--previewing))
+    (rsr/agent-session--clear-attention (window-buffer (selected-window)))))
 
 (defun rsr/agent-session--clear-attention (buf)
   "Record that the user is looking at BUF, clearing what that settles.

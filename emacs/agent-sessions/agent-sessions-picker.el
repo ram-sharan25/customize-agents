@@ -74,8 +74,9 @@ pre-prompt windows, selection and buffer history before the real action."
                       frame t 'nomini)
     (cl-labels ((reset (configuration)
                   (when (and configuration (frame-live-p frame))
-                    ;; Don't replace the minibuffer's buffer while it's in use.
-                    (set-window-configuration configuration t t)
+                    (let ((buffer-list-update-hook nil))
+                      ;; Don't replace the minibuffer's buffer while it's in use.
+                      (set-window-configuration configuration t t))
                     (dolist (entry parameters)
                       (let ((window (car entry)) (saved (cdr entry)))
                         (when (window-valid-p window)
@@ -100,7 +101,8 @@ pre-prompt windows, selection and buffer history before the real action."
                (progn
                  (setq dirty t previewed t rsr/agent-sessions--previewing t)
                  (condition-case err
-                     (funcall display candidate frame #'file-buffer)
+                     (let ((buffer-list-update-hook nil))
+                       (funcall display candidate frame #'file-buffer))
                    (error (reset baseline)
                           (setq dirty nil rsr/agent-sessions--previewing nil)
                           (message "Cannot preview: %s" (error-message-string err)))))
