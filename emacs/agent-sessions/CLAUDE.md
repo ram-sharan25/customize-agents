@@ -1029,7 +1029,7 @@ design:
 `emacs-share file FILE ["why"]` lets an agent hand the user something to read;
 it lands as an unread inbox attachment of the session that receives it (the
 caller without `--to`), counted as `✉N` on its row and workspace and listed in
-the attachment picker (`C-c s b`), and stays unread until opened. It exists because a terminal is a bad inbox: "look at
+the attachment search (`C-c s b`), and stays unread until opened. It exists because a terminal is a bad inbox: "look at
 /tmp/plan.md" scrolls away, and is only seen at all if you are already in that
 buffer.
 
@@ -1255,14 +1255,15 @@ named at launch (`rsr/agent-workflow-open-child`'s TASK) is used as is, with
 no prompt, and decides both the child's `--task` and the folder its brief and
 `--dir` are in. Only a `plan` attachment that is a directory counts as a task
 folder. Code folders accumulate, one per repository of a
-multi-repository task. `C-c s c` asks which one when there are
-several; it never falls back to the session's directory, because a planning
-session's directory is the Plans folder and opening it in magit would be a
-guess.
+multi-repository task. `C-c s c` opens the attachment search filtered to
+`@codebase` when there are several (or none); it never falls back to the
+session's directory, because a planning session's directory is the Plans
+folder and opening it in magit would be a guess.
 
 **The user registers folders too, through the same write.** `C-c s c`/`C-c s p`
-with nothing attached offer to attach one instead of giving up, and `C-c s C`/
-`C-c s P` attach one even when there is one; both go through the same store
+with nothing attached open the attachment search filtered to `@codebase`/
+`@plan` (where `C-c +` attaches one), and `C-c s C`/`C-c s P` attach one
+directly even when there is one; both go through the same store
 (`rsr/agent-attachments--attach`, the function behind `emacs-share attach`), so
 the user and the agent share the owner's rows and the last writer wins, as
 with the state column. The level at point decides the owner: a session, a folder
@@ -1362,12 +1363,12 @@ spellings), the newest history stays the row's own, the one a new send adds
 to, and every other is kept in `attachment_snapshots` beside it, so no sent
 version becomes unreachable; a trigger drops them with the row.
 
-**The submission diff is an Embark action in the attachments picker.** Saved
+**The submission diff is an Embark action in the attachment search.** Saved
 versions exist so the user can ask "what changed between the last two times an
 agent sent me this file", without git and across uncommitted edits. That was
 the dashboard's `d`/`D` on a file row; when the dashboard stopped drawing file
-rows the diff moved to attachments. Use Embark `=` in either picker
-(`rsr/agent-attachments-submission-diff`). It acts on a stored inbox row of kind
+rows the diff moved to attachments. Use Embark `=` in the attachment search or
+history picker (`rsr/agent-attachments-submission-diff`). It acts on a stored inbox row of kind
 `file` and refuses anything else. Without a prefix it diffs the newest two
 versions of the item, histories merged (`--submitted-versions`, oldest first,
 each history ordered by when it was last saved); `C-u` asks for any version of
