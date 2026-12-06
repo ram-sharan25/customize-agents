@@ -1497,20 +1497,24 @@ the same kind and target.  Derived rows are attachments, so none come with the
   (or (plist-get row :label) (plist-get row :target)))
 
 (defun rsr/agent-attachments--inbox-p (row)
+  "Non-nil when attachment ROW is an inbox item."
   (eq (plist-get row :category) 'inbox))
 
 (defun rsr/agent-attachments--group-kind (row)
   (if (rsr/agent-attachments--inbox-p row) 'inbox (plist-get row :kind)))
 
 (defun rsr/agent-attachments--group-title (kind)
+  "Return the picker group heading for KIND, or nil."
   (plist-get (seq-find (lambda (group) (eq (plist-get group :kind) kind))
                        rsr/agent-attachments--picker-groups)
              :group))
 
 (defun rsr/agent-attachments--unread-p (row)
+  "Non-nil when ROW is an unread inbox item."
   (and (rsr/agent-attachments--inbox-p row) (null (plist-get row :read-at))))
 
 (defun rsr/agent-attachments--visit-time (row)
+  "Return ROW's numeric last-open timestamp, or -1 when unvisited."
   (let ((time (plist-get row :visited-at)))
     (cond ((stringp time) (string-to-number time)) ((numberp time) time) (t -1))))
 
@@ -1738,9 +1742,11 @@ when none match.  CATEGORY optionally limits rows to `attachment' or `inbox'."
     (seq-uniq stored (lambda (left right) (eql (plist-get left :id) (plist-get right :id))))))
 
 (defun rsr/agent-attachments--edit-batch-p (rows)
+  "Non-nil when editing ROWS comes from a bulk Embark action or multiple rows."
   (or rsr/agent-attachments--embark-batch (cdr rows)))
 
 (defun rsr/agent-attachments--confirm-edit (prompt)
+  "Ask PROMPT once, skipping when Embark already confirmed the batch."
   (or (eq rsr/agent-attachments--embark-batch 'confirmed) (y-or-n-p prompt)))
 
 (defun rsr/agent-attachments--edit-rows (rows edit)

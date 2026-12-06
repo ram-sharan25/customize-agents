@@ -556,6 +556,7 @@ running Emacs holds it."
   id)
 
 (defun rsr/agent-workspace--picker-icon (kind fallback)
+  "Return the picker icon for KIND, or FALLBACK when icons are off or unavailable."
   (let ((icon (rsr/agent-sessions--icon kind)))
     (if (string-empty-p icon) fallback
       (propertize icon 'face (get-text-property 0 'font-lock-face icon)))))

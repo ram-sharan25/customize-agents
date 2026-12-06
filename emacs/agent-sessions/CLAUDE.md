@@ -11,7 +11,9 @@ code says *what* it does; this file records *why*, so the intent survives edits.
   `rsr/agent-sessions-list` and `rsr/agent-sessions-reload`. The modules sit
   beside it, each requiring only the ones before it (an upward call is a
   `declare-function`); every `defvar`, `defcustom` and `defconst` is in the
-  base when needed across modules; module-specific options stay with their code:
+  base when needed across modules (except `rsr/agent-sessions--previewing`, which
+  stays with `agent-sessions-picker.el` behind `rsr/agent-sessions--previewing-p`);
+  module-specific options stay with their code:
   - `agent-sessions-base.el` — config and paths, identity and buffer-local
     variables, options, the status table, repo and worktree facts, and all data.
   - `agent-sessions-wiring.el` — hook wiring and `rsr/agent-sessions-install`.

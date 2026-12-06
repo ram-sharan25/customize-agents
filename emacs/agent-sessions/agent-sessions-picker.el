@@ -1,4 +1,4 @@
-;;; agent-sessions-picker.el --- Completion shared by workspace pickers -*- lexical-binding: t; -*-
+;;; agent-sessions-picker.el --- Completion shared by the pickers -*- lexical-binding: t; -*-
 
 (require 'cl-lib)
 (require 'seq)
