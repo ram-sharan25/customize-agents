@@ -1479,7 +1479,8 @@ CHOOSE takes the candidates and may select one or invoke a prompt-local key."
 (ert-deftest rsr/agent-attachments-picker-consult-narrow-and-affixation ()
   (let ((file '(:kind file :target "file:/zz/report" :label "Report"))
         (issue '(:kind issue :target "https://example.invalid/i" :label "Issue"))
-        (inbox '(:kind file :category inbox :target "file:/zz/sent" :label "Sent")))
+        (inbox '(:kind file :category inbox :target "file:/zz/sent" :label "Sent"))
+        (unknown '(:kind retired :category inbox :target "https://example.invalid/old" :label "Old")))
     (cl-letf (((symbol-function 'rsr/agent-attachments--optional)
                (lambda (feature) (eq feature 'consult)))
               ((symbol-function 'consult--read)
@@ -1491,17 +1492,19 @@ CHOOSE takes the candidates and may select one or invoke a prompt-local key."
                    (should (equal '(?b ?w ?a ?t ?p ?c ?i ?r ?n ?g ?f ?o)
                                   (mapcar #'car (plist-get narrow :keys))))
                    (should-not (plist-get opts :sort))
-                   (should (equal '("Inbox" "Issues" "Files")
+                   (should (equal '("Inbox" "Inbox" "Issues" "Files")
                                   (mapcar (lambda (c) (funcall group c nil)) candidates)))
                    (with-temp-buffer
                      (setq-local consult--narrow ?f)
                      (should (equal '("Sent" "Report") (seq-filter pred candidates)))
+                     ;; An inbox row from a retired kind still belongs in Inbox.
                      (setq-local consult--narrow ?b)
-                     (should (equal '("Sent") (seq-filter pred candidates))))
+                     (should (equal '("Sent" "Old") (seq-filter pred candidates))))
                    (should (equal "i " (cadr (funcall (plist-get opts :annotate) "Issue"))))
+                   (should (equal "? " (cadr (funcall (plist-get opts :annotate) "Old"))))
                    "Issue"))))
       (should (eq issue (rsr/agent-attachments--select-row
-                         "History: " (list file issue inbox) 'agent-attachment-history))))))
+                         "History: " (list file issue inbox unknown) 'agent-attachment-history))))))
 
 (ert-deftest rsr/agent-attachments-picker-embark-keymaps ()
   (skip-unless (require 'embark nil t))

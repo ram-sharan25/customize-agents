@@ -1524,9 +1524,10 @@ the same kind and target.  Derived rows are attachments, so none come with the
 (defun rsr/agent-attachments--affix (candidate row)
   "Affix CANDIDATE with ROW's icon, dim target and status."
   (let* ((kind (rsr/agent-attachments--kind (plist-get row :kind)))
-         (icon (if (rsr/agent-attachments--optional 'nerd-icons)
-                   (nerd-icons-octicon (concat "nf-oct-" (plist-get kind :icon)) :face 'shadow)
-                 (plist-get kind :key)))
+         (icon (cond ((null kind) "?")
+                     ((rsr/agent-attachments--optional 'nerd-icons)
+                      (nerd-icons-octicon (concat "nf-oct-" (plist-get kind :icon)) :face 'shadow))
+                     (t (plist-get kind :key))))
          (sender (plist-get row :from-key))
          (owner (and (plist-get row :owner-kind)
                      (rsr/agent-attachments--owner-name (rsr/agent-attachments--row-owner row)))))
@@ -1609,7 +1610,7 @@ including when there is no candidate.  Return nil if no row was selected."
                                                   (kind (rsr/agent-attachments--kind (plist-get row :kind))))
                                              (or (and (eq consult--narrow ?b)
                                                       (eq (plist-get row :category) 'inbox))
-                                                 (eq consult--narrow (aref (plist-get kind :key) 0)))))))
+                                                 (and kind (eq consult--narrow (aref (plist-get kind :key) 0))))))))
                   (let ((metadata
                          `(metadata (category . ,category) (group-function . ,group)
                                     (affixation-function . ,(lambda (matches) (mapcar affix matches)))
