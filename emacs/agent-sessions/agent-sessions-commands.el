@@ -853,28 +853,40 @@ main checkout, and returns :main only if that directory still exists."
                 (list repo (car row) ws-home))))
     (list :main main :title (cadr row))))
 
-(defun rsr/agent-sessions--resolve-resume-dir (worktree-path &optional session-id repo title)
-  "Return a directory plist for resuming in WORKTREE-PATH.
-When WORKTREE-PATH exists, return (:dir WORKTREE-PATH).  Otherwise look up
-the main checkout for SESSION-ID / REPO and ask once with `y-or-n-p' to
-resume there: returns (:dir MAIN) on yes, (:declined t) on no, or
-\(:missing t) when no main checkout can be found."
-  (if (and worktree-path (file-directory-p worktree-path))
-      (list :dir worktree-path)
-    (let* ((found (rsr/agent-sessions--main-checkout-for session-id repo))
-           (main (plist-get found :main))
-           (label (or (and title (not (string-empty-p title)) title)
-                      (and (plist-get found :title)
-                           (not (string-empty-p (plist-get found :title)))
-                           (plist-get found :title))
-                      session-id
-                      "session")))
-      (cond
-       ((not main) (list :missing t))
-       ((y-or-n-p (format "%s is gone. Resume %s in %s?"
-                          worktree-path label main))
-        (list :dir main))
-       (t (list :declined t))))))
+(defun rsr/agent-sessions--resolve-resume-dir (worktree-path &optional session-id repo title return-reason)
+  "Resolve the directory for resuming a session in WORKTREE-PATH.
+When WORKTREE-PATH exists, return it.  Otherwise look up the main checkout
+for SESSION-ID / REPO and ask once with `y-or-n-p' to resume there, naming
+TITLE when non-nil: return the main checkout on yes, or nil on no or when
+no main checkout exists (emitting a message in the latter case).
+
+When RETURN-REASON is non-nil, emit no message and return (DIR . nil) on
+success or (nil . REASON) on failure."
+  (let* ((exists (and worktree-path (file-directory-p worktree-path)))
+         (found (unless exists
+                  (rsr/agent-sessions--main-checkout-for session-id repo)))
+         (main (plist-get found :main))
+         (label (and found
+                     (or (and title (not (string-empty-p title)) title)
+                         (and (plist-get found :title)
+                              (not (string-empty-p (plist-get found :title)))
+                              (plist-get found :title))
+                         session-id
+                         "session")))
+         (outcome
+          (cond
+           (exists (cons worktree-path nil))
+           ((not main)
+            (let ((msg (format "Worktree is gone and no main checkout found: %s"
+                               worktree-path)))
+              (unless return-reason (message "%s" msg))
+              (cons nil msg)))
+           ((y-or-n-p (format "%s is gone. Resume %s in %s?"
+                              worktree-path label main))
+            (cons main nil))
+           (t
+            (cons nil (format "worktree is gone: %s" worktree-path))))))
+    (if return-reason outcome (car outcome))))
 
 ;;;###autoload
 (defun rsr/agent-session-start (worktree-path agent-type session-id
@@ -885,22 +897,15 @@ the `elisp:' links produced by `org-store-link' on a session row.  When
 INITIAL-PROMPT is non-nil, submit it as the resumed session's first prompt.
 When WORKTREE-PATH no longer exists, offer to resume in the recorded
 repository's main checkout instead."
-  (let* ((res (rsr/agent-sessions--resolve-resume-dir worktree-path session-id))
-         (dir (plist-get res :dir)))
-    (cond
-     ((plist-get res :missing)
-      (message "Worktree is gone and no main checkout found: %s" worktree-path)
-      nil)
-     ((plist-get res :declined) nil)
-     (t
-      (let* ((rsr/agent-workspace--resume-key session-id)
-             (buf (rsr/agent-session--spawn
-                   dir agent-type session-id
-                   rsr/agent-session-resume-commands nil initial-prompt)))
-        (when (buffer-live-p buf)
-          (with-current-buffer buf
-            (setq-local rsr/agent-session--resuming-session-id session-id)))
-        buf)))))
+  (when-let* ((dir (rsr/agent-sessions--resolve-resume-dir worktree-path session-id)))
+    (let* ((rsr/agent-workspace--resume-key session-id)
+           (buf (rsr/agent-session--spawn
+                 dir agent-type session-id
+                 rsr/agent-session-resume-commands nil initial-prompt)))
+      (when (buffer-live-p buf)
+        (with-current-buffer buf
+          (setq-local rsr/agent-session--resuming-session-id session-id)))
+      buf)))
 
 (defun rsr/agent-sessions--buffer-for-agent-session (session-id)
   "Return the live buffer running the agent session SESSION-ID, or nil.

@@ -170,18 +170,11 @@ A resumed session is given `rsr/agent-sessions--restore-prompt' when set."
       (message "Nothing to resume: that %s session was never used."
                (plist-get row :agent-type)))
      (t
-      (let* ((res (rsr/agent-sessions--resolve-resume-dir
-                   wt sid (plist-get row :repo) (plist-get row :title)))
-             (dir (plist-get res :dir)))
-        (cond
-         ((plist-get res :missing)
-          (message "Worktree is gone and no main checkout found: %s" wt)
-          nil)
-         ((plist-get res :declined) nil)
-         (t
-          (rsr/agent-sessions--restore-title
-           (rsr/agent-session-start dir type sid rsr/agent-sessions--restore-prompt)
-           row))))))))
+      (when-let* ((dir (rsr/agent-sessions--resolve-resume-dir
+                        wt sid (plist-get row :repo) (plist-get row :title))))
+        (rsr/agent-sessions--restore-title
+         (rsr/agent-session-start dir type sid rsr/agent-sessions--restore-prompt)
+         row))))))
 
 (defun rsr/agent-sessions-restore-filter-repo ()
   "Leave the `R' picker to narrow it to one repo, or to widen it again."
