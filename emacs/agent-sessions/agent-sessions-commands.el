@@ -12,6 +12,7 @@
 (require 'agent-sessions-terminals)
 (require 'agent-sessions-store)
 (require 'agent-sessions-shared)
+(require 'agent-sessions-picker)
 (require 'agent-sessions-render)
 (require 'agent-sessions-display)
 (require 'agent-workspace)
