@@ -1488,6 +1488,14 @@ CHOOSE takes the candidates and may select one or invoke a prompt-local key."
       (should (eq file (rsr/agent-attachments--select-row
                         "Pick: " (list file member worktree inbox) 'agent-attachment))))))
 
+(ert-deftest rsr/agent-attachments-picker-does-not-load-consult ()
+  (cl-letf (((symbol-function 'rsr/agent-sessions--picker-consult-p) #'ignore)
+            ((symbol-function 'rsr/agent-attachments--optional)
+             (lambda (feature)
+               (should-not (eq feature 'consult))))
+            ((symbol-function 'completing-read) (lambda (&rest _) "")))
+    (should-not (rsr/agent-attachments--select-row "Pick: " nil 'agent-attachment))))
+
 (ert-deftest rsr/agent-attachments-picker-consult-narrow-and-affixation ()
   (let ((file '(:kind file :target "file:/zz/report" :label "Report"))
         (issue '(:kind issue :target "https://example.invalid/i" :label "Issue"))

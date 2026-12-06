@@ -1616,8 +1616,6 @@ the same kind and target.  Derived rows are attachments, so none come with the
   "Read a row of ROWS with PROMPT and completion CATEGORY.
 COMMANDS are (KEY . FUNCTION) bindings that leave the prompt to run FUNCTION,
 including when there is no candidate.  Return nil if no row was selected."
-  ;; Keep kind narrowing available on the first attachment prompt if installed.
-  (rsr/agent-attachments--optional 'consult)
   (let* ((rows (seq-sort #'rsr/agent-attachments--picker-before-p rows))
          (groups rsr/agent-attachments--picker-groups)
          (choices (cl-loop for group in groups
