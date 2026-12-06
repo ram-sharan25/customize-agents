@@ -648,6 +648,17 @@ ignores the field. `rsr/agent-sessions--ending` marks a buffer already being
 ended, so the owner's report of the kill `k` or `emacs-agent kill` caused ends
 nothing twice.
 
+A kill that happened while no pane held the terminal (Emacs down, or the pane
+detached) never reaches an `x` frame, and the owner lists the terminal with
+`killed`. `rsr/agent-keel--take-up`, which startup, the sync and
+`rsr/agent-keel-adopt-all` use to give panes to terminals that have none, ends
+such a terminal without ever adopting it (`rsr/agent-keel--end-killed-orphan`,
+which is `rsr/agent-keel-kill-terminal`: forget at the owner, mark the record
+ended, end the member). Adopting it first would open a log row and a registry
+entry, and the spool replay and the screen restore that follow the take-up
+would deliver mail to, or restore a workspace around, a terminal about to be
+torn down. A terminal another running Emacs holds is still left to it.
+
 The checks are about what the coordinator could lose, not about who may kill.
 A worker that has not sent `done` and has a dirty worktree is refused, because
 its edits are the one thing nothing can bring back; a clean tree or a `done` is

@@ -3228,5 +3228,112 @@ report of the kill they caused finds no pane left to end."
       (should (= 1 calls))
       (should (= 1 (length (rsr/agent-keel-test--kills)))))))
 
+;;; A terminal killed while Emacs was not holding its pane
+
+(defun rsr/agent-kill-test--detached-worker (coord dir name)
+  "A worker of COORD whose pane is gone, as with an Emacs restart; its owner id.
+The terminal and its member row remain; the tables that name the pane are
+cleared, so a reattach finds a terminal with no pane."
+  (let* ((worker (rsr/agent-kill-test--worker
+                  coord (rsr/agent-kill-test--git-dir dir name)))
+         (buf (gethash worker rsr/agent-session-id->buffer))
+         (owner (buffer-local-value 'rsr/agent-keel--id buf)))
+    (with-current-buffer buf (setq rsr/agent-keel--detach-only t))
+    (let ((kill-buffer-query-functions nil)) (kill-buffer buf))
+    (rsr/agent-keel-test--cancel-timers)
+    (should (rsr/agent-workspace--member (rsr/agent-keel--owner-key owner)))
+    owner))
+
+(defun rsr/agent-kill-test--killed-meanwhile (owner)
+  "The owner's view of OWNER after `keel kill OWNER', Emacs holding no pane."
+  (rsr/agent-keel-test--update owner 'killed t)
+  (rsr/agent-keel-test--update owner 'alive :json-false)
+  (rsr/agent-keel-test--update owner 'exit 129))
+
+(defmacro rsr/agent-kill-test--counting-panes (var &rest body)
+  "Run BODY with VAR counting the panes `rsr/agent-keel-attach' opens."
+  (declare (indent 1) (debug t))
+  `(let ((,var 0)
+         (attach (symbol-function 'rsr/agent-keel-attach)))
+     (cl-letf (((symbol-function 'rsr/agent-keel-attach)
+                (lambda (&rest args) (cl-incf ,var) (apply attach args))))
+       ,@body)))
+
+(defun rsr/agent-kill-test--open-log-rows ()
+  "How many `sessions' rows are open."
+  (caar (sqlite-select (rsr/agent-sessions--db)
+                       "SELECT COUNT(*) FROM sessions WHERE closed_at IS NULL")))
+
+(ert-deftest rsr/agent-keel-reattach-ends-a-terminal-killed-while-emacs-was-down ()
+  "No pane, no log row and no registry entry: the teardown runs at the owner."
+  (rsr/agent-kill-test--with-run
+    (let* ((owner (rsr/agent-kill-test--detached-worker coord dir "w1"))
+           (key (rsr/agent-keel--owner-key owner))
+           (ended (symbol-function 'rsr/agent-workspace--member-ended))
+           (rows (rsr/agent-kill-test--open-log-rows))
+           (entries (hash-table-count rsr/agent-sessions))
+           member-ended-keys)
+      (rsr/agent-kill-test--killed-meanwhile owner)
+      (rsr/agent-kill-test--counting-panes panes
+        (cl-letf (((symbol-function 'rsr/agent-workspace--member-ended)
+                   (lambda (k title) (push k member-ended-keys) (funcall ended k title))))
+          (should-not (rsr/agent-keel-reattach)))
+        (should (= 0 panes)))
+      (should-not (rsr/agent-keel--buffer-for-owner-id owner))
+      (should (= rows (rsr/agent-kill-test--open-log-rows)))
+      (should (= entries (hash-table-count rsr/agent-sessions)))
+      (should (equal (list key) member-ended-keys))
+      (should-not (rsr/agent-workspace--member key))
+      (should (eql 1 (plist-get (rsr/agent-keel--recorded owner) :ended)))
+      ;; Forgotten at the owner, once.
+      (should-not (rsr/agent-keel-test--term owner))
+      (should (= 1 (length (rsr/agent-keel-test--kills)))))))
+
+(ert-deftest rsr/agent-keel-sync-ends-an-orphan-killed-while-emacs-was-down ()
+  (rsr/agent-kill-test--with-run
+    (let* ((owner (rsr/agent-kill-test--detached-worker coord dir "w1"))
+           (key (rsr/agent-keel--owner-key owner)))
+      (rsr/agent-keel--sync)
+      (rsr/agent-kill-test--killed-meanwhile owner)
+      (rsr/agent-kill-test--counting-panes panes
+        (rsr/agent-keel--sync)
+        (should (= 0 panes)))
+      (should-not (rsr/agent-keel--buffer-for-owner-id owner))
+      (should-not (rsr/agent-workspace--member key))
+      (should-not (rsr/agent-keel-test--term owner))
+      (should (buffer-live-p coord-buf)))))
+
+(ert-deftest rsr/agent-keel-startup-gives-spooled-events-no-pane-of-a-killed-terminal ()
+  "Spool replay and the screen restore run after the take-up: neither may find
+a pane for a terminal that was already killed."
+  (rsr/agent-kill-test--with-run
+    (let* ((owner (rsr/agent-kill-test--detached-worker coord dir "w1"))
+           seen)
+      (rsr/agent-kill-test--killed-meanwhile owner)
+      (cl-letf (((symbol-function 'rsr/agent-sessions-spool-replay)
+                 (lambda () (push (rsr/agent-keel--buffer-for-owner-id owner) seen)
+                   (push 'replay seen)))
+                ((symbol-function 'rsr/agent-workspace--startup-restore)
+                 (lambda () (push (rsr/agent-keel--buffer-for-owner-id owner) seen)
+                   (push 'restore seen))))
+        (rsr/agent-kill-test--counting-panes panes
+          (rsr/agent-keel-startup)
+          (should (= 0 panes))))
+      (should (equal '(restore nil replay nil) seen))
+      (rsr/agent-kill-test--settle)
+      (should-not (rsr/agent-keel--buffer-for-owner-id owner)))))
+
+(ert-deftest rsr/agent-keel-reattach-leaves-a-killed-terminal-of-a-live-emacs ()
+  "Another running Emacs holds it, as for any terminal: it is that Emacs's."
+  (rsr/agent-kill-test--with-run
+    (let ((wt (rsr/agent-kill-test--git-dir dir "theirs")))
+      (cl-letf (((symbol-function 'process-attributes)
+                 (lambda (pid) (and (= pid 88888) '((comm . "Emacs"))))))
+        (rsr/agent-keel-test--log-row "88888-5" "sid-c" wt "other")
+        (rsr/agent-keel-test--add-terminal-in "88888-5" wt)
+        (rsr/agent-kill-test--killed-meanwhile "88888-5")
+        (should-not (rsr/agent-keel-reattach))
+        (should-not (rsr/agent-keel-test--kills))))))
+
 (provide 'agent-sessions-keel-test)
 ;;; agent-sessions-keel-test.el ends here

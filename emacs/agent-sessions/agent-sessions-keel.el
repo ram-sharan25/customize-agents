@@ -875,11 +875,20 @@ This Emacs never counts: an id of its own with no pane was detached here."
   (and (/= (string-to-number emacs-sid) (emacs-pid))
        (rsr/agent-sessions--emacs-alive-p emacs-sid)))
 
+(defun rsr/agent-keel--end-killed-orphan (owner-id)
+  "End OWNER-ID, a killed terminal that has no pane, as its pane's end would.
+That is `rsr/agent-keel-kill-terminal': forget it at the owner, mark its record
+ended and end its member.  An owner that does not answer leaves it for the
+next sync."
+  (condition-case err (rsr/agent-keel-kill-terminal owner-id)
+    (error (message "keel: %s was killed but could not be ended: %s"
+                    owner-id (error-message-string err)))))
+
 (defun rsr/agent-keel--take-up (terminals &optional skip-live-emacs)
   "Give each terminal in TERMINALS that has no pane a pane, and return them.
 TERMINALS are alists from the owner's `list'.  With SKIP-LIVE-EMACS, a
 terminal whose last log row belongs to another Emacs still running is left
-to it."
+to it.  A terminal the owner reports as killed gets no pane: it is ended."
   (let (made)
     (dolist (info terminals)
       (let* ((owner-id (alist-get 'id info))
@@ -894,7 +903,12 @@ to it."
              (agent-sid (plist-get row :agent-sid)))
         (unless (or (rsr/agent-keel--buffer-for-owner-id owner-id)
                     (and skip-live-emacs row
-                         (rsr/agent-keel--other-emacs-p (plist-get row :emacs-sid))))
+                         (rsr/agent-keel--other-emacs-p (plist-get row :emacs-sid)))
+                    ;; Killed while no pane held it: end it at the owner, as
+                    ;; the pane would have, rather than adopt what the spool
+                    ;; replay and the screen restore would then reach.
+                    (and (eq (alist-get 'killed info) t)
+                         (progn (rsr/agent-keel--end-killed-orphan owner-id) t)))
           (when-let* ((id (rsr/agent-keel--new-id))
                       (buf (rsr/agent-keel-attach
                             owner-id nil
