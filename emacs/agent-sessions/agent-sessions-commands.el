@@ -12,6 +12,7 @@
 (require 'agent-sessions-terminals)
 (require 'agent-sessions-store)
 (require 'agent-sessions-shared)
+(require 'agent-sessions-picker)
 (require 'agent-sessions-render)
 (require 'agent-sessions-display)
 (require 'agent-workspace)
@@ -1040,6 +1041,61 @@ A session row (or a terminal buffer) stores an `agent-session:' resume link for 
                       '(rsr/agent-sessions--display-buffer-here)))
                  (rsr/agent-sessions--show-terminal buf nil t)))
               (t (message "No live terminal.")))))))
+
+(defun rsr/agent-sessions--kill-target-title (session buf)
+  "Return a human-readable title for SESSION and its terminal BUF."
+  (let ((raw (rsr/agent-sessions--row-title
+              (or (rsr/agent-sessions--session-title session)
+                  (plist-get session :worktree)
+                  (and (buffer-live-p buf) (buffer-name buf))
+                  (plist-get session :agent-session-id)
+                  "session"))))
+    (if (string-empty-p raw) "session" raw)))
+
+(defun rsr/agent-sessions--pick-live-session (prompt)
+  "Pick a live agent or terminal session across all workspaces with PROMPT."
+  (let* ((items (rsr/agent-sessions--picker-entries nil t))
+         (on-screen (rsr/agent-sessions--on-screen-buffers))
+         (choices (mapcar (lambda (item)
+                            (cons (rsr/agent-sessions--working-view-title item) item))
+                          items)))
+    (if (not choices)
+        (progn (message "No live agents.") nil)
+      (when-let* ((picked (rsr/agent-sessions--pick
+                           prompt choices 'agent-working-view
+                           :ignore-case t
+                           :group (lambda (item)
+                                    (plist-get (plist-get item :workspace) :name))
+                           :affix (lambda (candidate item)
+                                    (rsr/agent-sessions--working-view-affix
+                                     candidate item on-screen))
+                           :preview (cons 'on-demand
+                                          #'rsr/agent-sessions--working-view-preview))))
+        (plist-get (plist-get picked :entry) :session)))))
+
+;;;###autoload
+(defun rsr/agent-sessions-kill-agent ()
+  "Kill the current agent, the dashboard row at point, or a picked live agent.
+Confirms once, then ends the terminal through `rsr/agent-sessions-end-terminal'."
+  (interactive)
+  (let* ((cur (current-buffer))
+         (session
+          (cond
+           ((when-let* ((id (buffer-local-value 'rsr/agent-session-id cur))
+                        (found (rsr/agent-sessions--session-for-id id))
+                        ((buffer-live-p (plist-get found :buffer))))
+              found))
+           ((derived-mode-p 'rsr/agent-sessions-mode)
+            (or (rsr/agent-sessions--session-at-point)
+                (rsr/agent-sessions--pick-live-session "Kill agent › ")))
+           (t
+            (rsr/agent-sessions--pick-live-session "Kill agent › "))))
+         (buf (and session (plist-get session :buffer))))
+    (when (buffer-live-p buf)
+      (let ((title (rsr/agent-sessions--kill-target-title session buf)))
+        (when (y-or-n-p (format "Kill %s? " title))
+          (when-let* ((reason (rsr/agent-sessions-end-terminal buf)))
+            (message "Cannot kill %s: %s" title reason)))))))
 
 (provide 'agent-sessions-commands)
 

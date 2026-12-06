@@ -635,6 +635,11 @@ caller share it; a second implementation would drift from what `k` does.
 too refuses to end a pane whose owner cannot be reached, keeping the pane and
 its window and saying why, instead of detaching and leaving the program running
 with no pane.
+`C-c i k` (`rsr/agent-sessions-kill-agent`) also routes through it: it resolves
+the target from the current terminal buffer, else the dashboard row at point,
+else a live-only picker across all workspaces (`rsr/agent-sessions--picker-entries`
+and `rsr/agent-sessions--pick`), confirms once (`Kill <title>? `), and calls
+`rsr/agent-sessions-end-terminal`.
 
 The query functions are bound inside the buffer, because a buffer-local one is
 what a binding made from another buffer would not shadow, and the

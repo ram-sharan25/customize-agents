@@ -195,6 +195,7 @@ the keel adoption at startup, and starting the Emacs server
 ;;;###autoload (autoload 'rsr/agent-sessions-working-view "agent-sessions-display" "Open the working-view dashboard, listing only workspaces in the working view." t)
 ;;;###autoload (autoload 'rsr/agent-sessions-toggle-dashboard-view "agent-sessions-display" "Toggle between the full dashboard and the working-view dashboard." t)
 ;;;###autoload (autoload 'rsr/agent-sessions-working-view-pick "agent-sessions-commands" "Pick an agent or terminal from workspaces in the working view and jump to it." t)
+;;;###autoload (autoload 'rsr/agent-sessions-kill-agent "agent-sessions-commands" "Kill the current agent, the dashboard row at point, or a picked live agent." t)
 
 ;; The extensions sit on the dashboard and require it, so they are replaced
 ;; last, once the entry and its modules are new: the workflow keys, then the

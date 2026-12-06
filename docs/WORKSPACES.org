@@ -33,7 +33,7 @@ The hierarchy is:
 
 ** When a member or workspace ends
 
-- *Closing a member*: a workspace stays alive as long as it has at least one member row. Only a confirmed end (=k=, =C-x k= with =y=, or =C-b x=) removes membership (=rsr/agent-workspace--member-ended=). Detaching a keel pane (=C-x k= with =n=) keeps the terminal and its row. A stopped terminal (=◌=) still counts until you remove its row with =k= (=rsr/agent-keel-forget-lost=).
+- *Closing a member*: a workspace stays alive as long as it has at least one member row. Only a confirmed end (=k=, =C-c i k=, =C-x k= with =y=, or =C-b x=) removes membership (=rsr/agent-workspace--member-ended=). Detaching a keel pane (=C-x k= with =n=) keeps the terminal and its row. A stopped terminal (=◌=) still counts until you remove its row with =k= (=rsr/agent-keel-forget-lost=).
 - *Pass-up*: when you close a member while its workspace still lives, =rsr/agent-attachments--pass-up= passes its attachments and inbox items up to its folder (or to the workspace if it was in no folder), labelled =from <title>: ...=, with unread items kept unread. Dismissed inbox items are gone and not passed up.
 - *Ending a workspace*: when the last member row of a workspace is removed, =rsr/agent-workspace--end-in-db= ends the workspace. Its folders and all attachments at every level move to that workspace's *history* (keyed by workspace name; nothing on disk is touched).
   - =rsr/agent-workspace--after-end=: if the ended workspace was current and others are alive, you land in the most recently used live workspace on its saved screen.
