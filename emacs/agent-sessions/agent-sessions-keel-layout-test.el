@@ -532,7 +532,8 @@
 (defun rsr/agent-keel-layout-test--sessionizer-candidates ()
   "Gather the choices the sessionizer offers without opening a workspace."
   (catch 'candidates
-    (cl-letf (((symbol-function 'completing-read)
+    (cl-letf (((symbol-function 'rsr/agent-sessions--picker-consult-p) #'ignore)
+              ((symbol-function 'completing-read)
                (lambda (_ table &rest _) (throw 'candidates (all-completions "" table)))))
       (rsr/agent-keel-sessionizer))))
 
@@ -598,7 +599,8 @@
   (rsr/agent-keel-layout-test--with
     (rsr/agent-workspace--create "Mine")
     (let ((rsr/agent-sessions-icons nil))
-      (cl-letf (((symbol-function 'rsr/agent-keel--known-projects) (lambda () '("~/my-project")))
+      (cl-letf (((symbol-function 'rsr/agent-sessions--picker-consult-p) #'ignore)
+                ((symbol-function 'rsr/agent-keel--known-projects) (lambda () '("~/my-project")))
                 ((symbol-function 'completing-read)
                  (lambda (_prompt table pred match &rest _)
                    (let* ((meta (completion-metadata "" table pred))
@@ -653,7 +655,8 @@
               (rsr/agent-workspace--create "g1")
               (should (member "workspace g1" (rsr/agent-keel-layout-test--sessionizer-candidates)))
               (should-not (rsr/agent-workspace--by-name "a"))
-              (cl-letf (((symbol-function 'completing-read)
+              (cl-letf (((symbol-function 'rsr/agent-sessions--picker-consult-p) #'ignore)
+                        ((symbol-function 'completing-read)
                          (lambda (&rest _) (format "project %s/a" (abbreviate-file-name root)))))
                 (rsr/agent-keel-sessionizer))
               (should (equal (file-name-as-directory (concat root "/a"))
@@ -671,7 +674,8 @@
   (rsr/agent-keel-layout-test--with
     (let ((id (rsr/agent-workspace--create "Other")) switched)
       (rsr/agent-workspace--create "Mine")
-      (cl-letf (((symbol-function 'completing-read) (lambda (&rest _) "workspace Other"))
+      (cl-letf (((symbol-function 'rsr/agent-sessions--picker-consult-p) #'ignore)
+                ((symbol-function 'completing-read) (lambda (&rest _) "workspace Other"))
                 ((symbol-function 'rsr/agent-workspace--by-name)
                  (lambda (_) (ert-fail "looked up the selected workspace again")))
                 ((symbol-function 'rsr/agent-workspace--switch-to)
