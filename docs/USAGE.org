@@ -87,7 +87,7 @@ More: prefix arguments and fine print.
 
 Inherited from =magit-section-mode=: =TAB= folds the section at point, =C-TAB= / =M-TAB= cycle, =1= to =4= show that many levels, =^= goes to the parent section, =<= and =>= to the top and bottom, =DEL= scrolls back, =q= closes the window.
 
-Outside the dashboard: =C-c i l= shows the agent you viewed before this one (again to go back); =C-c i r= sends the selected region, with a remark you type, to an agent; =C-c C-l= in a terminal inserts an Org link (composed by Org, pasted without Enter); first store one with =M-x org-store-link= (=C-c l=) on a dashboard row or in a terminal buffer.
+Outside the dashboard: =C-c i k= (=rsr/agent-sessions-kill-agent=) kills the current agent when called in a terminal or on a dashboard row, or opens a live-agent picker across all workspaces when called elsewhere (confirming once with =Kill <title>?=); =C-c i l= shows the agent you viewed before this one (again to go back); =C-c i r= sends the selected region, with a remark you type, to an agent; =C-c C-l= in a terminal inserts an Org link (composed by Org, pasted without Enter); first store one with =M-x org-store-link= (=C-c l=) on a dashboard row or in a terminal buffer.
 
 * The attachments picker
 
