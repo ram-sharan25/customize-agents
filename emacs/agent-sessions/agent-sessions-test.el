@@ -3416,5 +3416,170 @@ its label, and reports `retyped', which is neither a new row nor a repeat."
         (ert-fail (format "%s:%d deletes a directory derived from a global"
                           (file-name-nondirectory file) (line-number-at-pos)))))))
 
+(ert-deftest rsr/agent-sessions-kill-agent-from-terminal-confirms-and-ends-once ()
+  "`rsr/agent-sessions-kill-agent' in a terminal confirms once and calls `rsr/agent-sessions-end-terminal' once."
+  (let* ((buf (generate-new-buffer " *ka-term*"))
+         (rsr/agent-sessions (make-hash-table :test 'equal))
+         (rsr/agent-session-id->buffer (make-hash-table :test 'equal))
+         prompts ended)
+    (unwind-protect
+        (progn
+          (with-current-buffer buf
+            (setq-local rsr/agent-session-id "ka-t1")
+            (setq-local rsr/agent-session-title "My Agent"))
+          (puthash "ka-t1" (list :buffer buf :agent-session-id "sid-1" :status 'running)
+                   rsr/agent-sessions)
+          (puthash "ka-t1" buf rsr/agent-session-id->buffer)
+          (cl-letf (((symbol-function 'rsr/agent-sessions--pick)
+                     (lambda (&rest _) (ert-fail "picker should not run inside a terminal")))
+                    ((symbol-function 'y-or-n-p)
+                     (lambda (prompt) (push prompt prompts) t))
+                    ((symbol-function 'rsr/agent-sessions-end-terminal)
+                     (lambda (b) (push b ended) nil)))
+            (with-current-buffer buf
+              (rsr/agent-sessions-kill-agent)))
+          (should (equal '("Kill My Agent? ") prompts))
+          (should (equal (list buf) ended)))
+      (when (buffer-live-p buf) (kill-buffer buf)))))
+
+(ert-deftest rsr/agent-sessions-kill-agent-from-dashboard-row-confirms-and-ends-once ()
+  "`rsr/agent-sessions-kill-agent' on a dashboard row confirms once and calls `rsr/agent-sessions-end-terminal' once."
+  (rsr/agent-sessions-test--with-temp-db
+    (let* ((w (rsr/agent-workspace--create "Focus"))
+           (b1 (generate-new-buffer " *ka-row-1*"))
+           (b2 (generate-new-buffer " *ka-row-2*"))
+           (s1 (list :buffer b1 :agent-session-id "sid-kr1" :status 'running))
+           (s2 (list :buffer b2 :agent-session-id "sid-kr2" :status 'running))
+           (rsr/agent-sessions-display-side nil)
+           (rsr/agent-sessions (make-hash-table :test 'equal))
+           (entries (list (list :id "kr1" :title "Row One" :session s1)
+                          (list :id "kr2" :title "Row Two" :session s2)))
+           prompts ended)
+      (rsr/agent-workspace--member-set "sid-kr1" w)
+      (rsr/agent-workspace--member-set "sid-kr2" w)
+      (puthash "kr1" s1 rsr/agent-sessions)
+      (puthash "kr2" s2 rsr/agent-sessions)
+      (with-current-buffer b1 (setq-local rsr/agent-session-title "Row One"))
+      (with-current-buffer b2 (setq-local rsr/agent-session-title "Row Two"))
+      (unwind-protect
+          (cl-letf (((symbol-function 'pop-to-buffer) #'ignore)
+                    ((symbol-function 'rsr/agent-sessions--live-entries) (lambda () entries))
+                    ((symbol-function 'rsr/agent-sessions--pick)
+                     (lambda (&rest _) (ert-fail "picker should not run on a dashboard row")))
+                    ((symbol-function 'y-or-n-p)
+                     (lambda (prompt) (push prompt prompts) t))
+                    ((symbol-function 'rsr/agent-sessions-end-terminal)
+                     (lambda (b) (push b ended) nil)))
+            (rsr/agent-sessions-list)
+            (with-current-buffer rsr/agent-sessions-buffer-name
+              (goto-char (point-min))
+              (search-forward "Row One")
+              (beginning-of-line)
+              (rsr/agent-sessions-kill-agent))
+            (should (equal '("Kill Row One? ") prompts))
+            (should (equal (list b1) ended)))
+        (dolist (b (list b1 b2 (get-buffer rsr/agent-sessions-buffer-name)))
+          (when (buffer-live-p b) (kill-buffer b)))))))
+
+(ert-deftest rsr/agent-sessions-kill-agent-picker-fallback-lists-live-across-workspaces ()
+  "`rsr/agent-sessions-kill-agent' outside terminals/rows picks from live agents across all workspaces."
+  (rsr/agent-sessions-test--with-temp-db
+    (let* ((w1 (rsr/agent-workspace--create "Focus"))
+           (w2 (rsr/agent-workspace--create "Other"))
+           (b1 (generate-new-buffer " *ka-p1*"))
+           (b2 (generate-new-buffer " *ka-p2*"))
+           (s1 (list :buffer b1 :agent-session-id "sid-kp1" :agent-type "claude" :status 'running))
+           (s2 (list :buffer b2 :agent-session-id "sid-kp2" :agent-type "pi" :status 'idle))
+           (entries (list (list :id "kp1" :title "Live Focus" :session s1)
+                          (list :id "kp2" :title "Live Other" :session s2)
+                          (list :id "lost1" :title "Lost Row" :lost t
+                                :session (list :buffer nil :status 'not-running :lost t))))
+           prompts ended seen-cands)
+      (rsr/agent-workspace--working-view-set w1 t)
+      (rsr/agent-workspace--working-view-set w2 nil)
+      (rsr/agent-workspace--member-set "sid-kp1" w1)
+      (rsr/agent-workspace--member-set "sid-kp2" w2)
+      (rsr/agent-workspace--member-set "keel:lost1" w1)
+      (with-current-buffer b1 (setq-local rsr/agent-session-title "Live Focus"))
+      (with-current-buffer b2 (setq-local rsr/agent-session-title "Live Other"))
+      (unwind-protect
+          (with-temp-buffer
+            (cl-letf (((symbol-function 'rsr/agent-sessions--live-entries) (lambda () entries))
+                      ((symbol-function 'rsr/agent-sessions--picker-consult-p) #'ignore)
+                      ((symbol-function 'completing-read)
+                       (lambda (_prompt table pred &rest _)
+                         (setq seen-cands (all-completions "" table pred))
+                         "Live Other"))
+                      ((symbol-function 'y-or-n-p)
+                       (lambda (prompt) (push prompt prompts) t))
+                      ((symbol-function 'rsr/agent-sessions-end-terminal)
+                       (lambda (b) (push b ended) nil)))
+              (rsr/agent-sessions-kill-agent))
+            (should (member "Live Focus" seen-cands))
+            (should (member "Live Other" seen-cands))
+            (should-not (member "Lost Row" seen-cands))
+            (should (equal '("Kill Live Other? ") prompts))
+            (should (equal (list b2) ended)))
+        (mapc #'kill-buffer (list b1 b2))))))
+
+(ert-deftest rsr/agent-sessions-kill-agent-decline-does-nothing ()
+  "Declining the confirmation in `rsr/agent-sessions-kill-agent' leaves the terminal untouched."
+  (let* ((buf (generate-new-buffer " *ka-decline*"))
+         (rsr/agent-sessions (make-hash-table :test 'equal))
+         (rsr/agent-session-id->buffer (make-hash-table :test 'equal))
+         ended)
+    (unwind-protect
+        (progn
+          (with-current-buffer buf
+            (setq-local rsr/agent-session-id "ka-dec")
+            (setq-local rsr/agent-session-title "Keep Alive")
+            (add-hook 'kill-buffer-query-functions
+                      (lambda () (ert-fail "kill-buffer-query-functions should not run on decline"))
+                      nil t))
+          (puthash "ka-dec" (list :buffer buf :agent-session-id "sid-dec" :status 'running)
+                   rsr/agent-sessions)
+          (puthash "ka-dec" buf rsr/agent-session-id->buffer)
+          (cl-letf (((symbol-function 'y-or-n-p) (lambda (_) nil))
+                    ((symbol-function 'rsr/agent-sessions-end-terminal)
+                     (lambda (b) (push b ended) nil)))
+            (with-current-buffer buf
+              (rsr/agent-sessions-kill-agent)))
+          (should-not ended)
+          (should (buffer-live-p buf)))
+      (when (buffer-live-p buf)
+        (with-current-buffer buf
+          (setq-local kill-buffer-query-functions nil))
+        (let ((kill-buffer-query-functions nil))
+          (kill-buffer buf))))))
+
+(ert-deftest rsr/agent-sessions-kill-agent-uses-single-end-terminal-teardown ()
+  "`rsr/agent-sessions-kill-agent' kills through `rsr/agent-sessions-end-terminal' without prompting twice."
+  (let* ((buf (generate-new-buffer " *ka-real*"))
+         (rsr/agent-sessions (make-hash-table :test 'equal))
+         (rsr/agent-session-id->buffer (make-hash-table :test 'equal))
+         (ask-count 0))
+    (unwind-protect
+        (progn
+          (with-current-buffer buf
+            (setq-local rsr/agent-session-id "ka-real")
+            (setq-local rsr/agent-session-title "Real Kill")
+            (add-hook 'kill-buffer-query-functions
+                      (lambda () (ert-fail "teardown should not run kill-buffer-query-functions"))
+                      nil t))
+          (puthash "ka-real" (list :buffer buf :agent-session-id "sid-real" :status 'running)
+                   rsr/agent-sessions)
+          (puthash "ka-real" buf rsr/agent-session-id->buffer)
+          (cl-letf (((symbol-function 'y-or-n-p)
+                     (lambda (_) (setq ask-count (1+ ask-count)) t)))
+            (with-current-buffer buf
+              (rsr/agent-sessions-kill-agent)))
+          (should (= 1 ask-count))
+          (should-not (buffer-live-p buf)))
+      (when (buffer-live-p buf)
+        (with-current-buffer buf
+          (setq-local kill-buffer-query-functions nil))
+        (let ((kill-buffer-query-functions nil))
+          (kill-buffer buf))))))
+
 (provide 'agent-sessions-test)
 ;;; agent-sessions-test.el ends here

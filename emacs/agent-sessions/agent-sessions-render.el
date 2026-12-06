@@ -699,15 +699,23 @@ folder (sessions in no folder) gets no heading and is skipped when empty."
                           working-ids))
                   nodes))))
 
-(defun rsr/agent-sessions--working-view-entries ()
-  "Return working-view session items in dashboard order.
+(defun rsr/agent-sessions--picker-entries (&optional working-p live-only)
+  "Return session items in dashboard order.
+When WORKING-P is non-nil, limit to workspaces in the working view.
+When LIVE-ONLY is non-nil, omit not-running (`:lost') entries.
 Each item is a plist (:entry ENTRY :workspace WS :folder FOLDER :unread N)."
   (let ((rsr/agent-sessions--unread-table (rsr/agent-attachments--unread-table))
+        (raw (rsr/agent-sessions--live-entries))
         items)
+    (when live-only
+      (setq raw (seq-filter
+                 (lambda (e)
+                   (and (not (plist-get e :lost))
+                        (buffer-live-p (plist-get (plist-get e :session) :buffer))))
+                 raw)))
     (dolist (node (rsr/agent-sessions--visible-nodes
-                   (rsr/agent-sessions--build-tree
-                    (rsr/agent-sessions--live-entries))
-                   t)
+                   (rsr/agent-sessions--build-tree raw)
+                   working-p)
                   (nreverse items))
       (let* ((ws (plist-get node :workspace))
              (ws-id (plist-get ws :id))
@@ -727,6 +735,11 @@ Each item is a plist (:entry ENTRY :workspace WS :folder FOLDER :unread N)."
                             :folder (and fid (plist-get folder :name))
                             :unread unread)
                       items)))))))))
+
+(defun rsr/agent-sessions--working-view-entries ()
+  "Return working-view session items in dashboard order.
+Each item is a plist (:entry ENTRY :workspace WS :folder FOLDER :unread N)."
+  (rsr/agent-sessions--picker-entries t))
 
 (defun rsr/agent-sessions--refresh ()
   (interactive)
