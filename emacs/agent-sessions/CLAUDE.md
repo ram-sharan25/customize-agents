@@ -627,6 +627,11 @@ marks the record ended and calls `rsr/agent-workspace--member-ended`, which pass
 its attachments up and ends the workspace with its last row. So there is one
 teardown, `rsr/agent-sessions-end-terminal`, and the verb, `k` and any future
 caller share it; a second implementation would drift from what `k` does.
+`C-b x` (`rsr/agent-keel-kill-pane`) asks once and then calls it too, so it
+too refuses to end a pane whose owner cannot be reached, keeping the pane and
+its window and saying why, instead of detaching and leaving the program running
+with no pane.
+
 The query functions are bound inside the buffer, because a buffer-local one is
 what a binding made from another buffer would not shadow, and the
 `rsr/agent-sessions--ending` mark is cleared by `unwind-protect`, so a `C-g` at

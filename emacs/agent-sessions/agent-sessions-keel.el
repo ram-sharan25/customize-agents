@@ -23,6 +23,8 @@
 (declare-function ghostel-end-terminal "ghostel")
 (declare-function ghostel-fit-window "ghostel")
 (declare-function ghostel--commit-frame "ghostel")
+(declare-function rsr/agent-sessions-end-terminal "agent-sessions-commands" (buf))
+(declare-function rsr/agent-sessions--emacsclient "agent-sessions-hooks")
 (declare-function rsr/agent-sessions--refresh-if-visible "agent-sessions-base")
 (declare-function rsr/agent-sessions--terminal-environment "agent-sessions-base")
 (declare-function rsr/agent-sessions--log-open "agent-sessions-db")

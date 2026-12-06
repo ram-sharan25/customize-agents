@@ -27,7 +27,11 @@
 (declare-function rsr/agent-sessions--buffer-for-agent-session "agent-sessions")
 (declare-function rsr/agent-sessions--display-buffer-here "agent-sessions")
 (declare-function rsr/agent-sessions--row-locations "agent-sessions")
+(declare-function rsr/agent-sessions-end-terminal "agent-sessions-commands" (buf))
 (declare-function rsr/agent-workspace--before-jump "agent-workspace")
+(declare-function rsr/agent-workspace--get "agent-workspace" (id))
+(declare-function rsr/agent-workspace--by-home "agent-workspace" (home))
+(declare-function rsr/agent-workspace--buffer-member "agent-workspace" (buf))
 (declare-function rsr/agent-workspace--landing-interactive "agent-workspace")
 (declare-function rsr/agent-workspace-switch "agent-workspace" (name))
 (declare-function rsr/agent-workspace-from-repo "agent-workspace" (dir))
@@ -522,13 +526,14 @@ on screen to take its place; a pane alone keeps its window."
     (when (y-or-n-p (format "End %s and its program? " (buffer-name buf)))
       (if-let* ((lost (rsr/agent-keel--lost-for-owner rsr/agent-keel--id)))
           (rsr/agent-keel-forget-lost lost)
-        (with-current-buffer buf
-          (setq-local rsr/agent-keel--detach-only nil)
-          ;; This command asked; the pane's own question must not follow.
-          (setq-local kill-buffer-query-functions nil))
-        (let ((kill-buffer-query-functions nil))
-          (kill-buffer buf)))
-      (when (and (eql workspace rsr/agent-workspace-current)
+        (with-current-buffer buf (setq-local rsr/agent-keel--detach-only nil))
+        ;; This command asked; the one teardown does not ask again, and it
+        ;; refuses an owner that cannot be reached, where killing the buffer
+        ;; would only detach and leave the program running with no pane.
+        (when-let* ((reason (rsr/agent-sessions-end-terminal buf)))
+          (message "keel: %s was not ended: %s" (buffer-name buf) reason)))
+      (when (and (not (buffer-live-p buf))
+                 (eql workspace rsr/agent-workspace-current)
                  (window-live-p win)
                  (seq-some (lambda (w)
                              (and (not (eq w win))

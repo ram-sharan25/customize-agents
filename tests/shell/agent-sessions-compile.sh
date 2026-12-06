@@ -14,7 +14,8 @@ modules=(agent-sessions-base agent-sessions-wiring agent-sessions-db
          agent-workspace agent-attachments
          agent-sessions-shared agent-sessions-render agent-sessions-display
          agent-sessions-commands agent-sessions-restore
-         agent-sessions-orchestration agent-sessions-worktrees agent-sessions-hooks)
+         agent-sessions-orchestration agent-sessions-worktrees agent-sessions-hooks
+         agent-sessions-spool agent-sessions-keel agent-sessions-keel-layout)
 src="${AGENT_SESSIONS_SRC:-$repo/emacs/agent-sessions}"
 
 if ! test_emacs_check magit; then
