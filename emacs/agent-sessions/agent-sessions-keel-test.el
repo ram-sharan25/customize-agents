@@ -3381,5 +3381,64 @@ a pane for a terminal that was already killed."
       (should-not asked)
       (should-not (buffer-live-p buf)))))
 
+;;; A forget the pane was never told of
+
+(ert-deftest rsr/agent-keel-sync-ends-an-exited-pane-whose-terminal-was-forgotten ()
+  "`keel kill --forget' of a terminal that had already exited sends no `x'."
+  (rsr/agent-kill-test--with-run
+    (let* ((buf (rsr/agent-keel-test--open (rsr/agent-kill-test--git-dir dir "sh")))
+           (owner (buffer-local-value 'rsr/agent-keel--id buf))
+           (key (rsr/agent-keel--owner-key owner)))
+      (rsr/agent-keel--sync)            ; the instance is known
+      (rsr/agent-keel-test--end owner 0)
+      (should (rsr/agent-keel-test--wait
+               (lambda () (equal 0 (buffer-local-value 'rsr/agent-keel--exit buf)))))
+      (rsr/agent-kill-test--settle)
+      (should (buffer-live-p buf))
+      (rsr/agent-kill-test--keel-kill owner t)
+      (should-not (rsr/agent-keel-test--term owner))
+      (rsr/agent-kill-test--settle)
+      (should (buffer-live-p buf))
+      (rsr/agent-keel--sync)
+      (should (rsr/agent-keel-test--wait (lambda () (not (buffer-live-p buf)))))
+      (should-not (rsr/agent-workspace--member key))
+      (should (buffer-live-p coord-buf)))))
+
+(ert-deftest rsr/agent-keel-sync-ends-a-dropped-pane-whose-terminal-was-forgotten ()
+  "A pane whose connection dropped misses the kill's `x' frame as well."
+  (rsr/agent-kill-test--with-run
+    (let* ((buf (rsr/agent-keel-test--open (rsr/agent-kill-test--git-dir dir "sh")))
+           (owner (buffer-local-value 'rsr/agent-keel--id buf))
+           (key (rsr/agent-keel--owner-key owner)))
+      (rsr/agent-keel--sync)            ; the instance is known
+      (delete-process (buffer-local-value 'rsr/agent-keel--proc buf))
+      (rsr/agent-keel-test--cancel-timers)
+      (rsr/agent-kill-test--keel-kill owner t)
+      (rsr/agent-kill-test--settle)
+      (should (buffer-live-p buf))
+      (rsr/agent-keel--sync)
+      (should (rsr/agent-keel-test--wait (lambda () (not (buffer-live-p buf)))))
+      (should-not (rsr/agent-workspace--member key))
+      (should (eql 1 (plist-get (rsr/agent-keel--recorded owner) :ended))))))
+
+(ert-deftest rsr/agent-keel-sync-keeps-panes-the-owner-still-lists-or-lost ()
+  "Only a terminal the same owner no longer lists is ended: a listed one, one
+lost with an earlier owner (`gone') and a pane still being made stay."
+  (rsr/agent-kill-test--with-run
+    (let* ((listed (rsr/agent-keel-test--open (rsr/agent-kill-test--git-dir dir "a")))
+           (lost (rsr/agent-keel-test--open (rsr/agent-kill-test--git-dir dir "b")))
+           (lost-owner (buffer-local-value 'rsr/agent-keel--id lost)))
+      (rsr/agent-keel--sync)
+      (rsr/agent-keel--gone lost)
+      (rsr/agent-keel-test--update lost-owner 'alive :json-false)
+      (setq rsr/agent-keel-test--terminals
+            (seq-remove (lambda (tm) (equal (alist-get 'id tm) lost-owner))
+                        rsr/agent-keel-test--terminals))
+      (rsr/agent-keel--sync)
+      (rsr/agent-kill-test--settle)
+      (should (buffer-live-p listed))
+      (should (buffer-live-p lost))
+      (should-not (rsr/agent-keel-test--kills)))))
+
 (provide 'agent-sessions-keel-test)
 ;;; agent-sessions-keel-test.el ends here

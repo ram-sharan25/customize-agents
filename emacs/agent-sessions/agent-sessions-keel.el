@@ -998,6 +998,23 @@ Terminals another running Emacs holds are left to it.  Returns the new panes."
       (rsr/agent-sessions--log-close-row rsr/agent-session--log-row "crash")
       (setq-local rsr/agent-session--log-row nil))))
 
+(defun rsr/agent-keel--end-forgotten (ids)
+  "End each pane whose terminal the same owner no longer lists among IDS.
+With the owner unrestarted, a terminal leaves its table only by
+`keel kill --forget', which a pane already exited or disconnected is never
+told of: it is as explicit as a kill, and the same teardown ends it.  A pane
+lost with an earlier owner (`gone'), one already being ended and one with no
+terminal yet are not this."
+  (dolist (buf (rsr/agent-keel--panes))
+    (let ((owner-id (buffer-local-value 'rsr/agent-keel--id buf)))
+      (when (and owner-id
+                 (not (member owner-id ids))
+                 (not (eq (buffer-local-value 'rsr/agent-keel--exit buf) 'gone))
+                 (not (buffer-local-value 'rsr/agent-sessions--ending buf)))
+        (when-let* ((reason (rsr/agent-sessions-end-terminal buf)))
+          (message "keel: %s was forgotten but could not be ended: %s"
+                   owner-id reason))))))
+
 (defvar rsr/agent-keel--reconcile-pending nil
   "Non-nil when startup could not reach the owner to sort the records.
 The first sync that reaches it does so instead.")
@@ -1005,8 +1022,9 @@ The first sync that reaches it does so instead.")
 (defun rsr/agent-keel--sync ()
   "Bring the panes in line with the owner's terminals; the sync timer's body.
 A changed instance id means the owner restarted: panes on terminals it no
-longer lists read as gone.  Terminals another running Emacs holds are left
-to it.  Nothing escapes: an unreachable owner is nil."
+longer lists read as gone; with the same owner, a pane on a terminal it no
+longer lists was forgotten and is ended.  Terminals another running Emacs
+holds are left to it.  Nothing escapes: an unreachable owner is nil."
   (condition-case err
       ;; Not `rsr/agent-keel-list': an empty owner must not read as unreachable.
       (when-let* ((reply (rsr/agent-keel--call '((op . "list")))))
@@ -1025,6 +1043,8 @@ to it.  Nothing escapes: an unreachable owner is nil."
               (message "keel restarted: %d terminal(s) gone" (length gone)))
             (unless rsr/agent-keel--reconcile-pending
               (rsr/agent-keel--reconcile-records ids nil)))
+          (when (and before (equal before rsr/agent-keel--instance))
+            (rsr/agent-keel--end-forgotten ids))
           (when rsr/agent-keel--reconcile-pending
             (rsr/agent-keel--reconcile-at-startup ids))
           (let (orphans)

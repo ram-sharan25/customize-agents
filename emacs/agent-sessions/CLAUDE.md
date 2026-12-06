@@ -664,6 +664,15 @@ entry, and the spool replay and the screen restore that follow the take-up
 would deliver mail to, or restore a workspace around, a terminal about to be
 torn down. A terminal another running Emacs holds is still left to it.
 
+The same gap exists for a pane that is already exited, or whose connection
+dropped, when `keel kill --forget` runs: no `x` frame reaches it, and the
+terminal is simply gone from the table. With the owner unrestarted (the same
+instance id as the last sync), the sync ends every pane whose owner id the list
+no longer holds (`rsr/agent-keel--end-forgotten`, through
+`rsr/agent-sessions-end-terminal`). A restarted owner is the other case, and
+unchanged: those panes read as `gone`, their rows stay until `k`, and a `gone`
+pane is never ended here.
+
 The checks are about what the coordinator could lose, not about who may kill.
 A worker that has not sent `done` and has a dirty worktree is refused, because
 its edits are the one thing nothing can bring back; a clean tree or a `done` is
