@@ -37,8 +37,8 @@ else
   (princ (format "version %s\n" (rsr/agent-sessions--meta-get (rsr/agent-sessions--db)
                                                               "schema_version")))
   (dolist (fn (quote (rsr/agent-keel--register rsr/agent-keel--lost-entry
-                      rsr/agent-keel-show rsr/agent-jump--owner
-                      rsr/agent-workflow-menu)))
+                      rsr/agent-keel-show rsr/agent-search--line
+                      rsr/agent-jump--owner rsr/agent-workflow-menu)))
     (princ (format "%s %s\n" fn (if (and (symbol-file fn (quote defun))
                                          (string-prefix-p (file-truename (getenv "HOT_RELOAD_NEW"))
                                                           (file-truename (symbol-file fn (quote defun)))))
@@ -51,8 +51,8 @@ else
                                          (sqlite-select (rsr/agent-sessions--db)
                                                         "SELECT key FROM members"))))))' 2>&1)
   for line in 'O before bound' 'O after unbound' 'version 4' 'rsr/agent-keel--register new' 'rsr/agent-keel--lost-entry new' \
-              'rsr/agent-keel-show new' 'rsr/agent-jump--owner new' \
-              'rsr/agent-workflow-menu new' 'member ("keel:own-1")'; do
+              'rsr/agent-keel-show new' 'rsr/agent-search--line new' \
+              'rsr/agent-jump--owner new' 'rsr/agent-workflow-menu new' 'member ("keel:own-1")'; do
     grep -qxF -- "$line" <<<"$out" || fail "hot reload: expected '$line'; got: $(tail -n 8 <<<"$out")"
   done
 fi

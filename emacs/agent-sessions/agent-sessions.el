@@ -38,7 +38,7 @@ shared things, which call them.")
   '(agent-sessions-spool agent-sessions-keel agent-sessions-keel-layout)
   "The keel backend's features, in load order: the base requires them first.")
 
-(defconst rsr/agent-sessions--extension-modules '(agent-workflow agent-jump agent-search)
+(defconst rsr/agent-sessions--extension-modules '(agent-workflow agent-search agent-jump)
   "The features that use the dashboard and are not required by it, in load order.
 They are loaded again only when they were loaded before.")
 
@@ -202,8 +202,8 @@ the keel adoption at startup, and starting the Emacs server
   "Search attachments at the current workspace level." t)
 
 ;; The extensions sit on the dashboard and require it, so they are replaced
-;; last, once the entry and its modules are new: the workflow keys, then the
-;; jump, which requires them.
+;; last, once the entry and its modules are new: the workflow and search
+;; modules first, then the jump, which requires them.
 (when load-file-name
   (dolist (extension rsr/agent-sessions--extension-modules)
     (when (featurep extension)
