@@ -78,9 +78,9 @@ They are loaded again only when they were loaded before.")
 ;; Loading this file over an older one keeps the old bindings; the `O' menu
 ;; left in the workspaces release, so a reload must clear it.
 (define-key rsr/agent-sessions-mode-map (kbd "O") nil)
-;; `d' (the file diff) and `V' (browse a link) went with the file and link rows.
+;; `d' (the file diff) went with the file and link rows.
 (define-key rsr/agent-sessions-mode-map (kbd "d") nil)
-(define-key rsr/agent-sessions-mode-map (kbd "V") nil)
+(define-key rsr/agent-sessions-mode-map (kbd "V") #'rsr/agent-sessions-toggle-dashboard-view)
 (define-key rsr/agent-sessions-mode-map (kbd "RET") #'rsr/agent-sessions-jump)
 (define-key rsr/agent-sessions-mode-map (kbd "?") #'rsr/agent-sessions-describe-mode)
 (define-key rsr/agent-sessions-mode-map (kbd "h") #'rsr/agent-sessions-describe-mode)
@@ -193,7 +193,8 @@ the keel adoption at startup, and starting the Emacs server
   (rsr/agent-sessions--open-buffer rsr/agent-sessions-buffer-name nil))
 
 ;;;###autoload (autoload 'rsr/agent-sessions-working-view "agent-sessions-display" "Open the working-view dashboard, listing only workspaces in the working view." t)
-;;;###autoload (autoload 'rsr/agent-sessions-working-view-pick "agent-sessions-display" "Pick an agent or terminal from workspaces in the working view and jump to it." t)
+;;;###autoload (autoload 'rsr/agent-sessions-toggle-dashboard-view "agent-sessions-display" "Toggle between the full dashboard and the working-view dashboard." t)
+;;;###autoload (autoload 'rsr/agent-sessions-working-view-pick "agent-sessions-commands" "Pick an agent or terminal from workspaces in the working view and jump to it." t)
 
 ;; The extensions sit on the dashboard and require it, so they are replaced
 ;; last, once the entry and its modules are new: the workflow keys, then the
