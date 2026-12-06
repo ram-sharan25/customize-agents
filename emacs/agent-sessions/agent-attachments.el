@@ -1496,8 +1496,11 @@ the same kind and target.  Derived rows are attachments, so none come with the
 (defun rsr/agent-attachments--row-title (row)
   (or (plist-get row :label) (plist-get row :target)))
 
+(defun rsr/agent-attachments--inbox-p (row)
+  (eq (plist-get row :category) 'inbox))
+
 (defun rsr/agent-attachments--group-kind (row)
-  (if (eq (plist-get row :category) 'inbox) 'inbox (plist-get row :kind)))
+  (if (rsr/agent-attachments--inbox-p row) 'inbox (plist-get row :kind)))
 
 (defun rsr/agent-attachments--group-title (kind)
   (plist-get (seq-find (lambda (group) (eq (plist-get group :kind) kind))
@@ -1505,7 +1508,7 @@ the same kind and target.  Derived rows are attachments, so none come with the
              :group))
 
 (defun rsr/agent-attachments--unread-p (row)
-  (and (eq (plist-get row :category) 'inbox) (null (plist-get row :read-at))))
+  (and (rsr/agent-attachments--inbox-p row) (null (plist-get row :read-at))))
 
 (defun rsr/agent-attachments--visit-time (row)
   (let ((time (plist-get row :visited-at)))
@@ -1643,7 +1646,7 @@ including when there is no candidate.  Return nil if no row was selected."
                               :predicate
                               (lambda (key row)
                                 (let ((kind (rsr/agent-attachments--kind (plist-get row :kind))))
-                                  (or (and (eq key ?b) (eq (plist-get row :category) 'inbox))
+                                  (or (and (eq key ?b) (rsr/agent-attachments--inbox-p row))
                                       (and kind (eq key (aref (plist-get kind :key) 0))))))))))))
       (if (functionp selected) (progn (funcall selected) nil) selected))))
 
@@ -1750,9 +1753,6 @@ when none match.  CATEGORY optionally limits rows to `attachment' or `inbox'."
   (rsr/agent-attachments--changed)
   (rsr/agent-sessions--refresh-if-visible))
 
-(defun rsr/agent-attachments--inbox-p (row)
-  (eq (plist-get row :category) 'inbox))
-
 (defun rsr/agent-attachments-remove (target)
   "Remove one or several attachment targets, after asking once.
 Inbox items are dismissed.  Nothing a row points at is touched."
@@ -1779,7 +1779,7 @@ Inbox items are dismissed.  Nothing a row points at is touched."
 (defun rsr/agent-attachments-list-bring-in (target)
   "Bring inbox item TARGET in, asking which agent should read it if needed."
   (let ((row (rsr/agent-attachments--action-row target)))
-    (unless (eq (plist-get row :category) 'inbox) (user-error "Not an inbox item"))
+    (unless (rsr/agent-attachments--inbox-p row) (user-error "Not an inbox item"))
     (rsr/agent-attachments-bring-in (plist-get row :id))
     (rsr/agent-sessions--refresh-if-visible)))
 
