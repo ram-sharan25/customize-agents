@@ -2659,7 +2659,7 @@ row, closed by a crash.  `rsr/agent-keel-test--reconcile' makes it lost."
             (should (rsr/agent-keel--lost-for-owner "o-a"))))))))
 
 (ert-deftest rsr/agent-session-start-missing-worktree-fallback ()
-  "rsr/agent-session-start and restore-row fall back to main checkout or report clearly."
+  "rsr/agent-session-start falls back to main checkout or reports clearly."
   (rsr/agent-keel-test--with-ghostel
     (rsr/agent-keel-test--with-fake-owner
       (cl-letf (((symbol-function 'process-attributes) #'ignore)
@@ -2696,6 +2696,62 @@ row, closed by a crash.  `rsr/agent-keel-test--reconcile' makes it lost."
                   (should-not (rsr/agent-session-start gone 'claude "sid-unknown"))
                   (should (rsr/agent-keel-test--said "no main checkout" messages)))
                 (should-not prompted)))))))))
+
+(ert-deftest rsr/agent-sessions--restore-row-missing-worktree-fallback ()
+  "rsr/agent-sessions--restore-row offers main checkout once and keeps membership."
+  (rsr/agent-keel-test--with-ghostel
+    (rsr/agent-keel-test--with-fake-owner
+      (cl-letf (((symbol-function 'process-attributes) #'ignore)
+                ((symbol-function 'rsr/agent-sessions--never-saved-p) #'ignore))
+        (rsr/agent-keel-test--with-dashboard
+          (let* ((repo (rsr/agent-keel-test--repo dir))
+                 (gone (make-temp-file "keel-gone-" t))
+                 (gone-repo (make-temp-file "keel-repo-gone-" t))
+                 (ws-id (rsr/agent-workspace--for-home repo))
+                 (folder (plist-get (rsr/agent-sessions--folder-create "task" ws-id) :id))
+                 (row (list :agent-type "claude" :agent-sid "sid-1"
+                            :worktree gone :repo repo :title "my-task"))
+                 (row-unknown (list :agent-type "claude" :agent-sid "sid-unknown"
+                                    :worktree gone :repo gone-repo :title "lost-task"))
+                 (prompts nil))
+            (delete-directory gone)
+            (delete-directory gone-repo)
+            (rsr/agent-workspace--member-set "sid-1" ws-id folder)
+            ;; Decline -> nil, no spawn.
+            (cl-letf (((symbol-function 'y-or-n-p)
+                       (lambda (p) (push p prompts) nil)))
+              (should-not (rsr/agent-sessions--restore-row row)))
+            (should (= 1 (length prompts)))
+            (should-not (rsr/agent-keel-test--starts))
+            ;; Accept -> prompts once, resumes in main checkout, keeps membership.
+            (setq prompts nil)
+            (cl-letf (((symbol-function 'y-or-n-p)
+                       (lambda (p) (push p prompts) t)))
+              (let ((buf (rsr/agent-sessions--restore-row row)))
+                (should (buffer-live-p buf))
+                (should (equal (buffer-local-value 'default-directory buf) repo))
+                (should (equal (buffer-local-value 'rsr/agent-session-title-override buf)
+                               "my-task"))))
+            (should (= 1 (length prompts)))
+            (should (equal (car prompts)
+                           (format "%s is gone. Resume my-task in %s?" gone repo)))
+            (let* ((starts (rsr/agent-keel-test--starts))
+                   (member (rsr/agent-workspace--member "sid-1")))
+              (should (= 1 (length starts)))
+              (should (equal (file-name-as-directory (alist-get 'cwd (car starts)))
+                             repo))
+              (should (eql (plist-get member :workspace-id) ws-id))
+              (should (eql (plist-get member :folder-id) folder))
+              (should (= 1 (length (rsr/agent-workspace--live)))))
+            ;; No main checkout -> one clear message, no prompt, no spawn.
+            (let ((prompted nil))
+              (cl-letf (((symbol-function 'y-or-n-p)
+                         (lambda (&rest _) (setq prompted t) t)))
+                (rsr/agent-keel-test--with-messages
+                  (should-not (rsr/agent-sessions--restore-row row-unknown))
+                  (should (rsr/agent-keel-test--said "no main checkout" messages)))
+                (should-not prompted)
+                (should (= 1 (length (rsr/agent-keel-test--starts))))))))))))
 
 (ert-deftest rsr/agent-keel-r-on-a-heading-spaces-the-restarts ()
   (rsr/agent-keel-test--with-ghostel
