@@ -922,7 +922,7 @@ ANNOTATE maps a VALUE to its annotation.  RET on empty input takes DEFAULT."
           prompt choices 'agent-attachment-choice :group #'car
           :affix (when annotate
                    (lambda (line entry) (list line "" (funcall annotate (cdr entry)))))
-          :default (if choices (cdr first) "")))))
+          :default (cdr first)))))
 
 (defun rsr/agent-attachments--thing (kind link &optional label)
   "LINK classified, but of KIND, as asked for; nil for an empty LINK."
@@ -1631,7 +1631,7 @@ including when there is no candidate.  Return nil if no row was selected."
                  (lambda ()
                    (when commands (use-local-map (make-composed-keymap map (current-local-map)))))
                (rsr/agent-sessions--pick
-                prompt choices category :ignore-case t :default (unless choices "")
+                prompt choices category :ignore-case t
                 :order #'rsr/agent-attachments--picker-before-p
                 :group (lambda (row)
                          (rsr/agent-attachments--group-title (rsr/agent-attachments--group-kind row)))

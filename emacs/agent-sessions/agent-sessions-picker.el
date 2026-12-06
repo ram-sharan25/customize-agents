@@ -128,7 +128,7 @@ get numeric suffixes; IGNORE-CASE folds case for lookup and disambiguation.
 GROUP maps a value to a group title.  AFFIX takes a label and value, and
 returns a (label prefix suffix) triple.  ORDER compares values stably
 within each group (or overall without GROUP).
-DEFAULT is a value to list first (or \"\" to allow an empty selection).
+DEFAULT is a value to list first.
 EMPTY-FIRST selects the first entry on empty input without pinning a default.
 NARROW takes :keys and a :predicate called with the key and value.
 PREVIEW is (MODE . FN) with MODE `auto' or `on-demand' and FN taking the
@@ -156,7 +156,7 @@ value to preview.  With REQUIRE-MATCH nil, unmatched input is returned as text."
          (first (and default (rassoc default entries)))
          (entries (if first (cons first (remq first entries)) entries))
          (candidates (mapcar #'car entries))
-         (default (or (car first) (and (equal default "") "")))
+         (default (or (car first) (and (null entries) "")))
          (entry (lambda (label) (gethash (funcall key label) index)))
          (value (lambda (label) (cdr (funcall entry label))))
          (lookup (lambda (label &rest _)
