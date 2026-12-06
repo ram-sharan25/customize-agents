@@ -46,6 +46,7 @@ From =rsr/agent-sessions-mode-map= (=agent-sessions.el=) and the keys =agent-wor
 | =RET=         | Row: show its terminal beside the dashboard.  Workspace heading: switch to that workspace and restore its screen.  Folder heading: nothing. |
 | =o=           | Like =RET=, but always pick a window with ace-window (a single window beside the dashboard is split for you; with several, ace-window's =b= or =v= splits the one you pick).  A split set comes with its member. |
 | =v=           | Show the row's terminal in another window, without selecting it.                             |
+| =V=           | Toggle the sidebar between the full dashboard and the working view, keeping point on the same workspace or row when present. |
 | =D=           | On a row: forget its fork parent.                                                            |
 | =w=           | On a row, copy its =agent-session:= link (an agent) or =agent-terminal:= link (a shell).     |
 | =k=           | Row: kill its terminal (asks; see [[*Panes and the =C-b= keys][Panes]]).  Not-running row: forget it, without asking (a restart of it still waiting is cancelled). |
