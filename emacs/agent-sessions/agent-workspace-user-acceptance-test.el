@@ -586,8 +586,7 @@ ones, F's too, and one can be attached again."
                                          (rsr/agent-attachments--rows (list (rsr/agent-acceptance-test--ws new))))))))))
         (dolist (b (list shell (get-buffer rsr/agent-sessions-buffer-name)
                          (get-buffer "*agent-sessions: working*")))
-          (when (buffer-live-p b) (kill-buffer b)))
-        (when (get-buffer "*attachments: history*") (kill-buffer "*attachments: history*"))))))
+          (when (buffer-live-p b) (kill-buffer b)))))))
 
 ;;;; Views and silence
 
