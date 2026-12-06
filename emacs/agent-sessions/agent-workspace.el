@@ -591,13 +591,14 @@ PREFIX, if non-nil, is added to workspace names."
      prompt (append (mapcar (lambda (row) (cons (concat prefix (plist-get row :name)) row)) live)
                     (mapcar (lambda (path) (cons (concat "project " path) path)) projects))
      category :require-match require-match :empty-first empty-first
-     ;; Preserve used_seq and project order within each rank.
+     ;; Preserve used_seq and project order within each group and rank.
      :order (let ((rank (lambda (row)
-                          (cond ((stringp row) 3)
-                                ((eql (plist-get row :id) rsr/agent-workspace-current) 2)
+                          (cond ((eql (plist-get row :id) rsr/agent-workspace-current) 2)
                                 ((zerop (plist-get (gethash (plist-get row :id) summaries) :unread)) 1)
                                 (t 0)))))
-              (lambda (left right) (< (funcall rank left) (funcall rank right))))
+              (lambda (left right)
+                (and (consp left) (consp right)
+                     (< (funcall rank left) (funcall rank right)))))
      :preview (and live
                    (let ((screens (make-hash-table :test #'eql)))
                      (cons 'on-demand (lambda (row) (rsr/agent-workspace--preview row screens)))))

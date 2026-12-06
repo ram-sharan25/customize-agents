@@ -148,3 +148,18 @@
               (should-not (window-parameter window 'rsr/agent-picker-test-new))))
         (set-window-parameter window parameter nil)
         (set-window-parameter window 'rsr/agent-picker-test-new nil)))))
+
+(ert-deftest rsr/agent-picker-orders-within-groups ()
+  (let ((choices '(("B2" . (b . 2)) ("A2" . (a . 2)) ("B1" . (b . 1)) ("A1" . (a . 1))))
+        candidates)
+    (cl-letf (((symbol-function 'rsr/agent-sessions--picker-consult-p) #'ignore)
+              ((symbol-function 'completing-read)
+               (lambda (_ table pred &rest _)
+                 (setq candidates (all-completions "" table pred))
+                 "B1")))
+      (should (equal '(b . 1)
+                     (rsr/agent-sessions--pick
+                      "Pick › " choices 'example
+                      :group (lambda (v) (symbol-name (car v)))
+                      :order (lambda (left right) (< (cdr left) (cdr right))))))
+      (should (equal '("B1" "B2" "A1" "A2") candidates)))))

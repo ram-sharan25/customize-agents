@@ -126,7 +126,8 @@ Return (INDEX . ENTRIES), where each entry is (unique-label . value)."
 CHOICES are (label . value) pairs or strings used as both.  Duplicate labels
 get numeric suffixes; IGNORE-CASE folds case for lookup and disambiguation.
 GROUP maps a value to a group title.  AFFIX takes a label and value, and
-returns a (label prefix suffix) triple.  ORDER compares values stably.
+returns a (label prefix suffix) triple.  ORDER compares values stably
+within each group (or overall without GROUP).
 DEFAULT is a value to list first (or \"\" to allow an empty selection).
 EMPTY-FIRST selects the first entry on empty input without pinning a default.
 NARROW takes :keys and a :predicate called with the key and value.
@@ -135,8 +136,23 @@ value to preview.  With REQUIRE-MATCH nil, unmatched input is returned as text."
   (let* ((key (if ignore-case #'downcase #'identity))
          (indexed (rsr/agent-sessions--picker-index choices key))
          (index (car indexed))
-         (entries (if order (seq-sort (lambda (a b) (funcall order (cdr a) (cdr b))) (cdr indexed))
-                    (cdr indexed)))
+         (entries (if (not order) (cdr indexed)
+                    (let ((groups (and group (make-hash-table :test #'equal)))
+                          (next -1))
+                      (mapcar #'cdr
+                              (seq-sort
+                               (lambda (a b)
+                                 (if (/= (car a) (car b))
+                                     (< (car a) (car b))
+                                   (funcall order (cddr a) (cddr b))))
+                               (mapcar (lambda (entry)
+                                         (let* ((title (and groups (funcall group (cdr entry))))
+                                                (pos (if groups
+                                                         (or (gethash title groups)
+                                                             (puthash title (cl-incf next) groups))
+                                                       0)))
+                                           (cons pos entry)))
+                                       (cdr indexed)))))))
          (first (and default (rassoc default entries)))
          (entries (if first (cons first (remq first entries)) entries))
          (candidates (mapcar #'car entries))

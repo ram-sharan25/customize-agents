@@ -1527,17 +1527,21 @@ CHOOSE takes the candidates and may select one or invoke a prompt-local key."
                          "History: " (list file issue inbox unknown) 'agent-attachment-history))))))
 
 (ert-deftest rsr/agent-attachments-picker-orders-unread-then-visits-within-kind ()
-  (let* ((rows (mapcar (lambda (spec)
-                         (pcase-let ((`(,label ,read ,visited) spec))
-                           (list :kind 'other :label label :target (concat "https://example.invalid/" label)
-                                 :category 'inbox :read-at read :visited-at visited)))
-                       '(("Read-recent" "1" "100") ("Unread-old" nil "2")
-                         ("Read-unvisited" "1" nil) ("Unread-recent" nil "9")
-                         ("Unread-tie" nil "2") ("Read-old" "1" "8"))))
+  (let* ((rows (append
+                (mapcar (lambda (spec)
+                          (pcase-let ((`(,label ,read ,visited) spec))
+                            (list :kind 'other :label label :target (concat "https://example.invalid/" label)
+                                  :category 'inbox :read-at read :visited-at visited)))
+                        '(("Read-recent" "1" "100") ("Unread-old" nil "2")
+                          ("Read-unvisited" "1" nil) ("Unread-recent" nil "9")
+                          ("Unread-tie" nil "2") ("Read-old" "1" "8")))
+                (list (list :kind 'file :label "File-older" :target "file:/zz/old" :visited-at "10")
+                      (list :kind 'file :label "File-newer" :target "file:/zz/new" :visited-at "500"))))
          (picker (rsr/agent-attachments-test--inspect-picker
                    (rsr/agent-attachments--select-row "Pick: " rows 'agent-attachment))))
     (should (equal '("Unread-recent" "Unread-old" "Unread-tie"
-                     "Read-recent" "Read-old" "Read-unvisited")
+                     "Read-recent" "Read-old" "Read-unvisited"
+                     "File-newer" "File-older")
                    (plist-get picker :candidates)))))
 
 (ert-deftest rsr/agent-attachments-picker-embark-keymaps ()

@@ -342,12 +342,13 @@
                (let ((group (completion-metadata-get (completion-metadata "" table pred)
                                                      'group-function)))
                  (should match)
-                 (should (equal '("workspace A" "project /repo") (all-completions "" table)))
-                 (should (equal "Projects" (funcall group "project /repo" nil))))
-               "project /repo")))
-    (should (equal "/repo" (rsr/agent-workspace--pick
+                 (should (equal '("workspace A" "project /repo-b" "project /repo-a")
+                                (all-completions "" table)))
+                 (should (equal "Projects" (funcall group "project /repo-b" nil))))
+               "project /repo-b")))
+    (should (equal "/repo-b" (rsr/agent-workspace--pick
                                     "Pick › " 'example '((:id 1 :name "A"))
-                                    :prefix "workspace " :projects '("/repo") :require-match t)))))
+                                    :prefix "workspace " :projects '("/repo-b" "/repo-a") :require-match t)))))
 
 (ert-deftest rsr/agent-workspace-picker-preview-abort-restores-exact-screen ()
   (rsr/agent-workspace-test--with-db

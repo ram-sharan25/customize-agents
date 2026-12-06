@@ -1616,8 +1616,7 @@ the same kind and target.  Derived rows are attachments, so none come with the
   "Read a row of ROWS with PROMPT and completion CATEGORY.
 COMMANDS are (KEY . FUNCTION) bindings that leave the prompt to run FUNCTION,
 including when there is no candidate.  Return nil if no row was selected."
-  (let* ((rows (seq-sort #'rsr/agent-attachments--picker-before-p rows))
-         (groups rsr/agent-attachments--picker-groups)
+  (let* ((groups rsr/agent-attachments--picker-groups)
          (choices (cl-loop for group in groups
                            nconc (cl-loop for row in rows
                                           when (eq (plist-get group :kind)
@@ -1636,6 +1635,7 @@ including when there is no candidate.  Return nil if no row was selected."
                    (when commands (use-local-map (make-composed-keymap map (current-local-map)))))
                (rsr/agent-sessions--pick
                 prompt choices category :ignore-case t :default (unless choices "")
+                :order #'rsr/agent-attachments--picker-before-p
                 :group (lambda (row)
                          (rsr/agent-attachments--group-title (rsr/agent-attachments--group-kind row)))
                 :affix #'rsr/agent-attachments--affix
