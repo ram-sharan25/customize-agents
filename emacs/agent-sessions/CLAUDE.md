@@ -1216,7 +1216,8 @@ rule of the keys: **lowercase finds, uppercase attaches one of that kind here,
 | `s` | switch workspace; a new name creates one |
 | `m` | move the agent or shell at point (with its attachments) to another workspace or folder |
 | `h` | the current workspace's history |
-| `d`, `D` | the working view, the full dashboard |
+| `d` | the full dashboard |
+| `v` | working-view picker of agents and terminals (`C-u` opens the working-view sidebar) |
 | `T` | a new shell, at the checkout's root, in the workspace and folder at point |
 
 `C-c S` is the find letters (and `SPC`) at the current workspace. A key press in
@@ -1364,7 +1365,7 @@ id) to the new owner's.
 
 **The dashboard tree is workspaces, folders, rows.** `--build-tree` groups live and lost entries by their member's workspace id (`--workspace-assignments` loaded by `--load-folders`; rendering never writes a member), ordered manually or by workspace recency (`used_seq`). Workspace headings carry `● ` when current, ` [view]` when in the working view, ` !` when any row needs attention, and ` ✉N` for unread inbox rows across the workspace, its folders, and its members. Folder headings carry ` ✉N` for the folder's own unread items (the ones an agent's closing passes up) and its members', so `y` has a visible target. A render reads every unread inbox count in one grouped query (`rsr/agent-attachments--unread-table`, bound as `rsr/agent-sessions--unread-table`), not one per row. Empty folders are shown dimmed; session rows carry ` ✉N` for unread inbox items and no file/link subsections. A live terminal whose member row is missing from every live workspace is not drawn as a row; the full dashboard ends with a `no workspace: TITLE, …` line so the miss is visible (rendering still writes nothing).
 
-**The working view shares the mode.** `rsr/agent-sessions-working-view` opens `*agent-sessions: working*` through `rsr/agent-sessions--open-buffer` with buffer-local `rsr/agent-sessions--view-filter` set to `'working`. `rsr/agent-sessions--refresh` filters `--build-tree`'s workspace nodes against `rsr/agent-workspace--working-view` and inserts `"No workspace in the working view; W on a workspace adds it\n"` when none match (and "No active sessions." when no live workspace exists at all). `M-n`/`M-p` on a workspace heading there swap only among the workspaces the buffer draws (`--group-at-point` filters its key list by the working view; `--merge-order` keeps the hidden ones' slots), so a move is always visible. `rsr/agent-sessions--refresh-if-visible` refreshes both `*Agent Sessions*` and `*agent-sessions: working*`. The on-screen mark (`--mark-on-screen-soon`/`-now`) and the point `+` leaves on the new row (`--goto-terminal-row`) cover both buffers (`rsr/agent-sessions--dashboard-buffers`); the keel pane order for a split set still follows the full dashboard's rows. A command that changes what both show (titles, state, notes, sort, order, folders) ends in `rsr/agent-sessions--refresh-all`: this buffer, then the other one.
+**The working view shares the mode.** `rsr/agent-sessions-working-view` (`C-u C-c s v`) opens `*agent-sessions: working*` through `rsr/agent-sessions--open-buffer` with buffer-local `rsr/agent-sessions--view-filter` set to `'working`. `rsr/agent-sessions-working-view-pick` (`C-c s v`) presents the same working-view agents and terminals in one `rsr/agent-sessions--pick` call (`agent-working-view`), grouped by workspace with status, folder, attention, and unread markers and on-demand (`M-.`) pane preview, jumping via `rsr/agent-sessions--show-terminal` (`SINGLE`). `rsr/agent-sessions--refresh` filters `--build-tree`'s workspace nodes against `rsr/agent-workspace--working-view` and inserts `"No workspace in the working view; W on a workspace adds it\n"` when none match (and "No active sessions." when no live workspace exists at all). `M-n`/`M-p` on a workspace heading there swap only among the workspaces the buffer draws (`--group-at-point` filters its key list by the working view; `--merge-order` keeps the hidden ones' slots), so a move is always visible. `rsr/agent-sessions--refresh-if-visible` refreshes both `*Agent Sessions*` and `*agent-sessions: working*`. The on-screen mark (`--mark-on-screen-soon`/`-now`) and the point `+` leaves on the new row (`--goto-terminal-row`) cover both buffers (`rsr/agent-sessions--dashboard-buffers`); the keel pane order for a split set still follows the full dashboard's rows. A command that changes what both show (titles, state, notes, sort, order, folders) ends in `rsr/agent-sessions--refresh-all`: this buffer, then the other one.
 
 **Alerts are gated by the working view, mail is not.** The attention path asks
 `rsr/agent-workspace--alerts-p` about the workspace of the agent whose status
@@ -1542,10 +1543,14 @@ category, grouping, affixation and identity sorting to Consult and stock
 uses the same index for group titles, affixes, preview, final selection and
 Embark. Workspace switch (`agent-workspace`, accepts new names) and the
 sessionizer (`agent-sessionizer`, also groups known projects) share
-`rsr/agent-workspace--pick`. Workspace rows share marker formatting with the
+`rsr/agent-workspace--pick`. `agent-working-view` (`C-c s v`) uses the same
+layer to list working-view agents and terminals grouped by workspace, reusing
+`rsr/agent-sessions--status-glyph`, `rsr/agent-sessions--status-face`, and
+`rsr/agent-sessions--workspace-markers`. Workspace rows share marker formatting with the
 dashboard; unread choices preserve `used_seq` order and the current workspace
 is last. Empty input chooses the first switch candidate without pinning a
-default. Live/history attachments and both workspace pickers can opt into
+default. Live/history attachments, the working-view picker, and both workspace
+pickers can opt into
 Vertico-posframe; `agent-attachment-choice` is separate for the ordinary
 minibuffer prompts to choose what or where to attach. The repo does not manage
 the popup.
@@ -1553,7 +1558,7 @@ the popup.
 **Previews are not visits.** `rsr/agent-sessions--pick` takes one optional
 `:preview (MODE . FN)` argument, where `MODE` is `auto` (Consult's default
 preview key, used by attachment and history pickers) or `on-demand` (`M-.`,
-used by workspace switch and the sessionizer), and `FN` displays the looked-up
+used by workspace switch, the sessionizer, and the working-view picker), and `FN` displays the looked-up
 value using `rsr/agent-sessions--preview-file` for temporary file buffers.
 `rsr/agent-sessions-picker-preview` (boolean, default `t`) toggles preview
 globally; when `nil` or when Consult is not loaded, `:preview` does nothing.
