@@ -54,7 +54,7 @@
 (defun rsr/agent-acceptance-test--ws (id) (rsr/agent-attachments--owner 'workspace id))
 
 (defun rsr/agent-acceptance-test--terminal (id)
-  "A live buffer registered under terminal ID, with a session plist for agent ID's sid."
+  "Create a live buffer registered under terminal ID."
   (let ((buf (generate-new-buffer (format " *audit-%s*" id))))
     (puthash id buf rsr/agent-session-id->buffer)
     (with-current-buffer buf (setq-local rsr/agent-session-id id))
@@ -178,6 +178,7 @@ file of a repository attached to both changes nothing."
 when it is the last, does."
   (rsr/agent-keel-test--with-ghostel
     (rsr/agent-keel-test--with-fake-owner
+      (ignore server) ; The fixture finds its process by name at teardown.
       (cl-letf (((symbol-function 'process-attributes) #'ignore))
         (rsr/agent-keel-test--with-dashboard
           (let* ((repo (rsr/agent-keel-test--repo dir))

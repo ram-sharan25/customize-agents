@@ -9,6 +9,15 @@
 (require 'org-id)
 (require 'agent-workflow)
 
+(defvar projectile-known-projects)
+(defvar embark-confirm-act-all)
+(defvar embark-indicators)
+(defvar embark-keymap-alist)
+(defvar embark-prompter)
+(defvar embark-quit-after-action)
+(defvar embark-transformer-alist)
+(declare-function embark--act "embark" (action target &optional quit))
+
 (defmacro rsr/agent-attachments-test--with-db (&rest body)
   "Run BODY in a temp directory with a fresh workspace W and session S."
   (declare (indent 0))
@@ -20,6 +29,7 @@
          (let* ((w (rsr/agent-workspace--create "A"))
                 (s (rsr/agent-attachments--owner 'session "sid")))
            (rsr/agent-workspace--member-set "sid" w)
+           (ignore s)
            ,@body)
        (when (sqlitep rsr/agent-sessions--db)
          (sqlite-close rsr/agent-sessions--db))
@@ -910,8 +920,7 @@ The candidates it was offered are left in `rsr/agent-attachments-test--offered'.
   (rsr/agent-attachments-test--with-db
     (rsr/agent-attachments-test--with-dirs (dir notes)
       (let* ((file (expand-file-name "todo.org" dir))
-             (note (expand-file-name "idea.org" notes))
-             (buf nil))
+             (note (expand-file-name "idea.org" notes)))
         (write-region "* TODO One\n** Sub\n* DONE Closed\n* Plain\n* TODO Two\n" nil file)
         (write-region "x" nil note)
         (unwind-protect
@@ -923,7 +932,6 @@ The candidates it was offered are left in `rsr/agent-attachments-test--offered'.
                 (should (equal (list 'agenda (concat "file:" (file-truename file) "::*One"))
                                (list (plist-get thing :kind) (plist-get thing :target))))
                 (should (equal "One" (plist-get thing :label))))
-              (setq buf (get-file-buffer file))
               ;; A note: files under NOTES_DIR without org-roam.
               (rsr/agent-attachments-test--with-config dir notes
                 (cl-letf (((symbol-function 'read-file-name) (lambda (&rest _) note)))
@@ -1036,7 +1044,7 @@ agent A2 (\"sid2\") in F; `f' is F's owner, `a1' and `a2' the agents' owners."
             (rsr/agent-workspace-current w))
        (rsr/agent-workspace--member-set "sid" w (rsr/agent-attachments--owner-id f))
        (rsr/agent-workspace--member-set "sid2" w (rsr/agent-attachments--owner-id f))
-       (ignore a2)
+       (ignore a1 a2)
        ,@body)))
 
 (defun rsr/agent-attachments-test--inspect (command &optional choose)
@@ -1688,7 +1696,7 @@ If CHOOSE is supplied, select the candidate it returns."
                 (should-not (rsr/agent-attachments--select-row
                              "Preview: " (list row shell dead-shell dead-agent missing-file issue)
                              'agent-attachment)))
-              (should (compare-window-configurations before (current-window-configuration)))
+              (should (window-configuration-equal-p before (current-window-configuration)))
               (should (buffer-live-p pane))
               (should (equal row (rsr/agent-attachments--row id)))))
         (kill-buffer pane)
@@ -1880,13 +1888,15 @@ folder F with a row, `empty' the old empty folder E, `a1' the ended agent."
            (kill-buffer "*Agent submission diff: report.md*"))))))
 
 (defun rsr/agent-attachments-test--save-version (key path content)
-  "Save CONTENT of PATH as the next version of history KEY; return PATH's true name."
+  "Save CONTENT of PATH as the next version of history KEY.
+Return PATH's true name."
   (write-region content nil path nil 'silent)
   (rsr/agent-sessions--snapshot-file key (file-truename path) path)
   (file-truename path))
 
 (defun rsr/agent-attachments-test--sent-file (owner path histories)
-  "Send PATH to OWNER, an inbox item, naming the first of HISTORIES (KIND KEY) its own."
+  "Send PATH to OWNER as an inbox item.
+The first entry in HISTORIES (KIND KEY) is the item's own history."
   (let* ((id (plist-get (rsr/agent-attachments--attach owner 'file (concat "file:" path) nil 'inbox)
                         :id)))
     (when histories
@@ -1894,7 +1904,7 @@ folder F with a row, `empty' the old empty folder E, `a1' the ended agent."
     id))
 
 (defun rsr/agent-attachments-test--diff (owner &optional prefix)
-  "Invoke the diff action on OWNER's report; return (BUFFER . TEXT) of what it showed."
+  "Diff OWNER's report, passing PREFIX; return (BUFFER . TEXT)."
   (let ((picker (rsr/agent-attachments-test--search-at owner))
         (current-prefix-arg prefix)
         shown)
@@ -2097,15 +2107,13 @@ shows no diff, so stays unread."
              (lambda (choices)
                (with-temp-buffer
                  (insert line)
-                 (setq-local embark-candidate-collectors
-                             (list (lambda () (cons 'agent-attachment
-                                                    (mapcar (lambda (name) (substring-no-properties (concat line name)))
-                                                            (seq-filter (lambda (name) (string-prefix-p "Drop" name))
-                                                                        choices))))))
-                 (cl-letf (((symbol-function 'minibuffer-prompt-end) #'point-min)
+                 (let* ((matches (seq-filter (lambda (name) (string-prefix-p "Drop" name)) choices))
+                        (raw (mapcar (lambda (name) (substring-no-properties (concat line name))) matches)))
+                   (setq-local embark-candidate-collectors (list (lambda () (cons 'agent-attachment raw))))
+                   (cl-letf (((symbol-function 'minibuffer-prompt-end) #'point-min)
                              ((symbol-function 'minibuffer-contents-no-properties) (lambda () line)))
-                   (rsr/agent-search--setup)
-                   (embark-act-all)))
+                     (rsr/agent-search--setup)
+                     (embark-act-all))))
                nil))))
         (should (= (length questions) 1))
         (unless native-confirm (should (equal '("Remove 2 attachments? ") questions)))

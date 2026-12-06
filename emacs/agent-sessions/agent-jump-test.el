@@ -525,10 +525,10 @@ knowing all four.  Agents A1 and A2 are in F."
         (mapc #'kill-buffer (list b1 b2 b3 b4 b5))))))
 
 (ert-deftest rsr/agent-jump-working-view-picker-reuses-dashboard-icons ()
-  (let ((rsr/agent-sessions-icons t))
+  (let ((rsr/agent-sessions-icons t)
+        (require-original (symbol-function 'require)))
     ;; Exercise the real icon dispatch even when nerd-icons isn't installed.
-    (cl-letf ((require-original (symbol-function 'require))
-              ((symbol-function 'require)
+    (cl-letf (((symbol-function 'require)
                (lambda (feature &rest args)
                  (if (eq feature 'nerd-icons) feature
                    (apply require-original feature args))))
