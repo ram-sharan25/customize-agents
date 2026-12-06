@@ -47,3 +47,24 @@
                                                   :affix (lambda (s) (list s "* " ""))
                                                   :narrow narrow :preview preview)))
       (should (equal calls '((return . "A") (preview . "A")))))))
+
+(ert-deftest rsr/agent-picker-preview-restores-window-parameters ()
+  (save-window-excursion
+    (delete-other-windows)
+    (let ((window (selected-window))
+          (parameter 'rsr/agent-picker-test-parameter))
+      (unwind-protect
+          (progn
+            (set-window-parameter window parameter 'before)
+            (let ((state (rsr/agent-sessions--picker-window-preview
+                          (lambda (&rest _)
+                            (set-window-parameter window parameter 'preview)
+                            (set-window-parameter window 'rsr/agent-picker-test-new t)))))
+              (funcall state 'setup nil)
+              (funcall state 'preview "A")
+              (should (eq 'preview (window-parameter window parameter)))
+              (funcall state 'return nil)
+              (should (eq 'before (window-parameter window parameter)))
+              (should-not (window-parameter window 'rsr/agent-picker-test-new))))
+        (set-window-parameter window parameter nil)
+        (set-window-parameter window 'rsr/agent-picker-test-new nil)))))

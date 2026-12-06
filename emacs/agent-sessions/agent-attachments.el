@@ -923,7 +923,7 @@ on empty input takes."
                     :affix (when annotate
                              (lambda (line)
                                (list line "" (funcall annotate (nth 2 (assoc line lines))))))
-                    :default (or (car first) ""))))
+                    :default (if lines (car first) ""))))
       (nth 2 (assoc choice lines)))))
 
 (defun rsr/agent-attachments--thing (kind link &optional label)
@@ -1268,8 +1268,8 @@ workspace; nil for a workspace or a session that is no member."
   (seq-find (lambda (e) (member key (rsr/agent-sessions--member-keys (plist-get e :session))))
             (or rsr/agent-attachments--entries (rsr/agent-sessions--live-entries))))
 
-(defun rsr/agent-attachments--session-name (key)
-  "\"agent TITLE\" or \"shell TITLE\" for the session with member key KEY."
+(defun rsr/agent-attachments--session-name (key &optional bare)
+  "\"agent TITLE\" or \"shell TITLE\" for member KEY, or just TITLE when BARE."
   (let* ((entry (rsr/agent-attachments--session-entry key))
          (session (plist-get entry :session))
          (shell (if session
@@ -1282,7 +1282,7 @@ workspace; nil for a workspace or a session that is no member."
                                            AND title IS NOT NULL AND title != '' ORDER BY id DESC LIMIT 1"
                                          (list key)))
                     key)))
-    (format "%s %s" (if shell "shell" "agent") title)))
+    (if bare title (format "%s %s" (if shell "shell" "agent") title))))
 
 (defun rsr/agent-attachments--folder-name (id)
   "The name of folder ID, in a live or an ended workspace, or nil."
@@ -1290,17 +1290,18 @@ workspace; nil for a workspace or a session that is no member."
                        (format "SELECT name FROM %s WHERE id = ?" rsr/agent-workspace--folders-table)
                        (list id))))
 
-(defun rsr/agent-attachments--owner-name (owner)
-  "OWNER named alone: \"workspace W\", \"folder F\", \"agent TITLE\"."
+(defun rsr/agent-attachments--owner-name (owner &optional bare)
+  "OWNER named alone: \"workspace W\", \"folder F\", \"agent TITLE\".
+With BARE, leave off the owner type."
   (pcase (car owner)
-    ('workspace (format "workspace %s"
+    ('workspace (concat (unless bare "workspace ")
                         (or (plist-get (rsr/agent-workspace--get (rsr/agent-attachments--owner-id owner))
                                        :name)
                             (cdr owner))))
-    ('folder (format "folder %s" (or (rsr/agent-attachments--folder-name
-                                     (rsr/agent-attachments--owner-id owner))
-                                    (cdr owner))))
-    (_ (rsr/agent-attachments--session-name (cdr owner)))))
+    ('folder (concat (unless bare "folder ")
+                     (or (rsr/agent-attachments--folder-name (rsr/agent-attachments--owner-id owner))
+                         (cdr owner))))
+    (_ (rsr/agent-attachments--session-name (cdr owner) bare))))
 
 (defun rsr/agent-attachments--owner-description (owner)
   "OWNER with what it is in: \"agent A1 in folder F in workspace W\"."
@@ -1309,6 +1310,14 @@ workspace; nil for a workspace or a session that is no member."
       (push (rsr/agent-attachments--owner-name owner) names)
       (setq owner (rsr/agent-attachments--up owner)))
     (mapconcat #'identity (nreverse names) " in ")))
+
+(defun rsr/agent-attachments--owner-prompt (owner)
+  "The picker breadcrumb from OWNER's workspace down to OWNER."
+  (let (names)
+    (while owner
+      (push (rsr/agent-attachments--owner-name owner t) names)
+      (setq owner (rsr/agent-attachments--up owner)))
+    (concat (mapconcat #'identity names " › ") " › ")))
 
 (defun rsr/agent-attachments--read-owner (&optional default)
   "Read an owner: a workspace, then a folder or the workspace, then an agent or
@@ -1492,6 +1501,20 @@ the same kind and target.  Derived rows are attachments, so none come with the
 (defun rsr/agent-attachments--group-kind (row)
   (if (eq (plist-get row :category) 'inbox) 'inbox (plist-get row :kind)))
 
+(defun rsr/agent-attachments--unread-p (row)
+  (and (eq (plist-get row :category) 'inbox) (null (plist-get row :read-at))))
+
+(defun rsr/agent-attachments--visit-time (row)
+  (let ((time (plist-get row :visited-at)))
+    (cond ((stringp time) (string-to-number time)) ((numberp time) time) (t -1))))
+
+(defun rsr/agent-attachments--picker-before-p (left right)
+  "Sort LEFT and RIGHT by unread status, then time of last successful open."
+  (let ((unread (rsr/agent-attachments--unread-p left)))
+    (if (eq unread (rsr/agent-attachments--unread-p right))
+        (> (rsr/agent-attachments--visit-time left) (rsr/agent-attachments--visit-time right))
+      unread)))
+
 (defun rsr/agent-attachments--candidate-title (row)
   (let* ((target (plist-get row :target))
          (parts (rsr/agent-attachments--file-parts target))
@@ -1538,12 +1561,12 @@ the same kind and target.  Derived rows are attachments, so none come with the
            (when (rsr/agent-attachments--missing-p row) (propertize "  (missing)" 'face 'error))
            (cond ((plist-get row :member) (propertize "  (member)" 'face 'success))
                  ((plist-get row :derived) (propertize "  (repository)" 'face 'shadow)))
-           (when (and (eq (plist-get row :category) 'inbox) (null (plist-get row :read-at)))
+           (when (rsr/agent-attachments--unread-p row)
              (propertize "  unread" 'face 'warning))))))
 
 (defun rsr/agent-attachments--picker-preview (lookup)
   "Preview a candidate in LOOKUP without visiting or changing its row."
-  (when rsr/agent-sessions-picker-preview
+  (when (and rsr/agent-sessions-picker-preview (rsr/agent-sessions--picker-consult-p))
     (rsr/agent-sessions--picker-window-preview
      (lambda (candidate frame open)
        (when-let* ((row (gethash (downcase candidate) lookup))
@@ -1578,7 +1601,10 @@ the same kind and target.  Derived rows are attachments, so none come with the
   "Read a row of ROWS with PROMPT and completion CATEGORY.
 COMMANDS are (KEY . FUNCTION) bindings that leave the prompt to run FUNCTION,
 including when there is no candidate.  Return nil if no row was selected."
-  (let ((lookup (make-hash-table :test #'equal))
+  ;; Keep kind narrowing available on the first attachment prompt if installed.
+  (rsr/agent-attachments--optional 'consult)
+  (let ((rows (seq-sort #'rsr/agent-attachments--picker-before-p rows))
+        (lookup (make-hash-table :test #'equal))
         (reserved (make-hash-table :test #'equal))
         (affixes (make-hash-table :test #'equal))
         (groups rsr/agent-attachments--picker-groups)
@@ -1675,10 +1701,7 @@ when none match.  CATEGORY optionally limits rows to `attachment' or `inbox'."
           ((and kind rows (not (cdr rows)))
            (rsr/agent-attachments-visit (car rows)))
           (t (when-let ((row (rsr/agent-attachments--select-row
-                             (format "%s%s: " (rsr/agent-attachments--owner-description owner)
-                                     (cond ((eq category 'inbox) " · Inbox")
-                                           (kind (concat " · " (plist-get (rsr/agent-attachments--kind kind) :group)))
-                                           (t " · Attachments")))
+                             (rsr/agent-attachments--owner-prompt owner)
                              rows 'agent-attachment
                              `(("C-c ^" . ,(lambda () (rsr/agent-attachments-up owner kind category)))
                                ("C-c +" . ,(lambda () (rsr/agent-attachments-attach-here owner)))))))
@@ -1915,7 +1938,7 @@ first version instead.  The item is marked read only once a diff is shown."
     (dolist (row rows)
       (nconc row (list :ended-on (gethash (plist-get row :workspace-id) dates))))
     (when-let ((row (rsr/agent-attachments--select-row
-                     (format "History of %s: " name) rows 'agent-attachment-history
+                     (format "%s (history) › " name) rows 'agent-attachment-history
                      `(("C-c D" . ,(lambda () (rsr/agent-attachments-history-clear name)))))))
       (rsr/agent-attachments-visit row))))
 

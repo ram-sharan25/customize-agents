@@ -567,7 +567,7 @@ running Emacs holds it."
 
 (defun rsr/agent-workspace--picker-preview (lookup)
   "Preview saved screens for candidates in LOOKUP; cache both hits and misses."
-  (when (eq rsr/agent-sessions-picker-preview t)
+  (when (and (eq rsr/agent-sessions-picker-preview t) (rsr/agent-sessions--picker-consult-p))
     (let ((screens (make-hash-table :test #'eql)))
       (rsr/agent-sessions--picker-window-preview
        (lambda (candidate frame open)
@@ -593,6 +593,13 @@ running Emacs holds it."
     (rsr/agent-sessions--pick
      prompt (append names (mapcar (lambda (path) (concat "project " path)) projects)) category
      :default default :require-match sessionizer
+     ;; LIVE is already in used_seq order.  Stable partition by unread status,
+     ;; without changing the relative order of projects.
+     :order (lambda (left right)
+              (let ((l (gethash left lookup)) (r (gethash right lookup)))
+                (and l (or (not r)
+                           (and (> (plist-get (gethash (plist-get l :id) summaries) :unread) 0)
+                                (zerop (plist-get (gethash (plist-get r :id) summaries) :unread)))))))
      :preview (and names (rsr/agent-workspace--picker-preview lookup))
      :group (lambda (candidate transform)
               (cond (transform candidate)
