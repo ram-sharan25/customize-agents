@@ -85,14 +85,15 @@ at the workspace), uppercase attaches one here, `l' attaches this, `s' switches 
       (lambda (&optional all)
         (interactive "P")
         (rsr/agent-jump--find name (rsr/agent-jump--owner all)))
-      (format "Find a %s at the level at point and below: one opens, several are listed.
-With a prefix argument, look at the whole current workspace, as `C-c S %s'.
-With none, the list offers to attach one." label key))
+      (format "Find a %s at the level at point and below.
+One match opens, several show a picker, and none offers to attach one.
+With a prefix argument, look at the whole current workspace, as `C-c S %s'." label key))
     (defalias find-all
       (lambda ()
         (interactive)
         (rsr/agent-jump--find name (rsr/agent-jump--owner t)))
-      (format "Find a %s anywhere in the current workspace: one opens, several are listed." label))
+      (format "Find a %s anywhere in the current workspace.
+One match opens, several show a picker, and none offers to attach one." label))
     (keymap-set rsr/agent-jump-map key find)
     (keymap-set rsr/agent-jump-all-map key find-all)
     ;; Uppercase attaches; `T' is a new shell, so terminals are attached with `A'.
@@ -111,19 +112,19 @@ With a prefix argument, ask which workspace, folder or agent first." label
         (keymap-set rsr/agent-jump-map (upcase key) attach)))))
 
 (defun rsr/agent-jump-list (&optional all)
-  "List everything attached at the level at point and below, grouped by kind.
+  "Pick from everything attached at the level at point and below, grouped by kind.
 With a prefix argument, start at the current workspace."
   (interactive "P")
   (rsr/agent-attachments-list (rsr/agent-jump--owner all)))
 
 (defun rsr/agent-jump-inbox (&optional all)
-  "List the inbox at the level at point and below.
+  "Pick from inbox items only, at the level at point and below.
 With a prefix argument, start at the current workspace."
   (interactive "P")
   (rsr/agent-attachments-list (rsr/agent-jump--owner all) nil 'inbox))
 
 (defun rsr/agent-jump-list-all ()
-  "List everything attached in the current workspace, grouped by kind."
+  "Pick from everything attached in the current workspace, grouped by kind."
   (interactive)
   (rsr/agent-attachments-list (rsr/agent-jump--owner t)))
 
