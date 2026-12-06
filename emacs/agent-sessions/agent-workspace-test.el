@@ -251,7 +251,7 @@
 (ert-deftest rsr/agent-workspace-switch-picker-shares-dashboard-metadata ()
   (rsr/agent-workspace-test--with-db
     (let* ((a (rsr/agent-workspace--create "A" dir))
-           (b (rsr/agent-workspace--create "B"))
+           (_ (rsr/agent-workspace--create "B"))
            (owner (rsr/agent-attachments--owner 'workspace a))
            (rsr/agent-sessions-icons nil))
       (rsr/agent-workspace--set-current a)
@@ -272,7 +272,7 @@
                      (should (equal "W " (nth 1 row)))
                      (should (string-match-p (regexp-quote (abbreviate-file-name dir)) (nth 2 row)))
                      (should (string-match-p "1 member.*●.*\\[view\\].*!.*✉1" (nth 2 row)))
-                     (should (equal "B" default))
+                     (should-not default)
                      (should-not match)
                      "Brand new")))
                 ((symbol-function 'rsr/agent-workspace-new)
@@ -291,7 +291,8 @@
         (rsr/agent-attachments--attach (rsr/agent-attachments--owner 'workspace id)
                                        'other "https://example.invalid/msg" nil 'inbox))
       (cl-letf (((symbol-function 'completing-read)
-                 (lambda (_ table &rest _)
+                 (lambda (_ table _pred _match _initial _history default &rest _)
+                   (should-not default) ; Vertico would move it ahead of the unread choices.
                    (should (equal '("New unread" "Old unread" "Most recent read")
                                   (all-completions "" table)))
                    "")))

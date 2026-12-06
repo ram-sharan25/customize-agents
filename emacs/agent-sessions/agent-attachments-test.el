@@ -1615,6 +1615,21 @@ CHOOSE takes the candidates and may select one or invoke a prompt-local key."
         (kill-buffer pane)
         (delete-file file)))))
 
+(ert-deftest rsr/agent-attachments-picker-keeps-the-dashboard-visible-during-pane-preview ()
+  (let ((dashboard (generate-new-buffer " *preview-dashboard*"))
+        (pane (generate-new-buffer " *preview-terminal*")))
+    (unwind-protect
+        (save-window-excursion
+          (delete-other-windows)
+          (let* ((main (selected-window))
+                 (side (display-buffer-in-side-window dashboard '((side . left)))))
+            (with-selected-window side
+              (rsr/agent-attachments--preview-in-window side pane)
+              (should (eq (window-buffer side) dashboard))
+              (should (eq (window-buffer main) pane)))))
+      (kill-buffer dashboard)
+      (kill-buffer pane))))
+
 ;;;; History
 
 (defmacro rsr/agent-attachments-test--with-history (&rest body)

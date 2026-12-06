@@ -34,7 +34,7 @@
 (declare-function rsr/agent-workspace--switch-to "agent-workspace" (id))
 (declare-function rsr/agent-workspace--by-name "agent-workspace" (name))
 (declare-function rsr/agent-workspace--live "agent-workspace" ())
-(declare-function rsr/agent-workspace--pick "agent-workspace" (prompt category live &optional projects default))
+(declare-function rsr/agent-workspace--pick "agent-workspace" (prompt category live &optional projects))
 (defvar rsr/agent-workspace--landing-override)
 (defvar rsr/agent-workspace--restoring)
 (defvar rsr/agent-workspace-current nil)

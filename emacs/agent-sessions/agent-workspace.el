@@ -579,7 +579,7 @@ running Emacs holds it."
                                 cached))))
            (rsr/agent-workspace--screen-restore state frame open)))))))
 
-(defun rsr/agent-workspace--pick (prompt category live &optional projects default)
+(defun rsr/agent-workspace--pick (prompt category live &optional projects)
   "Pick from LIVE workspaces and optional PROJECTS, using completion CATEGORY."
   (let* ((sessionizer (eq category 'agent-sessionizer))
          (summaries (rsr/agent-sessions--workspace-picker-summaries live))
@@ -592,7 +592,8 @@ running Emacs holds it."
          (project-icon (when projects (rsr/agent-workspace--picker-icon 'folder "P "))))
     (rsr/agent-sessions--pick
      prompt (append names (mapcar (lambda (path) (concat "project " path)) projects)) category
-     :default default :require-match sessionizer
+     :require-match sessionizer
+     ;; No default to pin to the top of the list (e.g. in Vertico).
      ;; LIVE is already in used_seq order.  Stable partition by unread status,
      ;; without changing the relative order of projects.
      :order (lambda (left right)
@@ -612,20 +613,17 @@ running Emacs holds it."
                 (list candidate project-icon ""))))))
 
 (defun rsr/agent-workspace--read-name ()
-  "Read a live workspace's name or a new one, defaulting to the previous one."
-  (let* ((live (rsr/agent-workspace--live))
-         (other (seq-find (lambda (row) (not (eql (plist-get row :id)
-                                                 rsr/agent-workspace-current))) live)))
-    (rsr/agent-workspace--pick
-     (format "workspace (current: %s) › "
-             (or (and rsr/agent-workspace-current rsr/agent-workspace--current-name) "none"))
-     'agent-workspace live nil (plist-get other :name))))
+  "Read a live workspace's name or a new one."
+  (rsr/agent-workspace--pick
+   (format "workspace (current: %s) › "
+           (or (and rsr/agent-workspace-current rsr/agent-workspace--current-name) "none"))
+   'agent-workspace (rsr/agent-workspace--live)))
 
 ;;;###autoload
 (defun rsr/agent-workspace-switch (name)
   "Switch to workspace NAME, creating a workspace and shell if new.
-Interactively, offer live names with the most recently used other workspace
-as the default.  An empty name without a default leaves things unchanged."
+Interactively, offer live names with unread workspaces first, then by use.
+An empty name leaves things unchanged."
   (interactive (list (rsr/agent-workspace--read-name)))
   (let ((name (string-trim name)))
     (unless (string-empty-p name)

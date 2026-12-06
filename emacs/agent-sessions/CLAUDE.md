@@ -1536,7 +1536,9 @@ category, grouping, affixation and identity sorting to Consult and stock
 and the sessionizer (`agent-sessionizer`, also groups known projects) share
 `rsr/agent-workspace--pick`. Workspace rows take unread and other markers
 from the dashboard summary; stable unread priority preserves `used_seq`
-order. The completion categories let the user opt into Vertico-posframe;
+order. The switch does not set a default candidate, since Vertico would
+promote it ahead of the unread workspaces. The completion categories let the
+user opt into Vertico-posframe;
 the repo does not manage the popup.
 
 **Previews are not visits.** Consult state shows existing panes or temporary

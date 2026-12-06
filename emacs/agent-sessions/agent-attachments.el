@@ -1604,9 +1604,14 @@ the same kind and target.  Derived rows are attachments, so none come with the
              (rsr/agent-attachments--preview-in-window other buffer)))))))))
 
 (defun rsr/agent-attachments--preview-in-window (window buffer)
-  "Show BUFFER in WINDOW for preview, including a dedicated terminal pane."
-  (set-window-dedicated-p window nil)
-  (set-window-buffer window buffer))
+  "Show BUFFER in WINDOW for preview, using a main window from a side pane."
+  (when (window-parameter window 'window-side)
+    (setq window
+          (seq-find (lambda (other) (not (window-parameter other 'window-side)))
+                    (window-list (window-frame window) 'nomini window))))
+  (when window
+    (set-window-dedicated-p window nil)
+    (set-window-buffer window buffer)))
 
 (defun rsr/agent-attachments--select-row (prompt rows category &optional commands)
   "Read a row of ROWS with PROMPT and completion CATEGORY.
