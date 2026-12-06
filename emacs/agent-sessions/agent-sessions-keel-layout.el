@@ -133,9 +133,15 @@ combination of its own, never joined to ROOT's parent's."
   (when-let* ((group (buffer-local-value 'rsr/agent-keel--group buf)))
     (puthash group buf rsr/agent-keel--last-used)))
 
+(defun rsr/agent-keel--inhibit-record-p ()
+  "Non-nil when window changes are transient (restore, preview, or minibuffer)."
+  (or (active-minibuffer-window)
+      (bound-and-true-p rsr/agent-sessions--previewing)
+      (bound-and-true-p rsr/agent-workspace--restoring)))
+
 (defun rsr/agent-keel--note-selected (frame)
   "Record the pane FRAME's selected window shows as its group's last used."
-  (unless (bound-and-true-p rsr/agent-workspace--restoring)
+  (unless (rsr/agent-keel--inhibit-record-p)
     (let ((buf (window-buffer (frame-selected-window frame))))
       (when (rsr/agent-keel-pane-p buf)
         (rsr/agent-keel--note-used buf)))))
@@ -271,7 +277,7 @@ plain Emacs scattered, is not saved."
 (defun rsr/agent-keel--layout-save-now ()
   "Save the layout; the end of the debounce."
   (setq rsr/agent-keel--layout-timer nil)
-  (if (bound-and-true-p rsr/agent-workspace--restoring)
+  (if (rsr/agent-keel--inhibit-record-p)
       ;; Keep a preexisting save pending, but never capture a transient preview.
       (setq rsr/agent-keel--layout-timer (run-at-time 1 nil #'rsr/agent-keel--layout-save-now))
     (condition-case err
@@ -281,7 +287,7 @@ plain Emacs scattered, is not saved."
 
 (defun rsr/agent-keel--layout-changed (&rest _)
   "Save the layout a second from now, once, when a set's member is on screen."
-  (when (and (not (bound-and-true-p rsr/agent-workspace--restoring))
+  (when (and (not (rsr/agent-keel--inhibit-record-p))
              (not rsr/agent-keel--layout-timer)
              (rsr/agent-keel--sets-on-screen))
     (setq rsr/agent-keel--layout-timer

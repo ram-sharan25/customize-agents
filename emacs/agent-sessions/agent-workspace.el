@@ -292,11 +292,17 @@ frame as it stands is then ID's, but is saved only once it changes."
         (let ((win (frame-selected-window frame))) (cons win (window-buffer win)))
         rsr/agent-workspace--state-now (and id (rsr/agent-workspace--screen-capture frame))))
 
+(defun rsr/agent-workspace--inhibit-record-p ()
+  "Non-nil when window changes are transient (restore, preview, or minibuffer)."
+  (or rsr/agent-workspace--restoring
+      (active-minibuffer-window)
+      (bound-and-true-p rsr/agent-sessions--previewing)))
+
 (defun rsr/agent-workspace--flush-screen ()
   "Persist the last tracked screen only if it still belongs to current."
   (when (and rsr/agent-workspace--state-now
              (not (equal rsr/agent-workspace--state-now rsr/agent-workspace--unrestored))
-             (not rsr/agent-workspace--restoring)
+             (not (rsr/agent-workspace--inhibit-record-p))
              (not (eq rsr/agent-workspace--startup-state 'waiting))
              (eql rsr/agent-workspace--state-workspace rsr/agent-workspace-current))
     (rsr/agent-workspace--screen-save rsr/agent-workspace-current rsr/agent-workspace--state-now)))
@@ -304,9 +310,9 @@ frame as it stands is then ID's, but is saved only once it changes."
 (defun rsr/agent-workspace--save-screen-soon ()
   "Clear the debounce timer and persist the most recent tracked screen."
   (setq rsr/agent-workspace--screen-timer nil)
-  (if (and rsr/agent-workspace--restoring rsr/agent-workspace--state-now)
-      ;; Nothing may change a stored screen mid-restore, but nothing else will
-      ;; ask again: an equal capture afterwards re-arms no timer.
+  (if (and (rsr/agent-workspace--inhibit-record-p) rsr/agent-workspace--state-now)
+      ;; Nothing may change a stored screen mid-restore or mid-preview, but nothing
+      ;; else will ask again: an equal capture afterwards re-arms no timer.
       (setq rsr/agent-workspace--screen-timer
             (run-at-time 1 nil #'rsr/agent-workspace--save-screen-soon))
     (rsr/agent-workspace--flush-screen)))
@@ -323,7 +329,8 @@ a hook that escapes is removed from redisplay."
   "Track the selected frame's last two screens for the current workspace.
 Run from redisplay hooks, which Emacs removes when they signal: an error is
 reported and the hook stays."
-  (when (and rsr/agent-workspace-current (not rsr/agent-workspace--restoring)
+  (when (and rsr/agent-workspace-current
+             (not (rsr/agent-workspace--inhibit-record-p))
              (not (eq rsr/agent-workspace--startup-state 'waiting)))
     (rsr/agent-workspace--demoting
       (let ((frame (selected-frame)))
@@ -347,7 +354,7 @@ reported and the hook stays."
 
 (defun rsr/agent-workspace--before-jump ()
   "Save the current workspace's screen before a jump changes the windows."
-  (unless rsr/agent-workspace--restoring
+  (unless (rsr/agent-workspace--inhibit-record-p)
     (setq rsr/agent-workspace--arrival-selection nil)
     (rsr/agent-workspace--track)
     (rsr/agent-workspace--flush-screen)))
@@ -371,7 +378,8 @@ reported and the hook stays."
 (defun rsr/agent-workspace--on-window-change (frame)
   "Land on the workspace of FRAME's selected terminal, not of its files.
 Run from redisplay hooks: an error is reported, never signalled."
-  (when (and (eq frame (selected-frame)) (not rsr/agent-workspace--restoring)
+  (when (and (eq frame (selected-frame))
+             (not (rsr/agent-workspace--inhibit-record-p))
              (not (eq rsr/agent-workspace--startup-state 'waiting))
              (not (window-minibuffer-p (frame-selected-window frame))))
     (rsr/agent-workspace--demoting

@@ -538,7 +538,7 @@
 
 (ert-deftest rsr/agent-keel-picker-defers-layout-writes-and-pane-recency ()
   (let ((rsr/agent-keel--layout-timer nil)
-        (rsr/agent-workspace--restoring t)
+        (rsr/agent-sessions--previewing t)
         (writes 0) (armed 0) (used 0))
     (cl-letf (((symbol-function 'rsr/agent-keel--sets-on-screen) (lambda () '("test-set")))
               ((symbol-function 'rsr/agent-keel-pane-p) (lambda (_) t))
@@ -553,7 +553,7 @@
       (rsr/agent-keel--layout-save-now)
       (should (= 1 armed))
       (should (= 0 writes))
-      (let ((rsr/agent-workspace--restoring nil))
+      (let ((rsr/agent-sessions--previewing nil))
         (rsr/agent-keel--layout-save-now))
       (should (= 1 writes)))))
 

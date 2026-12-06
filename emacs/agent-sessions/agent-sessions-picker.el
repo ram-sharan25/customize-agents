@@ -6,7 +6,9 @@
 (declare-function consult--read "consult" (table &rest options))
 (declare-function consult--temporary-files "consult" ())
 (defvar consult-preview-key)
-(defvar rsr/agent-workspace--restoring nil)
+
+(defvar rsr/agent-sessions--previewing nil
+  "Non-nil while a picker preview is displayed or being restored.")
 
 (defcustom rsr/agent-sessions-picker-preview t
   "What to preview in pickers when Consult is loaded.
@@ -30,8 +32,7 @@ otherwise preserve the supplied order.  DEFAULT and REQUIRE-MATCH are as in
   (when order
     (setq candidates (seq-sort order candidates)))
   (if (rsr/agent-sessions--picker-consult-p)
-      ;; This binding must span redisplay and timers, not just state calls.
-      (let* ((rsr/agent-workspace--restoring (or preview rsr/agent-workspace--restoring))
+      (let* ((rsr/agent-sessions--previewing rsr/agent-sessions--previewing)
              (returned nil)
              (state (and preview (lambda (action candidate)
                                    (when (eq action 'return) (setq returned t))
@@ -95,14 +96,18 @@ pre-prompt windows, selection and buffer history before the real action."
            (when dirty
              (reset baseline)
              (setq dirty nil))
-           (when (and candidate baseline (frame-live-p frame))
-             (setq dirty t previewed t)
-             (condition-case err
-                 (funcall display candidate frame #'file-buffer)
-               (error (reset baseline)
-                      (setq dirty nil)
-                      (message "Cannot preview: %s" (error-message-string err))))))
-          ('exit (when dirty (reset baseline) (setq dirty nil)))
+           (if (and candidate baseline (frame-live-p frame))
+               (progn
+                 (setq dirty t previewed t rsr/agent-sessions--previewing t)
+                 (condition-case err
+                     (funcall display candidate frame #'file-buffer)
+                   (error (reset baseline)
+                          (setq dirty nil rsr/agent-sessions--previewing nil)
+                          (message "Cannot preview: %s" (error-message-string err)))))
+             (setq rsr/agent-sessions--previewing nil)))
+          ('exit
+           (when dirty (reset baseline) (setq dirty nil))
+           (setq rsr/agent-sessions--previewing nil))
           ('return
            (when previewed
              (setq previewed nil dirty nil baseline nil)
@@ -110,7 +115,8 @@ pre-prompt windows, selection and buffer history before the real action."
              (when open (funcall open))
              (when (frame-live-p frame)
                (set-frame-parameter frame 'buffer-list buffers)
-               (set-frame-parameter frame 'buried-buffer-list buried)))))))))
+               (set-frame-parameter frame 'buried-buffer-list buried)))
+           (setq rsr/agent-sessions--previewing nil)))))))
 
 (provide 'agent-sessions-picker)
 ;;; agent-sessions-picker.el ends here
