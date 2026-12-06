@@ -1557,10 +1557,10 @@ value using `rsr/agent-sessions--preview-file` for temporary file buffers.
 globally; when `nil` or when Consult is not loaded, `:preview` does nothing.
 Consult state shows existing panes or temporary local file buffers, and
 workspace preview reads its saved state at most once per prompt without calling
-switch, arrival, or save code. While a preview or minibuffer is active,
-`rsr/agent-sessions--previewing` (bound inside the layer) and
-`(active-minibuffer-window)` inhibit layout tracking, keel layout saves, and
-`rsr/agent-session--clear-attention-on-focus` (along with binding
+switch, arrival, or save code. While a preview is on screen,
+`rsr/agent-sessions--previewing-p` (owned by `agent-sessions-picker.el` around
+`rsr/agent-sessions--previewing`) inhibits layout tracking, keel layout saves,
+and `rsr/agent-session--clear-attention-on-focus` (along with binding
 `buffer-list-update-hook` to `nil` around preview display and restore), and the
 state restores the original frame configuration before the real selection or on
 abort. While a preview is displayed, `rsr/agent-keel--resize` also ignores the

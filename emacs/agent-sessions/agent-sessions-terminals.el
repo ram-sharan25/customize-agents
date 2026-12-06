@@ -8,6 +8,7 @@
 (require 'agent-sessions-wiring)
 (require 'agent-sessions-db)
 
+(declare-function rsr/agent-sessions--previewing-p "agent-sessions-picker")
 (declare-function rsr/agent-sessions--set-visited "agent-sessions-shared")
 (declare-function rsr/agent-sessions--shared-path-p "agent-sessions-shared")
 (declare-function rsr/agent-workspace--register-terminal "agent-workspace")
@@ -106,9 +107,9 @@ it is thinking/outputting).
 Deliberately does not rely on `current-buffer' here: vterm's process filter
 briefly makes its buffer current while inserting output even when it isn't
 the buffer the user is actually looking at, which would clear the flag
-spuriously.  Also skips while a minibuffer or picker preview is active."
-  (unless (or (active-minibuffer-window)
-              (bound-and-true-p rsr/agent-sessions--previewing))
+spuriously.  Also skips while a picker preview is on screen."
+  (unless (and (fboundp 'rsr/agent-sessions--previewing-p)
+               (rsr/agent-sessions--previewing-p))
     (rsr/agent-session--clear-attention (window-buffer (selected-window)))))
 
 (defun rsr/agent-session--clear-attention (buf)

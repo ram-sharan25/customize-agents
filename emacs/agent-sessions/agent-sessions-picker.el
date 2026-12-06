@@ -11,7 +11,11 @@
   "Look up a displayed candidate's value in the active picker.")
 
 (defvar rsr/agent-sessions--previewing nil
-  "Non-nil while a picker preview is displayed or being restored.")
+  "Non-nil while a picker preview is on screen.")
+
+(defun rsr/agent-sessions--previewing-p ()
+  "Non-nil while a picker preview is on screen."
+  rsr/agent-sessions--previewing)
 
 (defvar rsr/agent-sessions--preview-file-fn nil
   "Dynamic opener for temporary preview files while a picker preview runs.")

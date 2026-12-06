@@ -294,10 +294,9 @@ frame as it stands is then ID's, but is saved only once it changes."
         rsr/agent-workspace--state-now (and id (rsr/agent-workspace--screen-capture frame))))
 
 (defun rsr/agent-workspace--inhibit-record-p ()
-  "Non-nil when window changes are transient (restore, preview, or minibuffer)."
+  "Non-nil when window changes are transient (restore or preview)."
   (or rsr/agent-workspace--restoring
-      (active-minibuffer-window)
-      (bound-and-true-p rsr/agent-sessions--previewing)))
+      (rsr/agent-sessions--previewing-p)))
 
 (defun rsr/agent-workspace--flush-screen ()
   "Persist the last tracked screen only if it still belongs to current."

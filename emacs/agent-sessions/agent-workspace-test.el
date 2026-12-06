@@ -486,6 +486,29 @@
         (kill-buffer agent-buf)
         (kill-buffer orig-buf)))))
 
+(ert-deftest rsr/agent-workspace-non-preview-minibuffer-does-not-inhibit-hooks ()
+  "An ordinary minibuffer must not block `--before-jump', `--flush-screen', or attention."
+  (rsr/agent-workspace-test--with-db
+    (let* ((a (rsr/agent-workspace--create "A"))
+           (rsr/agent-workspace--startup-state 'done)
+           (rsr/agent-sessions (make-hash-table :test 'equal))
+           (agent-buf (generate-new-buffer " *minibuf-agent*")))
+      (unwind-protect
+          (save-window-excursion
+            (delete-other-windows)
+            (with-current-buffer agent-buf
+              (setq-local rsr/agent-session-id "tid-a"))
+            (puthash "tid-a" (list :status 'needs-attention :buffer agent-buf) rsr/agent-sessions)
+            (set-window-buffer (selected-window) agent-buf)
+            (rsr/agent-workspace--set-current a)
+            (rsr/agent-workspace--arrive-seed a nil)
+            (cl-letf (((symbol-function 'active-minibuffer-window) (lambda () (selected-window))))
+              (rsr/agent-workspace--before-jump)
+              (should (rsr/agent-workspace--screen a))
+              (rsr/agent-session--clear-attention-on-focus)
+              (should (eq 'stopped (plist-get (gethash "tid-a" rsr/agent-sessions) :status)))))
+        (kill-buffer agent-buf)))))
+
 (ert-deftest rsr/agent-workspace-current-no-workspace-opens-list ()
   (rsr/agent-workspace-test--with-db
     (let (prompt)

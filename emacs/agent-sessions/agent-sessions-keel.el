@@ -70,6 +70,7 @@
 (declare-function rsr/agent-sessions--session-title "agent-sessions-terminals")
 (defvar rsr/agent-workspace--resume-key nil)
 (defvar rsr/agent-workspace--replacing nil)
+(declare-function rsr/agent-sessions--previewing-p "agent-sessions-picker")
 (declare-function rsr/agent-workspace--before-jump "agent-workspace")
 (declare-function rsr/agent-workspace--startup-begin "agent-workspace")
 (declare-function rsr/agent-workspace--startup-restore "agent-workspace")
@@ -225,7 +226,8 @@ terminal's own replies, which are not typing."
   "Ask the owner for SIZE, or for the last-typed window's size when it shows us.
 ghostel passes the size fitting the smallest window; the window typed
 into last wins instead.  A transient preview cannot resize the PTY."
-  (unless (bound-and-true-p rsr/agent-sessions--previewing)
+  (unless (and (fboundp 'rsr/agent-sessions--previewing-p)
+               (rsr/agent-sessions--previewing-p))
     (let ((win rsr/agent-keel--last-typed-window))
       (when (and (window-live-p win) (eq (window-buffer win) (current-buffer)))
         (setq size (rsr/agent-keel--window-size win))))

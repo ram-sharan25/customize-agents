@@ -569,6 +569,31 @@
           (rsr/agent-keel--layout-save-now)
           (should (= 1 writes)))))))
 
+(ert-deftest rsr/agent-keel-non-preview-minibuffer-does-not-inhibit-layout ()
+  "Only previewing (not any minibuffer or workspace restore) inhibits keel layout hooks."
+  (save-window-excursion
+    (delete-other-windows)
+    (with-temp-buffer
+      (let ((pane (current-buffer))
+            (rsr/agent-keel--layout-timer nil)
+            (rsr/agent-workspace--restoring t)
+            (writes 0) (armed 0) (used 0))
+        (set-window-buffer (selected-window) pane)
+        (cl-letf (((symbol-function 'active-minibuffer-window) (lambda () (selected-window)))
+                  ((symbol-function 'rsr/agent-keel--sets-on-screen) (lambda () '("test-set")))
+                  ((symbol-function 'rsr/agent-keel-pane-p) (lambda (buffer) (eq buffer pane)))
+                  ((symbol-function 'rsr/agent-keel--note-used) (lambda (_) (cl-incf used)))
+                  ((symbol-function 'rsr/agent-keel--record-cwds) #'ignore)
+                  ((symbol-function 'rsr/agent-keel-save-layout) (lambda () (cl-incf writes)))
+                  ((symbol-function 'run-at-time) (lambda (&rest _) (cl-incf armed) 'fake-timer)))
+          (rsr/agent-keel--note-selected (selected-frame))
+          (rsr/agent-keel--layout-changed)
+          (should (= 1 used))
+          (should (= 1 armed))
+          (setq rsr/agent-keel--layout-timer nil)
+          (rsr/agent-keel--layout-save-now)
+          (should (= 1 writes)))))))
+
 (ert-deftest rsr/agent-keel-sessionizer-shares-workspace-picker-metadata ()
   (rsr/agent-keel-layout-test--with
     (rsr/agent-workspace--create "Mine")

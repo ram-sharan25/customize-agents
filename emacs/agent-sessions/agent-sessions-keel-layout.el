@@ -27,6 +27,7 @@
 (declare-function rsr/agent-sessions--buffer-for-agent-session "agent-sessions")
 (declare-function rsr/agent-sessions--display-buffer-here "agent-sessions")
 (declare-function rsr/agent-sessions--row-locations "agent-sessions")
+(declare-function rsr/agent-sessions--previewing-p "agent-sessions-picker")
 (declare-function rsr/agent-workspace--before-jump "agent-workspace")
 (declare-function rsr/agent-workspace--landing-interactive "agent-workspace")
 (declare-function rsr/agent-workspace-switch "agent-workspace" (name))
@@ -35,7 +36,6 @@
 (declare-function rsr/agent-workspace--live "agent-workspace" ())
 (declare-function rsr/agent-workspace--pick "agent-workspace" (prompt category live &rest options))
 (defvar rsr/agent-workspace--landing-override)
-(defvar rsr/agent-workspace--restoring)
 (defvar rsr/agent-workspace-current nil)
 (defvar rsr/agent-workspace--replace-key nil)
 (declare-function ghostel "ghostel")
@@ -132,15 +132,10 @@ combination of its own, never joined to ROOT's parent's."
   (when-let* ((group (buffer-local-value 'rsr/agent-keel--group buf)))
     (puthash group buf rsr/agent-keel--last-used)))
 
-(defun rsr/agent-keel--inhibit-record-p ()
-  "Non-nil when window changes are transient (restore, preview, or minibuffer)."
-  (or (active-minibuffer-window)
-      (bound-and-true-p rsr/agent-sessions--previewing)
-      (bound-and-true-p rsr/agent-workspace--restoring)))
-
 (defun rsr/agent-keel--note-selected (frame)
   "Record the pane FRAME's selected window shows as its group's last used."
-  (unless (rsr/agent-keel--inhibit-record-p)
+  (unless (and (fboundp 'rsr/agent-sessions--previewing-p)
+               (rsr/agent-sessions--previewing-p))
     (let ((buf (window-buffer (frame-selected-window frame))))
       (when (rsr/agent-keel-pane-p buf)
         (rsr/agent-keel--note-used buf)))))
@@ -276,7 +271,8 @@ plain Emacs scattered, is not saved."
 (defun rsr/agent-keel--layout-save-now ()
   "Save the layout; the end of the debounce."
   (setq rsr/agent-keel--layout-timer nil)
-  (if (rsr/agent-keel--inhibit-record-p)
+  (if (and (fboundp 'rsr/agent-sessions--previewing-p)
+           (rsr/agent-sessions--previewing-p))
       ;; Keep a preexisting save pending, but never capture a transient preview.
       (setq rsr/agent-keel--layout-timer (run-at-time 1 nil #'rsr/agent-keel--layout-save-now))
     (condition-case err
@@ -286,11 +282,12 @@ plain Emacs scattered, is not saved."
 
 (defun rsr/agent-keel--layout-changed (&rest _)
   "Save the layout a second from now, once, when a set's member is on screen."
-  (when (and (not (rsr/agent-keel--inhibit-record-p))
-             (not rsr/agent-keel--layout-timer)
-             (rsr/agent-keel--sets-on-screen))
-    (setq rsr/agent-keel--layout-timer
-          (run-at-time 1 nil #'rsr/agent-keel--layout-save-now))))
+  (unless (or rsr/agent-keel--layout-timer
+              (and (fboundp 'rsr/agent-sessions--previewing-p)
+                   (rsr/agent-sessions--previewing-p)))
+    (when (rsr/agent-keel--sets-on-screen)
+      (setq rsr/agent-keel--layout-timer
+            (run-at-time 1 nil #'rsr/agent-keel--layout-save-now)))))
 
 ;; Installed here: `agent-sessions-keel.el' adds it only behind the
 ;; restore of the old layouts, which is gone.
