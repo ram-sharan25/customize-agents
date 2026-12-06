@@ -959,6 +959,88 @@ A session row (or a terminal buffer) stores an `agent-session:' resume link for 
               (rsr/agent-sessions--session-for-id
                (buffer-local-value 'rsr/agent-session-id terminal)))))))))
 
+(defun rsr/agent-sessions--working-view-title (item)
+  "Return display title for working-view picker ITEM."
+  (let* ((entry (plist-get item :entry))
+         (session (plist-get entry :session))
+         (buf (plist-get session :buffer))
+         (raw (rsr/agent-sessions--row-title
+               (or (plist-get entry :title)
+                   (and (buffer-live-p buf) (buffer-name buf))
+                   (plist-get entry :id)
+                   "session"))))
+    (if (string-empty-p raw) "session" raw)))
+
+(defun rsr/agent-sessions--working-view-affix (candidate item on-screen)
+  "Affix CANDIDATE for working-view ITEM, marking buffers in ON-SCREEN."
+  (let* ((entry (plist-get item :entry))
+         (session (plist-get entry :session))
+         (status (plist-get session :status))
+         (buf (plist-get session :buffer))
+         (current-p (and (buffer-live-p buf) (memq buf on-screen)))
+         (folder (plist-get item :folder))
+         (agent-type (plist-get session :agent-type))
+         (unread (plist-get item :unread))
+         (status-face (pcase status
+                        ('needs-attention 'warning)
+                        ('error 'error)
+                        (_ (rsr/agent-sessions--status-face status))))
+         (markers (rsr/agent-sessions--workspace-markers
+                   (list :current current-p
+                         :attention (rsr/agent-sessions--attention-p status)
+                         :unread unread)
+                   'face)))
+    (list candidate
+          (propertize (concat (rsr/agent-sessions--status-glyph status) " ")
+                      'face status-face)
+          (concat
+           (when folder (propertize (concat "  " folder) 'face 'shadow))
+           (when agent-type
+             (propertize (concat "  " (format "%s" agent-type))
+                         'face 'rsr/agent-session-agent))
+           (when (eq status 'not-running)
+             (propertize "  stopped" 'face 'shadow))
+           (when (car markers)
+             (propertize (concat "  " (car markers))
+                         'face 'rsr/agent-session-on-screen-glyph))
+           (cdr markers)))))
+
+(defun rsr/agent-sessions--working-view-preview (item)
+  "Preview ITEM's live terminal pane behind the popup, or nothing if not live."
+  (when-let* ((entry (and (consp item) (plist-get item :entry)))
+              (buf (plist-get (plist-get entry :session) :buffer))
+              ((buffer-live-p buf)))
+    (rsr/agent-attachments--preview-in-window (selected-window) buf)))
+
+;;;###autoload
+(defun rsr/agent-sessions-working-view-pick ()
+  "Pick an agent or terminal from workspaces in the working view and jump to it."
+  (interactive)
+  (let* ((items (rsr/agent-sessions--working-view-entries))
+         (on-screen (rsr/agent-sessions--on-screen-buffers))
+         (choices (mapcar (lambda (item)
+                            (cons (rsr/agent-sessions--working-view-title item) item))
+                          items))
+         (picked
+          (rsr/agent-sessions--pick
+           "Working view › " choices 'agent-working-view
+           :ignore-case t
+           :group (lambda (item) (plist-get (plist-get item :workspace) :name))
+           :affix (lambda (candidate item)
+                    (rsr/agent-sessions--working-view-affix candidate item on-screen))
+           :preview (and choices
+                         (cons 'on-demand #'rsr/agent-sessions--working-view-preview)))))
+    (when picked
+      (let* ((entry (plist-get picked :entry))
+             (buf (plist-get (plist-get entry :session) :buffer)))
+        (cond ((plist-get entry :lost)
+               (message "Not running: R restarts it, k removes it"))
+              ((buffer-live-p buf)
+               (let ((display-buffer-overriding-action
+                      '(rsr/agent-sessions--display-buffer-here)))
+                 (rsr/agent-sessions--show-terminal buf nil t)))
+              (t (message "No live terminal.")))))))
+
 (provide 'agent-sessions-commands)
 
 ;;; agent-sessions-commands.el ends here

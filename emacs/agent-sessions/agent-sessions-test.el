@@ -2895,6 +2895,52 @@ Each payload is camelCase with no event name, as agy sends it."
                          (get-buffer "*agent-sessions: working*")))
           (when (buffer-live-p b) (kill-buffer b)))))))
 
+(ert-deftest rsr/agent-sessions-working-view-entries-reuse-dashboard-order ()
+  "`--visible-nodes', `--ordered-folder-entries', and `--working-view-entries' share dashboard order."
+  (rsr/agent-sessions-test--with-temp-db
+    (let* ((w1 (rsr/agent-workspace--create "Focus"))
+           (w2 (rsr/agent-workspace--create "Hidden"))
+           (f1 (plist-get (rsr/agent-sessions--folder-create "ui" w1) :id))
+           (b1 (generate-new-buffer " *wv-ord-1*"))
+           (b2 (generate-new-buffer " *wv-ord-2*"))
+           (b3 (generate-new-buffer " *wv-ord-3*"))
+           (b4 (generate-new-buffer " *wv-ord-4*"))
+           (s1 (list :buffer b1 :agent-session-id "sid-o1" :status 'running))
+           (s2 (list :buffer b2 :agent-session-id "sid-o2" :status 'idle))
+           (s3 (list :buffer b3 :agent-session-id "sid-o3" :status 'running))
+           (s4 (list :buffer b4 :agent-session-id "sid-o4" :status 'running))
+           (entries (list (list :id "o1" :title "Loose" :session s1)
+                          (list :id "o2" :title "FolderFirst" :session s2)
+                          (list :id "o3" :title "FolderSecond" :session s3)
+                          (list :id "o4" :title "HiddenRow" :session s4))))
+      (rsr/agent-workspace--working-view-set w1 t)
+      (rsr/agent-workspace--working-view-set w2 nil)
+      (rsr/agent-workspace--member-set "sid-o1" w1)
+      (rsr/agent-workspace--member-set "sid-o2" w1 f1)
+      (rsr/agent-workspace--member-set "sid-o3" w1 f1)
+      (rsr/agent-workspace--member-set "sid-o4" w2)
+      ;; Put o3 before o2 in manual order for folder f1.
+      (puthash (rsr/agent-sessions--folder-sessions-scope w1 f1)
+               (list (rsr/agent-sessions--session-order-key s3)
+                     (rsr/agent-sessions--session-order-key s2))
+               (rsr/agent-sessions--order-table))
+      (unwind-protect
+          (cl-letf (((symbol-function 'rsr/agent-sessions--live-entries) (lambda () entries)))
+            (let* ((rsr/agent-sessions-sort-by-activity nil)
+                   (nodes (rsr/agent-sessions--build-tree entries))
+                   (visible (rsr/agent-sessions--visible-nodes nodes t))
+                   (ordered (rsr/agent-sessions--ordered-folder-entries
+                             (list :id f1 :name "ui")
+                             (plist-get (car visible) :entries)
+                             w1))
+                   (items (rsr/agent-sessions--working-view-entries)))
+              (should (= 1 (length visible)))
+              (should (equal '("o3" "o2") (mapcar (lambda (e) (plist-get e :id)) ordered)))
+              (should (equal '("o1" "o3" "o2")
+                             (mapcar (lambda (item) (plist-get (plist-get item :entry) :id))
+                                     items)))))
+        (mapc #'kill-buffer (list b1 b2 b3 b4))))))
+
 ;;;; emacs-share through the attachments core
 
 (defmacro rsr/agent-sessions-test--with-share-sessions (sessions &rest body)

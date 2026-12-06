@@ -648,12 +648,24 @@ Workspaces are in manual order, else most recently used first (`used_at')."
               sum (rsr/agent-sessions--unread-of
                    (rsr/agent-attachments--owner 'session (plist-get m :key))))))
 
+(defun rsr/agent-sessions--ordered-folder-entries (folder entries workspace-id)
+  "Return ENTRIES in FOLDER for WORKSPACE-ID in dashboard display order."
+  (let ((members (rsr/agent-sessions--folder-entries folder entries)))
+    (when members
+      (if rsr/agent-sessions-sort-by-activity
+          members
+        (rsr/agent-sessions--apply-manual-order
+         (rsr/agent-sessions--folder-sessions-scope
+          workspace-id (plist-get folder :id))
+         #'rsr/agent-sessions--entry-order-key members)))))
+
 (defun rsr/agent-sessions--insert-folder (folder entries &optional workspace-id home)
   "Render FOLDER containing live ENTRIES within its workspace.
 Empty real folders are shown dimmed so `F' and reordering reach them.  The nil
 folder (sessions in no folder) gets no heading and is skipped when empty."
   (let* ((id (plist-get folder :id))
-         (members (rsr/agent-sessions--folder-entries folder entries)))
+         (members (rsr/agent-sessions--ordered-folder-entries
+                   folder entries workspace-id)))
     (when (or id members)
       (magit-insert-section (rsr/agent-session-folder id)
         (when id
@@ -675,12 +687,46 @@ folder (sessions in no folder) gets no heading and is skipped when empty."
                               'font-lock-face 'rsr/agent-session-worktree-name)
                 ""))))
         (when members
-          (rsr/agent-sessions--insert-entries
-           (if rsr/agent-sessions-sort-by-activity
-               members
-             (rsr/agent-sessions--apply-manual-order
-              (rsr/agent-sessions--folder-sessions-scope workspace-id id)
-              #'rsr/agent-sessions--entry-order-key members))))))))
+          (rsr/agent-sessions--insert-entries members))))))
+
+(defun rsr/agent-sessions--visible-nodes (nodes &optional working-p)
+  "Return NODES visible under WORKING-P (filtering to working-view workspaces)."
+  (if (not working-p)
+      nodes
+    (let ((working-ids (rsr/agent-workspace--working-view)))
+      (seq-filter (lambda (node)
+                    (memq (plist-get (plist-get node :workspace) :id)
+                          working-ids))
+                  nodes))))
+
+(defun rsr/agent-sessions--working-view-entries ()
+  "Return working-view session items in dashboard order.
+Each item is a plist (:entry ENTRY :workspace WS :folder FOLDER :unread N)."
+  (let ((rsr/agent-sessions--unread-table (rsr/agent-attachments--unread-table))
+        items)
+    (dolist (node (rsr/agent-sessions--visible-nodes
+                   (rsr/agent-sessions--build-tree
+                    (rsr/agent-sessions--live-entries))
+                   t)
+                  (nreverse items))
+      (let* ((ws (plist-get node :workspace))
+             (ws-id (plist-get ws :id))
+             (entries (plist-get node :entries)))
+        (dolist (folder (cons (list :id nil) (plist-get node :folders)))
+          (let ((fid (plist-get folder :id)))
+            (dolist (entry (rsr/agent-sessions--ordered-folder-entries
+                            folder entries ws-id))
+              (let* ((key (rsr/agent-workspace--session-key
+                           (plist-get entry :session)))
+                     (unread (if key
+                                 (rsr/agent-sessions--unread-of
+                                  (rsr/agent-attachments--owner 'session key))
+                               0)))
+                (push (list :entry entry
+                            :workspace ws
+                            :folder (and fid (plist-get folder :name))
+                            :unread unread)
+                      items)))))))))
 
 (defun rsr/agent-sessions--refresh ()
   (interactive)
@@ -715,13 +761,7 @@ folder (sessions in no folder) gets no heading and is skipped when empty."
              (entries (rsr/agent-sessions--live-entries))
              (nodes (rsr/agent-sessions--build-tree entries))
              (working-p (eq rsr/agent-sessions--view-filter 'working))
-             (working-ids (and working-p (rsr/agent-workspace--working-view)))
-             (visible (if working-p
-                          (seq-filter (lambda (node)
-                                        (memq (plist-get (plist-get node :workspace) :id)
-                                              working-ids))
-                                      nodes)
-                        nodes)))
+             (visible (rsr/agent-sessions--visible-nodes nodes working-p)))
         (cond
          ((null nodes)
           (insert "No active sessions.\n"))

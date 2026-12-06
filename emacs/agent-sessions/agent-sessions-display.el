@@ -11,10 +11,8 @@
 (require 'agent-sessions-terminals)
 (require 'agent-sessions-store)
 (require 'agent-sessions-shared)
-(require 'agent-sessions-picker)
-(require 'agent-workspace)
-(require 'agent-attachments)
 (require 'agent-sessions-render)
+(require 'agent-workspace)
 
 (defvar-local rsr/agent-sessions--view-filter nil
   "View filter for `rsr/agent-sessions--refresh': nil (all) or `working'.")
@@ -407,17 +405,10 @@ are exactly what the next render will order."
            (let* ((folder-id (rsr/agent-sessions--folder-for-session session))
                   (folder (or (rsr/agent-sessions--folder folder-id)
                               (list :id nil :name "No folder")))
-                  (members (rsr/agent-sessions--folder-entries
-                            folder (plist-get node :entries))))
+                  (members (rsr/agent-sessions--ordered-folder-entries
+                            folder (plist-get node :entries) ws-id)))
              (list (rsr/agent-sessions--folder-sessions-scope ws-id folder-id)
-                   (mapcar #'rsr/agent-sessions--entry-order-key
-                           (if rsr/agent-sessions-sort-by-activity
-                               members
-                             (rsr/agent-sessions--apply-manual-order
-                              (rsr/agent-sessions--folder-sessions-scope
-                               ws-id folder-id)
-                              #'rsr/agent-sessions--entry-order-key
-                              members)))
+                   (mapcar #'rsr/agent-sessions--entry-order-key members)
                    (rsr/agent-sessions--session-order-key session)))))))))
 
 (defun rsr/agent-sessions--merge-order (saved visible)
@@ -567,125 +558,6 @@ folders and workspace names; `W' toggles working-view membership."
   (interactive)
   (rsr/agent-sessions--open-buffer
    rsr/agent-sessions-working-view-buffer-name 'working))
-
-(defun rsr/agent-sessions--working-view-entries ()
-  "Return working-view session items in dashboard order.
-Each item is a plist (:entry ENTRY :workspace WS :folder FOLDER :unread N)."
-  (let* ((rsr/agent-sessions--unread-table (rsr/agent-attachments--unread-table))
-         (working-ids (rsr/agent-workspace--working-view))
-         (nodes (seq-filter (lambda (node)
-                              (memq (plist-get (plist-get node :workspace) :id)
-                                    working-ids))
-                            (rsr/agent-sessions--build-tree
-                             (rsr/agent-sessions--live-entries))))
-         items)
-    (dolist (node nodes (nreverse items))
-      (let* ((ws (plist-get node :workspace))
-             (ws-id (plist-get ws :id))
-             (entries (plist-get node :entries))
-             (folders (cons (list :id nil) (plist-get node :folders))))
-        (dolist (folder folders)
-          (let* ((fid (plist-get folder :id))
-                 (members (rsr/agent-sessions--folder-entries folder entries))
-                 (ordered (if rsr/agent-sessions-sort-by-activity
-                              members
-                            (rsr/agent-sessions--apply-manual-order
-                             (rsr/agent-sessions--folder-sessions-scope ws-id fid)
-                             #'rsr/agent-sessions--entry-order-key members))))
-            (dolist (entry ordered)
-              (let* ((session (plist-get entry :session))
-                     (key (rsr/agent-workspace--session-key session))
-                     (unread (if key
-                                 (rsr/agent-sessions--unread-of
-                                  (rsr/agent-attachments--owner 'session key))
-                               0)))
-                (push (list :entry entry
-                            :workspace ws
-                            :folder (and fid (plist-get folder :name))
-                            :unread unread)
-                      items)))))))))
-
-(defun rsr/agent-sessions--working-view-title (item)
-  "Return display title for working-view picker ITEM."
-  (let* ((entry (plist-get item :entry))
-         (session (plist-get entry :session))
-         (buf (plist-get session :buffer))
-         (raw (rsr/agent-sessions--row-title
-               (or (plist-get entry :title)
-                   (and (buffer-live-p buf) (buffer-name buf))
-                   (plist-get entry :id)
-                   "session"))))
-    (if (string-empty-p raw) "session" raw)))
-
-(defun rsr/agent-sessions--working-view-affix (candidate item on-screen)
-  "Affix CANDIDATE for working-view ITEM, marking buffers in ON-SCREEN."
-  (let* ((entry (plist-get item :entry))
-         (session (plist-get entry :session))
-         (status (plist-get session :status))
-         (buf (plist-get session :buffer))
-         (current-p (and (buffer-live-p buf) (memq buf on-screen)))
-         (folder (plist-get item :folder))
-         (agent-type (plist-get session :agent-type))
-         (unread (plist-get item :unread))
-         (status-face (pcase status
-                        ('needs-attention 'warning)
-                        ('error 'error)
-                        (_ (rsr/agent-sessions--status-face status))))
-         (markers (rsr/agent-sessions--workspace-markers
-                   (list :current current-p
-                         :attention (rsr/agent-sessions--attention-p status)
-                         :unread unread)
-                   'face)))
-    (list candidate
-          (propertize (concat (rsr/agent-sessions--status-glyph status) " ")
-                      'face status-face)
-          (concat
-           (when folder (propertize (concat "  " folder) 'face 'shadow))
-           (when agent-type
-             (propertize (concat "  " (format "%s" agent-type))
-                         'face 'rsr/agent-session-agent))
-           (when (eq status 'not-running)
-             (propertize "  stopped" 'face 'shadow))
-           (when (car markers)
-             (propertize (concat "  " (car markers))
-                         'face 'rsr/agent-session-on-screen-glyph))
-           (cdr markers)))))
-
-(defun rsr/agent-sessions--working-view-preview (item)
-  "Preview ITEM's live terminal pane behind the popup, or nothing if not live."
-  (when-let* ((entry (and (consp item) (plist-get item :entry)))
-              (buf (plist-get (plist-get entry :session) :buffer))
-              ((buffer-live-p buf)))
-    (rsr/agent-attachments--preview-in-window (selected-window) buf)))
-
-;;;###autoload
-(defun rsr/agent-sessions-working-view-pick ()
-  "Pick an agent or terminal from workspaces in the working view and jump to it."
-  (interactive)
-  (let* ((items (rsr/agent-sessions--working-view-entries))
-         (on-screen (rsr/agent-sessions--on-screen-buffers))
-         (choices (mapcar (lambda (item)
-                            (cons (rsr/agent-sessions--working-view-title item) item))
-                          items))
-         (picked
-          (rsr/agent-sessions--pick
-           "Working view › " choices 'agent-working-view
-           :ignore-case t
-           :group (lambda (item) (plist-get (plist-get item :workspace) :name))
-           :affix (lambda (candidate item)
-                    (rsr/agent-sessions--working-view-affix candidate item on-screen))
-           :preview (and choices
-                         (cons 'on-demand #'rsr/agent-sessions--working-view-preview)))))
-    (when picked
-      (let* ((entry (plist-get picked :entry))
-             (buf (plist-get (plist-get entry :session) :buffer)))
-        (cond ((plist-get entry :lost)
-               (message "Not running: R restarts it, k removes it"))
-              ((buffer-live-p buf)
-               (let ((display-buffer-overriding-action
-                      '(rsr/agent-sessions--display-buffer-here)))
-                 (rsr/agent-sessions--show-terminal buf nil t)))
-              (t (message "No live terminal.")))))))
 
 (provide 'agent-sessions-display)
 
