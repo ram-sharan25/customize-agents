@@ -1044,19 +1044,26 @@ A session row (or a terminal buffer) stores an `agent-session:' resume link for 
         (concat workspace " › " icon folder)
       workspace)))
 
+(defun rsr/agent-sessions--working-view-agent-kind (session)
+  "Return SESSION's provider, `agent' if unknown, or nil for a shell."
+  (or (unless (plist-get session :synthetic-terminal) (plist-get session :agent-type))
+      (and (plist-get session :agent-session-id) 'agent)))
+
 (defun rsr/agent-sessions--working-view-choice (item)
   "Give ITEM a visible title plus searchable workspace, folder and type text."
-  (let ((agent (plist-get (plist-get (plist-get item :entry) :session) :agent-type)))
+  (let ((agent (rsr/agent-sessions--working-view-agent-kind
+                (plist-get (plist-get item :entry) :session))))
     (cons (concat (rsr/agent-sessions--working-view-title item)
-                  (propertize (concat "  " (rsr/agent-sessions--working-view-group item)
-                                      "  " (or agent "terminal"))
+                  (propertize (format "  %s  %s" (rsr/agent-sessions--working-view-group item)
+                                      (or agent "terminal"))
                               'invisible t))
           item)))
 
 (defun rsr/agent-sessions--working-view-narrow-p (key item)
   "Whether ITEM remains when narrowing to KEY."
   (let ((folder (plist-get item :folder))
-        (agent (plist-get (plist-get (plist-get item :entry) :session) :agent-type)))
+        (agent (rsr/agent-sessions--working-view-agent-kind
+                (plist-get (plist-get item :entry) :session))))
     (pcase key
       (?w (not folder))
       (?f folder)
@@ -1072,7 +1079,8 @@ With LEGACY, keep the kill picker's status and folder annotations."
          (buf (plist-get session :buffer))
          (current-p (and (buffer-live-p buf) (memq buf on-screen)))
          (folder (plist-get item :folder))
-         (agent-type (plist-get session :agent-type))
+         (agent-type (if legacy (plist-get session :agent-type)
+                       (rsr/agent-sessions--working-view-agent-kind session)))
          (unread (plist-get item :unread))
          (status-face (cond ((and legacy (eq status 'needs-attention)) 'warning)
                             ((and legacy (eq status 'error)) 'error)
@@ -1106,7 +1114,7 @@ With LEGACY, keep the kill picker's status and folder annotations."
         (setq prefix (concat prefix
                              (if (string-empty-p icon)
                                  (concat (upcase (truncate-string-to-width
-                                                  (or agent-type "T") 1)) " ")
+                                                  (format "%s" (or agent-type "T")) 1)) " ")
                                (string-pad icon 2))))))
     (when row-face
       (setq candidate (rsr/agent-sessions--dress candidate row-face 'face)

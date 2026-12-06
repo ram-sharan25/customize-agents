@@ -547,6 +547,35 @@ knowing all four.  Agents A1 and A2 are in F."
                        (rsr/agent-sessions--working-view-group
                         '(:workspace (:name "W") :folder "F") icon)))))))
 
+(ert-deftest rsr/agent-jump-working-view-picker-distinguishes-lost-agents-and-terminals ()
+  (rsr/agent-jump-test--with-tree
+    (let ((db (rsr/agent-sessions--db))
+          (rsr/agent-sessions-icons nil)
+          rsr/agent-keel--lost)
+      (sqlite-execute db "INSERT INTO sessions (emacs_sid, agent_sid, agent_type,
+                                                worktree, opened_at)
+                           VALUES ('previous', 'known', 'pi', '/tmp', 1),
+                                  ('lost', 'known', NULL, '/tmp', 2)")
+      (setq rsr/agent-keel--lost
+            (list (rsr/agent-keel--lost-entry '(:id "lost")
+                                              (rsr/agent-keel--log-row-for "lost"))
+                  (rsr/agent-keel--lost-entry '(:id "unknown") '(:agent-sid "unknown"))))
+      (with-temp-buffer
+        (cl-letf (((symbol-function 'rsr/agent-sessions--foreground-command) (lambda (_) "zsh")))
+          (let* ((shell (rsr/agent-sessions--terminal-session (current-buffer)))
+                 (entries (append (rsr/agent-keel-lost-entries) (list (list :session shell)))))
+            (should (equal "pi" (plist-get (plist-get (car entries) :session) :agent-type)))
+            ;; The dashboard still sees the process name; only this picker treats it as a shell.
+            (should (equal "zsh" (plist-get shell :agent-type)))
+            (cl-loop for entry in entries for prefix in '(" P " " A " " T ")
+                     for is-agent in '(t t nil)
+                     for item = (list :entry entry :unread 0)
+                     do (should (rsr/agent-sessions--working-view-narrow-p (if is-agent ?s ?t) item))
+                     do (should-not (rsr/agent-sessions--working-view-narrow-p (if is-agent ?t ?s) item))
+                     do (should (string-suffix-p
+                                 prefix (nth 1 (rsr/agent-sessions--working-view-affix
+                                                "Title" item nil)))))))))))
+
 (ert-deftest rsr/agent-jump-working-view-picker-handles-empty-working-view ()
   (rsr/agent-jump-test--with-tree
     (rsr/agent-workspace--working-view-set w nil)

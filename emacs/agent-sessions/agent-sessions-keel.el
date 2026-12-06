@@ -1099,8 +1099,18 @@ never started, leaving the shell.  The changeover to schema 4 asks the same."
 
 (defun rsr/agent-keel--lost-entry (rec row)
   "The lost entry of record REC, whose last log row is ROW."
-  (let ((reason (plist-get row :close-reason))
-        (cwd (plist-get rec :cwd)))
+  (let* ((reason (plist-get row :close-reason))
+         (cwd (plist-get rec :cwd))
+         (sid (plist-get row :agent-sid))
+         (kind (rsr/agent-keel--log-kind sid reason))
+         (agent-type (or (plist-get row :agent-type)
+                         (when (eq kind 'agent)
+                           (caar (sqlite-select
+                                  (rsr/agent-sessions--db)
+                                  "SELECT agent_type FROM sessions
+                                    WHERE agent_sid = ? AND agent_type IS NOT NULL
+                                    ORDER BY id DESC LIMIT 1"
+                                  (list sid)))))))
     (list :owner-id (plist-get rec :owner-id)
           :id (plist-get rec :id)
           :group (plist-get rec :group)
@@ -1108,13 +1118,13 @@ never started, leaving the shell.  The changeover to schema 4 asks the same."
           :title (or (plist-get row :title) (plist-get rec :title)
                      (and cwd (file-name-nondirectory (directory-file-name cwd))))
           :instance (plist-get rec :instance)
-          :agent-type (plist-get row :agent-type)
-          :agent-sid (plist-get row :agent-sid)
+          :agent-type agent-type
+          :agent-sid sid
           :worktree (plist-get row :worktree)
           :repo (plist-get row :repo)
           :label (plist-get row :label)
           :close-reason reason
-          :kind (rsr/agent-keel--log-kind (plist-get row :agent-sid) reason))))
+          :kind kind)))
 
 (defun rsr/agent-keel--reconcile-records (listed-ids first-start)
   "Sort the records whose terminals the owner no longer lists.

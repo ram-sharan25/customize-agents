@@ -233,6 +233,7 @@ These fill in for vterm/eat buffers that have not (yet) fired an agent hook,
 so idle terminals still appear in the dashboard tree."
   (let ((info (rsr/agent-sessions--buffer-repo-info buf)))
     (list :buffer buf
+          :synthetic-terminal t
           :agent-session-id
           (buffer-local-value 'rsr/agent-session--resuming-session-id buf)
           ;; Whatever is running right now, agent or not; the backend name only
