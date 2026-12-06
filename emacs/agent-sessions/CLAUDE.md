@@ -6,12 +6,12 @@ code says *what* it does; this file records *why*, so the intent survives edits.
 ## Orientation (just enough to navigate)
 
 - `agent-sessions.el` — the entry: it requires the library packages, the
-  fifteen modules below in this order, the keel backend, its layouts and the
+  sixteen modules below in this order, the keel backend, its layouts and the
   spool, then binds the dashboard's keys and defines `rsr/agent-session-setup`,
   `rsr/agent-sessions-list` and `rsr/agent-sessions-reload`. The modules sit
   beside it, each requiring only the ones before it (an upward call is a
   `declare-function`); every `defvar`, `defcustom` and `defconst` is in the
-  base, apart from the db's and wiring's own:
+  base when needed across modules; module-specific options stay with their code:
   - `agent-sessions-base.el` — config and paths, identity and buffer-local
     variables, options, the status table, repo and worktree facts, and all data.
   - `agent-sessions-wiring.el` — hook wiring and `rsr/agent-sessions-install`.
@@ -22,6 +22,8 @@ code says *what* it does; this file records *why*, so the intent survives edits.
     detection, `--live-entries`, the terminal advice and primitives, the mail
     model.
   - `agent-sessions-store.el` — notes, manual order, folders, workflow states.
+  - `agent-sessions-picker.el` — the thin completion adapter, optional Consult
+    preview state and exact window restoration.
   - `agent-workspace.el` — the workspace store: workspaces, members (which
     workspace and folder an agent or terminal is in), the working view,
     saved screens, the current workspace, history by name.
@@ -1521,16 +1523,33 @@ collects the level and its descendants once. A kind find skips the inbox and
 opens a sole match directly, offers to attach when empty, or reads a match.
 `SPC` / `e` and `b` always read. `--select-row` groups Inbox first, then kinds
 in registry order, and uses a hash table from unique candidate strings to
-rows. Consult adds kind narrowing when available; otherwise the same metadata
-is served by `completing-read`. `C-c ^` and `C-c +` are local to the prompt so
-they work even with no candidates. Optional Embark actions receive the row
-via a candidate property, not by parsing a label. The category
-`agent-attachment` lets the user opt into Vertico-posframe without changing
-other prompts; the repo does not manage the popup.
+rows. Each group sorts stably by unread, then existing `attachments.visited_at`
+(stamped only by a real open); no schema addition was needed. `C-c ^` and `C-c +`
+are local to the breadcrumb prompt, even with no candidates. Optional Embark
+actions receive the row via a candidate property, not by parsing a label.
+`k`, `m`, and `l` are Embark multi-target actions; all editing is validated
+and written in a single SQLite transaction with one confirmation and refresh.
+
+**One completion layer.** `rsr/agent-sessions--pick` provides the same
+category, grouping, affixation and identity sorting to Consult and stock
+`completing-read`. Workspace switch (`agent-workspace`, accepts new names)
+and the sessionizer (`agent-sessionizer`, also groups known projects) share
+`rsr/agent-workspace--pick`. Workspace rows take unread and other markers
+from the dashboard summary; stable unread priority preserves `used_seq`
+order. The completion categories let the user opt into Vertico-posframe;
+the repo does not manage the popup.
+
+**Previews are not visits.** Consult state shows existing panes or temporary
+local file buffers. A workspace preview reads its saved state at most once
+per prompt and never calls the switch, arrival, or save code. The restoration
+binding spans the whole prompt so redisplay and timers cannot persist the
+preview. The state restores the original frame configuration before the real
+selection or on abort. `rsr/agent-sessions-picker-preview` can restrict it to
+attachments or turn it off.
 
 **History is a separate completion category.** `rsr/agent-attachments-history`
 uses `agent-attachment-history`: rows of ended workspaces with the selected
-name, newest workspace first within each kind. Embark `a` reattaches a row to
+name, with newest ended workspace breaking unread and visit-time ties. Embark `a` reattaches a row to
 the current workspace without removing the history row. `C-c D` asks before
 clearing the ended workspaces of that name, their folders and rows. The history
 picker omits actions that edit live attachments. `emacs-share history` is still

@@ -185,22 +185,24 @@ When DB is supplied, the surrounding transaction will invalidate caches."
     (unless db (rsr/agent-attachments--changed))
     count))
 
-(defun rsr/agent-attachments--dismiss (id)
-  "Delete inbox item ID, leaving the item on disk."
-  (prog1 (sqlite-execute (rsr/agent-sessions--db)
+(defun rsr/agent-attachments--dismiss (id &optional db)
+  "Delete inbox item ID, leaving the item on disk.
+When DB is supplied, the surrounding transaction will invalidate caches."
+  (prog1 (sqlite-execute (or db (rsr/agent-sessions--db))
                          "DELETE FROM attachments WHERE id = ? AND category = 'inbox'"
                          (list id))
-    (rsr/agent-attachments--changed)))
+    (unless db (rsr/agent-attachments--changed))))
 
-(defun rsr/agent-attachments--set (id column value)
-  "Set COLUMN on attachment ID to VALUE; only editable columns are allowed."
+(defun rsr/agent-attachments--set (id column value &optional db)
+  "Set editable COLUMN on attachment ID to VALUE.
+When DB is supplied, the surrounding transaction will invalidate caches."
   (unless (memq column '(kind label read_at visited_at))
     (error "Not an editable attachment column: %s" column))
-  (prog1 (sqlite-execute (rsr/agent-sessions--db)
+  (prog1 (sqlite-execute (or db (rsr/agent-sessions--db))
                          (format "UPDATE attachments SET %s = ?%s WHERE id = ?"
                                  column (if (eq column 'label) ", label_generated = 0" ""))
                          (list (if (eq column 'kind) (symbol-name value) value) id))
-    (rsr/agent-attachments--changed)))
+    (unless db (rsr/agent-attachments--changed))))
 
 (defun rsr/agent-attachments--touch (id)
   "Mark attachment ID as attached again just now (its `updated_at')."
@@ -339,13 +341,19 @@ has its destination category."
       (sqlite-execute db "DELETE FROM attachments WHERE id = ?" (list id)))
     result-id))
 
-(defun rsr/agent-attachments--move (id owner)
-  "Move attachment ID to OWNER, merging with an existing match if present."
+(defun rsr/agent-attachments--move-many (ids owner)
+  "Move attachment IDS to OWNER atomically, merging collisions."
   (let ((db (rsr/agent-sessions--db)))
     (with-sqlite-transaction db
-      (when-let ((row (rsr/agent-attachments--row-on-db db id)))
-        (rsr/agent-attachments--relocate db row owner (rsr/agent-attachments--require-workspace owner))))
+      (let ((workspace (rsr/agent-attachments--require-workspace owner)))
+        (dolist (id ids)
+          (when-let ((row (rsr/agent-attachments--row-on-db db id)))
+            (rsr/agent-attachments--relocate db row owner workspace)))))
     (rsr/agent-attachments--changed)))
+
+(defun rsr/agent-attachments--move (id owner)
+  "Move attachment ID to OWNER, merging with an existing match if present."
+  (rsr/agent-attachments--move-many (list id) owner))
 
 (defun rsr/agent-attachments--pass-up (session-key owner title &optional db)
   "Pass SESSION-KEY's rows up to OWNER, identified as coming from TITLE.
@@ -1481,6 +1489,9 @@ the same kind and target.  Derived rows are attachments, so none come with the
 (defvar embark-keymap-alist)
 (defvar embark-transformer-alist)
 (defvar embark-default-action-overrides)
+(defvar embark-multitarget-actions)
+(defvar embark-around-action-hooks)
+(defvar embark-confirm-act-all)
 
 (defconst rsr/agent-attachments--picker-groups
   (cons '(:kind inbox :key "b" :group "Inbox") rsr/agent-attachments-kinds))
@@ -1729,19 +1740,64 @@ when none match.  CATEGORY optionally limits rows to `attachment' or `inbox'."
     (rsr/agent-sessions--refresh-if-visible)
     t))
 
+(defvar rsr/agent-attachments--embark-batch nil
+  "Non-nil inside `embark-act-all'; `confirmed' if Embark has already asked.")
+
+(cl-defun rsr/agent-attachments--embark-batch-context (&rest args &key run orig-candidates &allow-other-keys)
+  "Recognize Embark's bulk invocation even for one filtered candidate."
+  (let ((rsr/agent-attachments--embark-batch
+         (and orig-candidates (if embark-confirm-act-all 'confirmed t))))
+    (apply run args)))
+
+(defun rsr/agent-attachments--editable-rows (target)
+  "Resolve one TARGET or a list of targets, rejecting non-editable rows."
+  (seq-uniq
+   (mapcar (lambda (item)
+             (let ((row (rsr/agent-attachments--editable-row item)))
+               (unless (plist-get row :id) (user-error "No stored attachment here"))
+               row))
+           (if (and (consp target) (not (keywordp (car target)))) target (list target)))
+   (lambda (left right) (eql (plist-get left :id) (plist-get right :id)))))
+
+(defun rsr/agent-attachments--edit-batch-p (rows)
+  (or rsr/agent-attachments--embark-batch (cdr rows)))
+
+(defun rsr/agent-attachments--confirm-edit (prompt)
+  (or (eq rsr/agent-attachments--embark-batch 'confirmed) (y-or-n-p prompt)))
+
+(defun rsr/agent-attachments--edit-rows (rows edit)
+  "Call EDIT with the database and each of ROWS in one transaction."
+  (let ((db (rsr/agent-sessions--db)))
+    (with-sqlite-transaction db
+      (dolist (row rows) (funcall edit db row))))
+  (rsr/agent-attachments--changed)
+  (rsr/agent-sessions--refresh-if-visible))
+
+(defun rsr/agent-attachments--inbox-p (row)
+  (eq (plist-get row :category) 'inbox))
+
 (defun rsr/agent-attachments-remove (target)
-  "Remove attachment TARGET, after asking; dismiss an inbox item instead.
-The thing it points at is untouched."
-  (let* ((row (rsr/agent-attachments--editable-row target))
-         (inbox (eq (plist-get row :category) 'inbox)))
-    (when (y-or-n-p (format "%s %s from %s? " (if inbox "Dismiss" "Remove")
-                            (rsr/agent-attachments--row-title row)
-                            (rsr/agent-attachments--owner-description
-                             (rsr/agent-attachments--row-owner row))))
-      (if inbox
-          (rsr/agent-attachments--dismiss (plist-get row :id))
-        (rsr/agent-attachments--detach (plist-get row :id)))
-      (rsr/agent-sessions--refresh-if-visible))))
+  "Remove one or several attachment targets, after asking once.
+Inbox items are dismissed.  Nothing a row points at is touched."
+  (let* ((rows (rsr/agent-attachments--editable-rows target))
+         (row (car rows))
+         (prompt
+          (if (rsr/agent-attachments--edit-batch-p rows)
+              (let ((count (length rows)))
+                (cond ((seq-every-p #'rsr/agent-attachments--inbox-p rows)
+                       (format "Dismiss %d inbox item%s? " count (if (= count 1) "" "s")))
+                      ((seq-some #'rsr/agent-attachments--inbox-p rows)
+                       (format "Remove %d attachments and inbox items? " count))
+                      (t (format "Remove %d attachment%s? " count (if (= count 1) "" "s")))))
+            (format "%s %s from %s? " (if (rsr/agent-attachments--inbox-p row) "Dismiss" "Remove")
+                    (rsr/agent-attachments--row-title row)
+                    (rsr/agent-attachments--owner-description (rsr/agent-attachments--row-owner row))))))
+    (when (rsr/agent-attachments--confirm-edit prompt)
+      (rsr/agent-attachments--edit-rows
+       rows (lambda (db row)
+              (funcall (if (rsr/agent-attachments--inbox-p row)
+                           #'rsr/agent-attachments--dismiss #'rsr/agent-attachments--detach)
+                       (plist-get row :id) db))))))
 
 (defun rsr/agent-attachments-list-bring-in (target)
   "Bring inbox item TARGET in, asking which agent should read it if needed."
@@ -1751,10 +1807,15 @@ The thing it points at is untouched."
     (rsr/agent-sessions--refresh-if-visible)))
 
 (defun rsr/agent-attachments-relabel (target)
-  "Change the label of attachment TARGET."
-  (let* ((row (rsr/agent-attachments--editable-row target))
-         (label (string-trim (read-string "Label: " (plist-get row :label)))))
-    (rsr/agent-attachments--set (plist-get row :id) 'label (unless (string-empty-p label) label))))
+  "Set one label on attachment TARGET or all targets in a batch."
+  (let* ((rows (rsr/agent-attachments--editable-rows target))
+         (batch (rsr/agent-attachments--edit-batch-p rows)))
+    (when (or (not batch) (rsr/agent-attachments--confirm-edit (format "Relabel %d attachments? " (length rows))))
+      (let ((label (string-trim (read-string "Label: " (unless batch (plist-get (car rows) :label))))))
+        (rsr/agent-attachments--edit-rows
+         rows (lambda (db row)
+                (rsr/agent-attachments--set (plist-get row :id) 'label
+                                            (unless (string-empty-p label) label) db)))))))
 
 (defun rsr/agent-attachments-rekind (target)
   "Change the kind of attachment TARGET."
@@ -1766,11 +1827,13 @@ The thing it points at is untouched."
     (rsr/agent-attachments--set (plist-get row :id) 'kind (cdr (assoc choice labels)))))
 
 (defun rsr/agent-attachments-move-row (target)
-  "Move attachment TARGET to another workspace, folder or agent."
-  (let* ((row (rsr/agent-attachments--editable-row target))
-         (owner (rsr/agent-attachments--read-owner (rsr/agent-attachments--row-owner row))))
-    (rsr/agent-attachments--move (plist-get row :id) owner)
-    (rsr/agent-sessions--refresh-if-visible)))
+  "Move attachment TARGET or a batch to one workspace, folder or agent."
+  (let* ((rows (rsr/agent-attachments--editable-rows target))
+         (batch (rsr/agent-attachments--edit-batch-p rows)))
+    (when (or (not batch) (rsr/agent-attachments--confirm-edit (format "Move %d attachments? " (length rows))))
+      (when-let ((owner (rsr/agent-attachments--read-owner (rsr/agent-attachments--row-owner (car rows)))))
+        (rsr/agent-attachments--move-many (mapcar (lambda (row) (plist-get row :id)) rows) owner)
+        (rsr/agent-sessions--refresh-if-visible)))))
 
 (defun rsr/agent-attachments-copy-target (target)
   "Copy the stored target of attachment TARGET to the kill ring."
@@ -1804,7 +1867,11 @@ Embark passes the string directly to non-interactive action functions."
                   (agent-attachment-history . rsr/agent-attachments-history-action-map)))
     (setf (alist-get (car pair) embark-keymap-alist) (cdr pair)
           (alist-get (car pair) embark-transformer-alist) #'rsr/agent-attachments--embark-target
-          (alist-get (car pair) embark-default-action-overrides) #'rsr/agent-attachments-visit)))
+          (alist-get (car pair) embark-default-action-overrides) #'rsr/agent-attachments-visit))
+  (dolist (action '(rsr/agent-attachments-remove rsr/agent-attachments-move-row rsr/agent-attachments-relabel))
+    (add-to-list 'embark-multitarget-actions action)
+    (cl-pushnew #'rsr/agent-attachments--embark-batch-context
+                (alist-get action embark-around-action-hooks))))
 
 ;;;; The submission diff
 

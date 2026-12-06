@@ -4,7 +4,7 @@
 
 Workspaces replace repository grouping, and a single attachments core replaces the separate shared-file, shared-link, and registered-folder stores. Previously, =agent-sessions.el= was a single ~8,900-line file, sessions were grouped by git repository, and attachments were split across four stores and five commands; now:
 
-- =agent-sessions.el= loads =rsr/agent-sessions--backend-modules= (=agent-sessions-spool=, =agent-sessions-keel=, =agent-sessions-keel-layout=) and =rsr/agent-sessions--modules= (15 modules in load order). Use =M-x rsr/agent-sessions-reload= to reload all already-provided modules in order.
+- =agent-sessions.el= loads =rsr/agent-sessions--backend-modules= (=agent-sessions-spool=, =agent-sessions-keel=, =agent-sessions-keel-layout=) and =rsr/agent-sessions--modules= (16 modules in load order). Use =M-x rsr/agent-sessions-reload= to reload all already-provided modules in order.
 - A *workspace* (=agent-workspace.el=) is a named container (like a tmux session) that can hold zero, one, or several repositories, and every attach, list, jump, edit, and inbox action goes through one unified store (=agent-attachments.el=).
 
 * The model
@@ -37,7 +37,7 @@ The hierarchy is:
 - *Pass-up*: when you close a member while its workspace still lives, =rsr/agent-attachments--pass-up= passes its attachments and inbox items up to its folder (or to the workspace if it was in no folder), labelled =from <title>: ...=, with unread items kept unread. Dismissed inbox items are gone and not passed up.
 - *Ending a workspace*: when the last member row of a workspace is removed, =rsr/agent-workspace--end-in-db= ends the workspace. Its folders and all attachments at every level move to that workspace's *history* (keyed by workspace name; nothing on disk is touched).
   - =rsr/agent-workspace--after-end=: if the ended workspace was current and others are alive, you land in the most recently used live workspace on its saved screen.
-  - If no workspace is left alive, you are in no workspace: Emacs stays as it is and the mode line shows = [no workspace]= (=rsr/agent-workspace-mode-line=). Calling a workspace command (=rsr/agent-workspace--require-current=) prompts =No workspace. Create: = via =rsr/agent-workspace-switch=.
+  - If no workspace is left alive, you are in no workspace: Emacs stays as it is and the mode line shows = [no workspace]= (=rsr/agent-workspace-mode-line=). Calling a workspace command (=rsr/agent-workspace--require-current=) opens =workspace (current: none) ›= via =rsr/agent-workspace-switch=; type a name to create one.
 - *History*: starting a workspace again with the same name or repository gives a fresh workspace with no folders and no hand-made attachments. =rsr/agent-workspace--history= and =rsr/agent-workspace--history-clear= back workspace history in the store; =C-c s h= lists that history (see below) and =emacs-share history= prints it for an agent.
 
 * The two views, alerts, and saved screens
@@ -101,7 +101,7 @@ Workspace heading markers (=rsr/agent-sessions--insert-workspace=): =● = on th
 
 ** Attachment picker
 
-=RET= opens, =C-g= cancels, =C-c ^= goes up an owner level, and =C-c += attaches something at this level. With Consult, type a kind letter and then =SPC= to narrow (e.g. =w SPC= for worktrees, =b SPC= for Inbox); =DEL= on empty input widens. Without Consult, the same candidates go through ordinary =completing-read=.
+=RET= opens, =C-g= cancels, =C-c ^= goes up an owner level, and =C-c += attaches something at this level. The prompt shows the level path (workspace › folder › member ›), and each group orders unread first, then most recently opened. With Consult, type a kind letter and then =SPC= to narrow (e.g. =w SPC= for worktrees, =b SPC= for Inbox); =DEL= on empty input widens. Without Consult, the same candidates go through ordinary =completing-read=.
 
 Use Embark (=C-.= if bound to =embark-act=) on a candidate:
 
@@ -114,19 +114,28 @@ Use Embark (=C-.= if bound to =embark-act=) on a candidate:
 | =w= | Copy the stored target |
 | ~=~ | Diff the latest two submitted versions; =C-u= before the action chooses a version or a chain of diffs |
 
-Derived repository and member rows cannot be edited. In history (=C-c s h=), Embark =a= attaches the item again, =w= copies, and ~=~ diffs. =C-c D= clears history for the name after asking. History candidates show their former owner and the date the workspace ended; =emacs-share history= also lists empty historical folders.
+Use =embark-act-all= (=C-. A= with Embark's default action map) then =k=, =m=, or =l= to remove, move, or relabel all filtered matches with one confirmation. A move asks for one destination; relabel applies one label to the batch. Derived repository and member rows cannot be edited, so narrow the matches to stored rows first.
+
+In history (=C-c s h=), the prompt shows =NAME (history) ›=. Embark =a= attaches the item again, =w= copies, and ~=~ diffs. =C-c D= clears history for the name after asking. History candidates show their former owner and the date the workspace ended; =emacs-share history= also lists empty historical folders.
+
+** Workspace switch and sessionizer pickers
+
+=C-c s s= / =C-b s= shows =workspace (current: NAME) ›=, grouped under /Live workspaces/. You can still type a new name to create a workspace. =C-b f= groups live workspaces separately from /Projects/. Live rows show the workspace home, member count, current (=●=), working view (=[view]=), attention (=!=), and unread inbox (=✉N=) markers. Workspaces with unread mail come first, followed by most recently used order.
+
+With Consult loaded, scrolling over a workspace temporarily shows its saved screen on the originating frame. Confirming makes the switch; quitting restores the original windows without changing which workspace is current or saving the preview. Attachment previews show local files and directories in another window, and already-running agents or shells behind the prompt. They do not start agents or open web links. =rsr/agent-sessions-picker-preview= defaults to =t=; use =attachments-only= for only attachment previews or =nil= for none. Consult's preview keys and delays can be customized as usual.
 
 *** Optional Vertico popup
 
-The picker supplies the standard categories =agent-attachment= and =agent-attachment-history=. If you use Vertico, install =vertico-posframe= and configure only those categories:
+The four completion categories below work with ordinary Emacs completion. If you use Vertico, install =vertico-posframe= and opt just these pickers into a popup:
 
 #+begin_src emacs-lisp
 (with-eval-after-load 'vertico
   (require 'vertico-multiform)
   (setq vertico-posframe-vertico-multiform-key nil) ; no toggle in other prompts
   (require 'vertico-posframe)
-  (setf (alist-get 'agent-attachment vertico-multiform-categories) '(posframe)
-        (alist-get 'agent-attachment-history vertico-multiform-categories) '(posframe))
+  (dolist (category '(agent-attachment agent-attachment-history
+                      agent-workspace agent-sessionizer))
+    (setf (alist-get category vertico-multiform-categories) '(posframe)))
   (vertico-multiform-mode 1))
 #+end_src
 

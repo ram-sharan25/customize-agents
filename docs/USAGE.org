@@ -92,7 +92,9 @@ Outside the dashboard: =C-c i l= shows the agent you viewed before this one (aga
 
 =C-c s SPC= picks from everything attached at this level and below. Inbox comes first, then Worktrees, Agents, Terminals, Plans, Codebases, Issues, Pull requests, Notes, Agenda, Files, and Other. A workspace's home checkout and linked worktrees show as =(repository)=, and agents and shells that belong to the level as =(member)=. These derived rows cannot be edited. Missing targets are marked =(missing)= and new inbox items show =unread=.
 
-=RET= opens the candidate and =C-g= cancels. =C-c ^= goes up one level (agent to folder to workspace) and =C-c += attaches something here. With Consult, a kind letter followed by =SPC= narrows the picker (for example =p SPC= for plans, =b SPC= for Inbox); =DEL= on empty input widens. See [[file:WORKSPACES.org::*Optional Vertico popup][Optional Vertico popup]] to show these prompts in a centred popup.
+The prompt shows your location, for example =my-workspace › tests › my-agent ›=. =RET= opens the candidate and =C-g= cancels. =C-c ^= goes up one owner level and updates the path; =C-c += attaches something here. Each group puts unread items first, then the most recently opened.
+
+With Consult, scrolling previews a local file or directory in another window, or shows a live pane behind the picker. Previewing never starts a terminal or marks an inbox item read. A kind letter followed by =SPC= narrows the picker (for example =p SPC= for plans, =b SPC= for Inbox); =DEL= on empty input widens. See [[file:WORKSPACES.org::*Optional Vertico popup][Optional Vertico popup]] to show these prompts in a centred popup.
 
 With Embark, press =C-.= (or your binding for =embark-act=) on a candidate:
 
@@ -105,9 +107,11 @@ With Embark, press =C-.= (or your binding for =embark-act=) on a candidate:
 | =w= | Copy the target. |
 | ~=~ | Diff the latest two submitted versions (no git needed) and mark the item read when the diff opens. Press =C-u= before the action key to choose a version or diff each version against the next. |
 
+For an entire filtered list, use =M-x embark-act-all= (or =C-. A=), then =k= to remove, =m= to move to one owner, or =l= to apply one label. You confirm once for the batch; narrow to stored attachments or inbox items first, since derived rows cannot be changed.
+
 * Workspace history
 
-When a workspace ends, its folders and attachments become history for that name; a new workspace of the same name starts empty. =C-c s h= opens the history picker. Candidates are grouped by kind, newest ended workspace first within each group, and show their former owner and end date. =RET= opens; Embark =a= attaches the item to the current workspace again (leaving history intact), =w= copies, and ~=~ diffs. =C-c D= clears history for this name after asking; live workspaces are untouched. =emacs-share history= prints the history for an agent, including empty folders.
+When a workspace ends, its folders and attachments become history for that name; a new workspace of the same name starts empty. =C-c s h= opens the =NAME (history) ›= picker. Candidates show their former owner and end date. Within each kind, unread and recently opened rows come first; remaining ties follow newest ended workspace first. =RET= opens; Embark =a= attaches the item to the current workspace again (leaving history intact), =w= copies, and ~=~ diffs. =C-c D= clears history for this name after asking; live workspaces are untouched. =emacs-share history= prints the history for an agent, including empty folders.
 
 * Panes and the =C-b= keys
 
@@ -182,6 +186,8 @@ still brings its split set.
 - =C-b s= switches workspace: pick a live workspace by name and its screen comes back, or type a new name to make one (with a shell in it).
 - =C-b f=, the sessionizer, lists the live workspaces by name, then Magit's repositories (=magit-repository-directories=, scanned to their configured depth) and Projectile's known projects (only if Projectile is already loaded); it does not search the whole disk.  A workspace is switched to; a project is that repository's workspace, made when there is none, named after the repository, with a shell in it.  A project outside git is refused.
 - On the dashboard, =RET= on any row jumps there; =RET= on a workspace heading switches to it.
+
+The switch prompt names the current workspace. Live choices show home, member count, and the same current (=●=), working-view (=[view]=), attention (=!=), and inbox (=✉N=) markers as the dashboard. Unread workspaces come first, then most recently used. With Consult loaded, scrolling previews a live workspace's saved screen; =C-g= restores your original windows without switching. Set =rsr/agent-sessions-picker-preview= to =attachments-only= for just attachment previews, or =nil= for none.
 
 * The =C-c s= keys
 

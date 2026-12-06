@@ -36,6 +36,7 @@
 (declare-function rsr/agent-workspace--live "agent-workspace" ())
 (declare-function rsr/agent-workspace--pick "agent-workspace" (prompt category live &optional projects default))
 (defvar rsr/agent-workspace--landing-override)
+(defvar rsr/agent-workspace--restoring)
 (defvar rsr/agent-workspace-current nil)
 (defvar rsr/agent-workspace--replace-key nil)
 (declare-function ghostel "ghostel")
@@ -134,9 +135,10 @@ combination of its own, never joined to ROOT's parent's."
 
 (defun rsr/agent-keel--note-selected (frame)
   "Record the pane FRAME's selected window shows as its group's last used."
-  (let ((buf (window-buffer (frame-selected-window frame))))
-    (when (rsr/agent-keel-pane-p buf)
-      (rsr/agent-keel--note-used buf))))
+  (unless (bound-and-true-p rsr/agent-workspace--restoring)
+    (let ((buf (window-buffer (frame-selected-window frame))))
+      (when (rsr/agent-keel-pane-p buf)
+        (rsr/agent-keel--note-used buf)))))
 
 (add-hook 'window-selection-change-functions #'rsr/agent-keel--note-selected)
 
@@ -269,14 +271,18 @@ plain Emacs scattered, is not saved."
 (defun rsr/agent-keel--layout-save-now ()
   "Save the layout; the end of the debounce."
   (setq rsr/agent-keel--layout-timer nil)
-  (condition-case err
-      (progn (rsr/agent-keel--record-cwds)
-             (rsr/agent-keel-save-layout))
-    (error (message "keel: saving the layout failed: %s" (error-message-string err)))))
+  (if (bound-and-true-p rsr/agent-workspace--restoring)
+      ;; Keep a preexisting save pending, but never capture a transient preview.
+      (setq rsr/agent-keel--layout-timer (run-at-time 1 nil #'rsr/agent-keel--layout-save-now))
+    (condition-case err
+        (progn (rsr/agent-keel--record-cwds)
+               (rsr/agent-keel-save-layout))
+      (error (message "keel: saving the layout failed: %s" (error-message-string err))))))
 
 (defun rsr/agent-keel--layout-changed (&rest _)
   "Save the layout a second from now, once, when a set's member is on screen."
-  (when (and (not rsr/agent-keel--layout-timer)
+  (when (and (not (bound-and-true-p rsr/agent-workspace--restoring))
+             (not rsr/agent-keel--layout-timer)
              (rsr/agent-keel--sets-on-screen))
     (setq rsr/agent-keel--layout-timer
           (run-at-time 1 nil #'rsr/agent-keel--layout-save-now))))
