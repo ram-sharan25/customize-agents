@@ -1258,14 +1258,22 @@ replaced counts when it still reaches the same buffer."
 (defun rsr/agent-orchestration--last-mail-type (id session)
   "The type of the last message the terminal ID (SESSION) sent, or nil.
 Read from the mail record under both identities the sender could have been
-filed under: its agent session id and its terminal id."
-  (caar (sqlite-select
-         (rsr/agent-sessions--db)
-         "SELECT type FROM mail
-           WHERE (from_kind = 'terminal' AND from_key = ?)
-              OR (from_kind = 'session' AND from_key = ?)
-           ORDER BY sent_at DESC, rowid DESC LIMIT 1"
-         (list id (or (plist-get session :agent-session-id) "")))))
+filed under: its agent session id and its terminal id.  Only mail sent since
+the terminal began counts: a revived worker carries the conversation's id, and
+a `done' an earlier terminal of it sent is not this one's."
+  (let ((buf (plist-get session :buffer)))
+    (caar (sqlite-select
+           (rsr/agent-sessions--db)
+           "SELECT type FROM mail
+             WHERE ((from_kind = 'terminal' AND from_key = ?)
+                 OR (from_kind = 'session' AND from_key = ?))
+               AND sent_at >= ?
+             ORDER BY sent_at DESC, rowid DESC LIMIT 1"
+           (list id (or (plist-get session :agent-session-id) "")
+                 (if-let* (((buffer-live-p buf))
+                           (born (buffer-local-value 'rsr/agent-session--created-at buf)))
+                     (truncate (float-time born))
+                   0))))))
 
 (defun rsr/agent-orchestration--worktree-dirty-p (session)
   "Non-nil when SESSION's worktree has uncommitted or untracked changes.

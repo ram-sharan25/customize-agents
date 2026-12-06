@@ -679,7 +679,9 @@ its edits are the one thing nothing can bring back; a clean tree or a `done` is
 enough for an explicit kill, and `--done` asks for both. "Sent `done`" is the
 type of the last mail *from* the worker in the mail record (so a `done` followed
 by a status is not done), read under both identities the sender could have been
-filed under. A terminal that is not a worker of the caller (the user's own
+filed under, and only mail sent since the terminal began: a revived worker has
+the conversation's id, so a `done` the terminal before it sent would otherwise
+read as its own and let a kill take the revived worker at its first minute. A terminal that is not a worker of the caller (the user's own
 shells, another coordinator's worker) needs `--force`, and the caller's own
 terminal is refused even then: its reply would never be read. "A worker of the
 caller" is the buffer-local coordinator tag spawn and revival set, compared by

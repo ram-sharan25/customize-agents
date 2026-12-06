@@ -3440,5 +3440,36 @@ lost with an earlier owner (`gone') and a pane still being made stay."
       (should (buffer-live-p lost))
       (should-not (rsr/agent-keel-test--kills)))))
 
+;;; A worker revived after it reported done
+
+(ert-deftest rsr/agent-orchestration-kill-ignores-a-done-from-before-a-revival ()
+  "A `done' filed under the conversation's id by an earlier terminal is not the
+revived worker's: it has sent nothing since it started."
+  (rsr/agent-kill-test--with-run
+    (let* ((wt (rsr/agent-kill-test--git-dir dir "w1"))
+           (first (rsr/agent-kill-test--worker coord wt)))
+      (rsr/agent-keel-test--hook first "SessionStart" "durable-sid")
+      (rsr/agent-kill-test--report first coord "done")
+      (should (string-prefix-p "Killed" (rsr/agent-orchestration-kill coord first nil)))
+      ;; Long enough ago to precede the terminal that revives the conversation.
+      (sqlite-execute (rsr/agent-sessions--db)
+                      "UPDATE mail SET sent_at = sent_at - 100")
+      (let* ((second (rsr/agent-kill-test--worker coord wt))
+             (buf (gethash second rsr/agent-session-id->buffer)))
+        (rsr/agent-keel-test--hook second "SessionStart" "durable-sid")
+        (rsr/agent-kill-test--dirty wt)
+        (let ((out (rsr/agent-orchestration-kill coord second nil)))
+          (should (string-prefix-p "Refusing" out))
+          (should (string-match-p "not sent done" out)))
+        (should (buffer-live-p buf))
+        ;; --done reads the same record.
+        (should (string-match-p "^skipped .*not sent done"
+                                (rsr/agent-orchestration-kill-done coord)))
+        (should (buffer-live-p buf))
+        ;; Its own done counts.
+        (rsr/agent-kill-test--report second coord "done")
+        (should (string-prefix-p "Killed" (rsr/agent-orchestration-kill coord second nil)))
+        (should-not (buffer-live-p buf))))))
+
 (provide 'agent-sessions-keel-test)
 ;;; agent-sessions-keel-test.el ends here

@@ -372,7 +372,8 @@ ends with its last row). `ADDRESS` is read as `send --to` reads it.
 - `--done` ends every worker of yours whose last mail was `done` and whose
   worktree is clean, and prints each worker it killed and each it skipped, with
   the reason. A worker that reported `done` and then sent more mail is not done
-  until it says so again. Run it after you have read the reports, not before: a
+  until it says so again, and a revived worker has sent no `done` until it sends
+  one of its own. Run it after you have read the reports, not before: a
   worker is gone once killed, and a revived one comes back with only its
   conversation.
 - Workers sharing a worktree share its dirt: a co-tenant's unfinished edits make
