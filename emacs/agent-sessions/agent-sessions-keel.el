@@ -24,6 +24,7 @@
 (declare-function ghostel-fit-window "ghostel")
 (declare-function ghostel--commit-frame "ghostel")
 (declare-function rsr/agent-sessions-end-terminal "agent-sessions-commands" (buf))
+(declare-function rsr/agent-sessions--resolve-resume-dir "agent-sessions-commands")
 (declare-function rsr/agent-sessions--emacsclient "agent-sessions-hooks")
 (declare-function rsr/agent-sessions--refresh-if-visible "agent-sessions-base")
 (declare-function rsr/agent-sessions--terminal-environment "agent-sessions-base")
@@ -1238,12 +1239,21 @@ was started."
                     :worktree wt
                     :title (plist-get lost :title)
                     :label (plist-get lost :label)
-                    :repo (plist-get lost :repo))))
+                    :repo (plist-get lost :repo)))
+         (res (when (and (eq kind 'agent)
+                         (not (rsr/agent-sessions--never-saved-p row)))
+                (rsr/agent-sessions--resolve-resume-dir
+                 wt (plist-get lost :agent-sid)
+                 (plist-get lost :repo) (plist-get lost :title) t)))
+         (missing-reason (cdr res)))
+    (when (car res)
+      (setq wt (car res))
+      (plist-put row :worktree wt))
     (cond
-     ((and (eq kind 'agent) (not (and wt (file-directory-p wt))))
-      (cons nil (format "worktree is gone: %s" wt)))
      ((and (eq kind 'agent) (rsr/agent-sessions--never-saved-p row))
       (cons nil "nothing to resume: never used"))
+     (missing-reason
+      (cons nil missing-reason))
      (t
       (let* ((cwd (plist-get lost :cwd))
              (group (plist-get lost :group))

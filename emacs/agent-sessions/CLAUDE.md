@@ -138,7 +138,11 @@ nothing. `R` on a not-running row restarts it through
 `rsr/agent-keel--restore-job`; on a folder heading or a workspace heading it
 restarts every not-running row under it, two seconds apart; elsewhere it is the
 picker, and picking a session that already has a row is the same act. A shell
-whose directory is gone restarts in its checkout, `k` on a row whose restart is
+whose directory is gone restarts in its checkout; an agent whose worktree is
+gone (`R`, the restore picker, or `rsr/agent-session-start`) offers via
+`y-or-n-p` to resume in the recorded repository's main checkout (resolved via
+`rsr/agent-sessions--checkout`) while keeping its workspace membership, or
+reports in one message when no main checkout exists. `k` on a row whose restart is
 pending cancels it, and `C-x k` on a dead pane keeps its row.
 
 One store, not three files, because the log forced the issue: it is

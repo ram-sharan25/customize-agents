@@ -166,15 +166,15 @@ A resumed session is given `rsr/agent-sessions--restore-prompt' when set."
       (rsr/agent-sessions--restore-title live row)
       (rsr/agent-sessions--show-terminal live)
       (message "That session is already open."))
-     ((not (file-directory-p wt))
-      (message "Worktree is gone: %s" wt))
      ((rsr/agent-sessions--never-saved-p row)
       (message "Nothing to resume: that %s session was never used."
                (plist-get row :agent-type)))
      (t
-      (rsr/agent-sessions--restore-title
-       (rsr/agent-session-start wt type sid rsr/agent-sessions--restore-prompt)
-       row)))))
+      (when-let* ((dir (rsr/agent-sessions--resolve-resume-dir
+                        wt sid (plist-get row :repo) (plist-get row :title))))
+        (rsr/agent-sessions--restore-title
+         (rsr/agent-session-start dir type sid rsr/agent-sessions--restore-prompt)
+         row))))))
 
 (defun rsr/agent-sessions-restore-filter-repo ()
   "Leave the `R' picker to narrow it to one repo, or to widen it again."

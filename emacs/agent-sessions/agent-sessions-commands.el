@@ -826,21 +826,86 @@ buffer."
                      "")))
       buf)))
 
+(defun rsr/agent-sessions--main-checkout-for (&optional session-id repo)
+  "Return (:main DIR :title TITLE) for SESSION-ID or REPO.
+Resolves REPO (or the recorded repo / workspace home for SESSION-ID)
+through `rsr/agent-sessions--checkout' so a linked worktree resolves to its
+main checkout, and returns :main only if that directory still exists."
+  (let* ((row (and session-id
+                   (ignore-errors
+                     (car (sqlite-select
+                           (rsr/agent-sessions--db)
+                           "SELECT repo, title FROM sessions
+                             WHERE agent_sid = ? ORDER BY id DESC LIMIT 1"
+                           (list session-id))))))
+         (ws-home (and session-id
+                       (fboundp 'rsr/agent-workspace--member)
+                       (when-let* ((member (rsr/agent-workspace--member session-id))
+                                   (ws (rsr/agent-workspace--get
+                                        (plist-get member :workspace-id))))
+                         (plist-get ws :home))))
+         (main (seq-some
+                (lambda (dir)
+                  (when (and dir (file-directory-p dir))
+                    (when-let* ((m (nth 3 (rsr/agent-sessions--checkout dir)))
+                                ((file-directory-p m)))
+                      m)))
+                (list repo (car row) ws-home))))
+    (list :main main :title (cadr row))))
+
+(defun rsr/agent-sessions--resolve-resume-dir (worktree-path &optional session-id repo title return-reason)
+  "Resolve the directory for resuming a session in WORKTREE-PATH.
+When WORKTREE-PATH exists, return it.  Otherwise look up the main checkout
+for SESSION-ID / REPO and ask once with `y-or-n-p' to resume there, naming
+TITLE when non-nil: return the main checkout on yes, or nil on no or when
+no main checkout exists (emitting a message in the latter case).
+
+When RETURN-REASON is non-nil, emit no message and return (DIR . nil) on
+success or (nil . REASON) on failure."
+  (let* ((exists (and worktree-path (file-directory-p worktree-path)))
+         (found (unless exists
+                  (rsr/agent-sessions--main-checkout-for session-id repo)))
+         (main (plist-get found :main))
+         (label (and found
+                     (or (and title (not (string-empty-p title)) title)
+                         (and (plist-get found :title)
+                              (not (string-empty-p (plist-get found :title)))
+                              (plist-get found :title))
+                         session-id
+                         "session")))
+         (outcome
+          (cond
+           (exists (cons worktree-path nil))
+           ((not main)
+            (let ((msg (format "Worktree is gone and no main checkout found: %s"
+                               worktree-path)))
+              (unless return-reason (message "%s" msg))
+              (cons nil msg)))
+           ((y-or-n-p (format "%s is gone. Resume %s in %s?"
+                              worktree-path label main))
+            (cons main nil))
+           (t
+            (cons nil (format "worktree is gone: %s" worktree-path))))))
+    (if return-reason outcome (car outcome))))
+
 ;;;###autoload
 (defun rsr/agent-session-start (worktree-path agent-type session-id
                                              &optional initial-prompt)
   "Open a vterm in WORKTREE-PATH and resume AGENT-TYPE's SESSION-ID.
 AGENT-TYPE is a symbol such as `claude' or `codex'.  This is the target of
 the `elisp:' links produced by `org-store-link' on a session row.  When
-INITIAL-PROMPT is non-nil, submit it as the resumed session's first prompt."
-  (let* ((rsr/agent-workspace--resume-key session-id)
-         (buf (rsr/agent-session--spawn
-               worktree-path agent-type session-id
-               rsr/agent-session-resume-commands nil initial-prompt)))
-    (when (buffer-live-p buf)
-      (with-current-buffer buf
-        (setq-local rsr/agent-session--resuming-session-id session-id)))
-    buf))
+INITIAL-PROMPT is non-nil, submit it as the resumed session's first prompt.
+When WORKTREE-PATH no longer exists, offer to resume in the recorded
+repository's main checkout instead."
+  (when-let* ((dir (rsr/agent-sessions--resolve-resume-dir worktree-path session-id)))
+    (let* ((rsr/agent-workspace--resume-key session-id)
+           (buf (rsr/agent-session--spawn
+                 dir agent-type session-id
+                 rsr/agent-session-resume-commands nil initial-prompt)))
+      (when (buffer-live-p buf)
+        (with-current-buffer buf
+          (setq-local rsr/agent-session--resuming-session-id session-id)))
+      buf)))
 
 (defun rsr/agent-sessions--buffer-for-agent-session (session-id)
   "Return the live buffer running the agent session SESSION-ID, or nil.
