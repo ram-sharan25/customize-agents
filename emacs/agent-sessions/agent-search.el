@@ -14,15 +14,15 @@
 (defface rsr/agent-search-chip '((t :inherit warning :foreground "DarkGoldenrod2"))
   "A settled filter in the search line.")
 
-(defconst rsr/agent-search--filters
+(defconst rsr/agent-search--filter-keys
   (append (mapcar (lambda (k) (cons (plist-get k :kind) (plist-get k :key)))
                   rsr/agent-attachments-kinds)
           '((inbox . "b") (unread . "u") (here . "."))))
 
 (defun rsr/agent-search--filter (word)
   "Resolve WORD without its @, giving one-letter keys precedence."
-  (car (if (= (length word) 1) (rassoc word rsr/agent-search--filters)
-         (assq (intern-soft word) rsr/agent-search--filters))))
+  (car (if (= (length word) 1) (rassoc word rsr/agent-search--filter-keys)
+         (assq (intern-soft word) rsr/agent-search--filter-keys))))
 
 (cl-defstruct (rsr/agent-search--input (:conc-name rsr/agent-search--))
   path filters field base pieces)
@@ -32,7 +32,7 @@
 PIECES are (TYPE START END), offsets used by the structural editor."
   (save-match-data
     (let ((pos 0) path filters pieces filter)
-      (while (and (string-match "\\([^›\n]+?\\) › " line pos)
+      (while (and (string-match "\\([^@›\n][^›\n]*?\\) › " line pos)
                   (= pos (match-beginning 0)))
         (push (match-string 1 line) path)
         (push (list 'level pos (setq pos (match-end 0))) pieces))
@@ -71,20 +71,22 @@ PIECES are (TYPE START END), offsets used by the structural editor."
         (puthash root owners below)
         (dolist (o (cdr owners)) (push o (gethash (rsr/agent-attachments--up o) kids)))))
     (cl-labels ((walk (parent prefix)
-                  (let* ((children (gethash parent kids))
+                  (let* ((children (if parent (puthash parent (nreverse (gethash parent kids)) kids)
+                                     (gethash nil kids)))
                          (choices
                           (cl-loop for child in children
                                    for (type . title) = (rsr/agent-attachments--owner-label child)
                                    ;; Reserve the grammar's separator and root name.
                                    for name = (replace-regexp-in-string "[›\n]" " " title)
                                    do (puthash child type (rsr/agent-search--tree-types tree))
-                                   collect (cons (if (and (null parent) (equal name "all"))
-                                                     "all (workspace)" name) child))))
+                                   collect (cons (cond ((and (null parent) (equal name "all")) "all (workspace)")
+                                                       ((string-prefix-p "@" name) (format "'%s'" name))
+                                                       (t name)) child))))
                     (dolist (pair (cdr (rsr/agent-sessions--picker-index choices #'identity)))
                       (let ((path (append prefix (list (car pair)))) (o (cdr pair)))
                         (puthash path o (rsr/agent-search--tree-owners tree))
                         (puthash o path (rsr/agent-search--tree-paths tree))
-                        (unless (gethash o below) (puthash o (cons o (gethash o kids)) below))
+                        (unless (gethash o below) (puthash o (cons o (copy-sequence (gethash o kids))) below))
                         (walk o path))))))
       (walk nil nil))
     tree))
@@ -130,7 +132,7 @@ PIECES are (TYPE START END), offsets used by the structural editor."
                (label (concat (rsr/agent-attachments--candidate-title row)
                               (propertize hidden 'invisible t))))
           (push (cons label row) choices))))
-    (pcase-let ((`(,index . ,entries) (rsr/agent-sessions--picker-index (nreverse choices) #'identity)))
+    (pcase-let ((`(,index . ,entries) (rsr/agent-sessions--picker-index (nreverse choices) #'downcase)))
       (dolist (entry entries)
         (let ((s (car entry)) (v (cdr entry)))
           (put-text-property 0 (length s) 'rsr/agent-search-value v s)
@@ -144,6 +146,11 @@ PIECES are (TYPE START END), offsets used by the structural editor."
     (when (or owner (not path))
       (or (gethash owner cache) (puthash owner (rsr/agent-search--build-scope owner) cache)))))
 
+(defun rsr/agent-search--cached-scope (path)
+  "Read PATH's prepared scope. Completion and lookup never collect rows."
+  (let ((owner (gethash path (rsr/agent-search--tree-owners rsr/agent-search--tree))))
+    (when (or owner (not path)) (gethash owner (rsr/agent-search--tree-scopes rsr/agent-search--tree)))))
+
 (defun rsr/agent-search--matches (row filters owner)
   (let ((kinds (seq-remove (lambda (f) (memq f '(here unread inbox))) filters)))
     (and (or (null kinds) (memq (plist-get row :kind) kinds))
@@ -154,7 +161,7 @@ PIECES are (TYPE START END), offsets used by the structural editor."
 (defconst rsr/agent-search--chips
   (mapcar (pcase-lambda (`(,filter . ,key))
             (propertize (concat "@" (symbol-name filter) (propertize (concat " @" key) 'invisible t))
-                        'rsr/agent-search-value (list :chip filter))) rsr/agent-search--filters))
+                        'rsr/agent-search-value (list :chip filter))) rsr/agent-search--filter-keys))
 
 (defun rsr/agent-search--value (s) (and (not (string-empty-p s)) (get-text-property 0 'rsr/agent-search-value s)))
 
@@ -163,7 +170,7 @@ PIECES are (TYPE START END), offsets used by the structural editor."
       (if-let ((key (and (= (length field) 2) (rsr/agent-search--filter (substring field 1)))))
           (seq-filter (lambda (s) (eq key (plist-get (rsr/agent-search--value s) :chip))) rsr/agent-search--chips)
         rsr/agent-search--chips)
-    (when-let ((scope (rsr/agent-search--scope (rsr/agent-search--path input))))
+    (when-let ((scope (rsr/agent-search--cached-scope (rsr/agent-search--path input))))
       (let ((filters (rsr/agent-search--filters input)))
         (if (not filters) (rsr/agent-search--scope-candidates scope)
           (seq-filter (lambda (s)
@@ -180,7 +187,9 @@ PIECES are (TYPE START END), offsets used by the structural editor."
     ('metadata '(metadata (category . agent-attachment) (group-function . rsr/agent-search--group)
                           (affixation-function . rsr/agent-search--affix-all)
                           (display-sort-function . identity) (cycle-sort-function . identity)))
-    (`(boundaries . ,suffix) `(boundaries ,(rsr/agent-search--base (rsr/agent-search--parse string)) . ,(length suffix)))
+    (`(boundaries . ,suffix)
+     `(boundaries ,(rsr/agent-search--base (rsr/agent-search--parse string)) . ,(length suffix)))
+    ('lambda (and (rsr/agent-search--resolve string string pred) t))
     (_ (let* ((input (rsr/agent-search--parse string)) (field (rsr/agent-search--field input))
               (prefix (substring string 0 (rsr/agent-search--base input)))
               ;; Orderless sends just PREFIX; its matcher filters the results.
@@ -194,14 +203,27 @@ PIECES are (TYPE START END), offsets used by the structural editor."
                                             pred)))
          (if (and (null action) (stringp result)) (concat prefix result) result)))))
 
+(defun rsr/agent-search--resolve (candidate line &optional pred)
+  "Resolve prefixed CANDIDATE against LINE's scoped index, respecting PRED."
+  (let ((parsed (rsr/agent-search--parse line)))
+    ;; In plain completion the original query is not supplied. A label can
+    ;; itself contain ` › ' or start with a filter word, so try successively
+    ;; shorter settled prefixes against the same scoped index.
+    (cl-loop for end in (append (mapcar (lambda (p) (nth 2 p)) (reverse (rsr/agent-search--pieces parsed))) '(0))
+             for prefix = (substring line 0 end) when (string-prefix-p prefix candidate)
+             thereis (let* ((field (substring candidate end)) (i (rsr/agent-search--parse prefix))
+                            (scope (rsr/agent-search--cached-scope (rsr/agent-search--path i)))
+                            (entry (and scope (gethash (downcase field) (rsr/agent-search--scope-index scope))))
+                            (chip (car (member field rsr/agent-search--chips)))
+                            (v (or (cdr entry) (and chip (rsr/agent-search--value chip)))))
+                       (and v (or (not pred) (funcall pred (or (car entry) chip)))
+                            (or (plist-get v :chip) (plist-get v :level)
+                                (rsr/agent-search--matches v (rsr/agent-search--filters i)
+                                                           (rsr/agent-search--scope-owner scope))) v)))))
+
 (defun rsr/agent-search--lookup (candidate &optional _ input &rest _ignored)
-  "Resolve even property-free prefixed CANDIDATE against its scope's index."
-  (let* ((parsed (rsr/agent-search--parse (or input candidate)))
-         (field (substring candidate (min (length candidate) (rsr/agent-search--base parsed))))
-         (scope (rsr/agent-search--scope (rsr/agent-search--path parsed))))
-    (or (and scope (cdr (gethash field (rsr/agent-search--scope-index scope))))
-        (when-let ((chip (car (member field rsr/agent-search--chips)))) (rsr/agent-search--value chip))
-        'no-row)))
+  "Resolve even a property-free Consult selection; use a sentinel to reset previews."
+  (or (rsr/agent-search--resolve candidate (or input candidate)) 'no-row))
 
 (defun rsr/agent-search--group (s transform)
   (if transform s
@@ -242,8 +264,9 @@ PIECES are (TYPE START END), offsets used by the structural editor."
 (defun rsr/agent-search--input () (rsr/agent-search--parse (minibuffer-contents-no-properties)))
 
 (defun rsr/agent-search--replace (path filters field)
-  (delete-minibuffer-contents)
-  (insert (rsr/agent-search--format path filters field)))
+  (combine-after-change-calls
+    (delete-minibuffer-contents)
+    (insert (rsr/agent-search--format path filters field))))
 
 (defun rsr/agent-search--delete (word)
   (let* ((input (rsr/agent-search--input)) (base (minibuffer-prompt-end))
@@ -357,7 +380,10 @@ PIECES are (TYPE START END), offsets used by the structural editor."
 (defun rsr/agent-search--embark (category candidate)
   ;; The single target includes the base; the bulk collector omits it.
   (let* ((pos (text-property-not-all 0 (length candidate) 'rsr/agent-attachment-row nil candidate))
-         (row (and pos (get-text-property pos 'rsr/agent-attachment-row candidate))))
+         (row (or (and pos (get-text-property pos 'rsr/agent-attachment-row candidate))
+                  (when rsr/agent-search--active
+                    (let ((v (rsr/agent-search--lookup candidate nil (minibuffer-contents-no-properties))))
+                      (and (consp v) (plist-get v :target) v))))))
     (if row (cons category (propertize candidate 'rsr/agent-attachment-row row))
       (cons 'agent-search-navigation candidate))))
 
@@ -369,13 +395,16 @@ PIECES are (TYPE START END), offsets used by the structural editor."
       (cons (car result)
             (seq-filter (lambda (item)
                           (let ((s (if (consp item) (car item) item)))
-                            (and (stringp s) (> (length s) 0) (get-text-property 0 'rsr/agent-attachment-row s))))
+                            (and (stringp s) (eq 'agent-attachment (car (rsr/agent-search--embark (car result) s))))))
                         (cdr result))))))
 
 (defun rsr/agent-search--paint (&rest _)
-  (let ((base (minibuffer-prompt-end)))
+  (let ((base (minibuffer-prompt-end)) (input (rsr/agent-search--input)))
+    ;; Scope transitions (including pasted breadcrumbs), not matchers or
+    ;; previews, are the only time we need to visit the store.
+    (rsr/agent-search--scope (rsr/agent-search--path input))
     (remove-overlays base (point-max) 'rsr/agent-search-face t)
-    (pcase-dolist (`(,kind ,start ,end) (rsr/agent-search--pieces (rsr/agent-search--input)))
+    (pcase-dolist (`(,kind ,start ,end) (rsr/agent-search--pieces input))
       (let ((ov (make-overlay (+ base start) (+ base end))))
         (overlay-put ov 'rsr/agent-search-face t)
         (overlay-put ov 'face (if (eq kind 'level) 'rsr/agent-search-level 'rsr/agent-search-chip))))))
@@ -394,10 +423,10 @@ PIECES are (TYPE START END), offsets used by the structural editor."
   (when rsr/agent-attachments-fuzzy
     (if (memq 'orderless (completion--styles '(metadata (category . agent-attachment))))
         (progn (require 'orderless)
-               (setq-local orderless-matching-styles
-                           (append orderless-matching-styles (unless (memq 'orderless-flex orderless-matching-styles)
-                                                              '(orderless-flex)))))
-      (setq-local completion-styles (append completion-styles (unless (memq 'flex completion-styles) '(flex)))))))
+               (unless (memq 'orderless-flex orderless-matching-styles)
+                 (setq-local orderless-matching-styles (append orderless-matching-styles '(orderless-flex)))))
+      (unless (memq 'flex completion-styles)
+        (setq-local completion-styles (append completion-styles '(flex)))))))
 
 (defun rsr/agent-search--setup ()
   (setq-local rsr/agent-search--active t completion-ignore-case t vertico-count-format nil)
@@ -424,6 +453,7 @@ PIECES are (TYPE START END), offsets used by the structural editor."
                                                    (and (plist-get value :target) value)))))))
 
 (defun rsr/agent-search--read (line)
+  (rsr/agent-search--scope (rsr/agent-search--path (rsr/agent-search--parse line)))
   (minibuffer-with-setup-hook (:append #'rsr/agent-search--setup)
     (if (require 'consult nil t)
         (consult--read #'rsr/agent-search--table :prompt "Search: " :category 'agent-attachment

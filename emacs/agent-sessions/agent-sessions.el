@@ -38,8 +38,6 @@ shared things, which call them.")
   '(agent-sessions-spool agent-sessions-keel agent-sessions-keel-layout)
   "The keel backend's features, in load order: the base requires them first.")
 
-(autoload 'rsr/agent-search "agent-search" "Search attachments at the current workspace level." t)
-
 (defconst rsr/agent-sessions--extension-modules '(agent-workflow agent-jump agent-search)
   "The features that use the dashboard and are not required by it, in load order.
 They are loaded again only when they were loaded before.")
@@ -198,6 +196,10 @@ the keel adoption at startup, and starting the Emacs server
 ;;;###autoload (autoload 'rsr/agent-sessions-toggle-dashboard-view "agent-sessions-display" "Toggle between the full dashboard and the working-view dashboard." t)
 ;;;###autoload (autoload 'rsr/agent-sessions-working-view-pick "agent-sessions-commands" "Pick an agent or terminal from workspaces in the working view and jump to it." t)
 ;;;###autoload (autoload 'rsr/agent-sessions-kill-agent "agent-sessions-commands" "Kill the current agent, the dashboard row at point, or a picked live agent." t)
+
+;; A load-file from a worktree must find that checkout's search command too.
+(autoload 'rsr/agent-search (expand-file-name "agent-search" rsr/agent-sessions--dir)
+  "Search attachments at the current workspace level." t)
 
 ;; The extensions sit on the dashboard and require it, so they are replaced
 ;; last, once the entry and its modules are new: the workflow keys, then the
