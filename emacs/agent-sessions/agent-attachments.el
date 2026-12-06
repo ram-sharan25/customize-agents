@@ -1317,12 +1317,6 @@ workspace; nil for a workspace or a session that is no member."
   (mapconcat #'rsr/agent-attachments--owner-name
              (nreverse (rsr/agent-attachments--owner-chain owner)) " in "))
 
-(defun rsr/agent-attachments--owner-prompt (owner group)
-  "The picker breadcrumb from OWNER's workspace down to OWNER and optional GROUP."
-  (concat (mapconcat (lambda (node) (cdr (rsr/agent-attachments--owner-label node)))
-                     (rsr/agent-attachments--owner-chain owner) " › ")
-           (when group (concat " › " group)) " › "))
-
 (defun rsr/agent-attachments--read-owner (&optional default)
   "Read an owner: a workspace, then a folder or the workspace, then an agent or
 the folder.  DEFAULT, an owner, has its workspace and folder preselected."
@@ -1657,12 +1651,6 @@ including when there is no candidate.  Return nil if no row was selected."
     (rsr/agent-attachments--attach owner (plist-get thing :kind) (plist-get thing :target)
                                    (plist-get thing :label))))
 
-(defun rsr/agent-attachments-up (owner &optional kind category)
-  "Open the picker one level above OWNER."
-  (if-let ((up (rsr/agent-attachments--up owner)))
-      (rsr/agent-attachments-list up kind category)
-    (user-error "Already at the top of the workspace")))
-
 (defun rsr/agent-attachments-attach-here (owner)
   "Attach something to OWNER: ask for its kind by letter, then pick it."
   (let* ((keys (mapconcat (lambda (k) (plist-get k :key)) rsr/agent-attachments-kinds ""))
@@ -1672,29 +1660,6 @@ including when there is no candidate.  Return nil if no row was selected."
                                     rsr/agent-attachments-kinds)
                           :kind)))
     (rsr/agent-attachments--attach-picked owner kind)))
-
-(defun rsr/agent-attachments-list (owner &optional kind category)
-  "Pick and open an attachment at OWNER or below it.
-With KIND, find just that kind: open a sole match directly, offer to attach
-when none match.  CATEGORY optionally limits rows to `attachment' or `inbox'."
-  (let* ((rsr/agent-attachments--entries (rsr/agent-sessions--live-entries))
-         (rows (rsr/agent-attachments--collect (rsr/agent-attachments--below owner)
-                                               (and kind (list kind))
-                                               (or category (and kind 'attachment)))))
-    (cond ((and kind (not rows) (not (eq category 'inbox)))
-           (when (y-or-n-p (format "Nothing of kind %s here.  Attach one? "
-                                   (plist-get (rsr/agent-attachments--kind kind) :label)))
-             (rsr/agent-attachments--attach-picked owner kind)))
-          ((and kind rows (not (cdr rows)))
-           (rsr/agent-attachments-visit (car rows)))
-          (t (when-let ((row (rsr/agent-attachments--select-row
-                             (rsr/agent-attachments--owner-prompt
-                              owner (rsr/agent-attachments--group-title
-                                     (if (eq category 'inbox) 'inbox kind)))
-                             rows 'agent-attachment
-                             `(("C-c ^" . ,(lambda () (rsr/agent-attachments-up owner kind category)))
-                               ("C-c +" . ,(lambda () (rsr/agent-attachments-attach-here owner)))))))
-               (rsr/agent-attachments-visit row))))))
 
 ;;;; Row actions
 

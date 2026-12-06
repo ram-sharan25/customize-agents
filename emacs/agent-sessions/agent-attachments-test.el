@@ -4,6 +4,7 @@
 (require 'ert)
 (require 'agent-attachments)
 (require 'agent-sessions)
+(require 'agent-search)
 (require 'org)
 (require 'org-id)
 (require 'agent-workflow)
@@ -1058,6 +1059,34 @@ CHOOSE takes the candidates and may select one or invoke a prompt-local key."
 (defmacro rsr/agent-attachments-test--inspect-picker (&rest body)
   `(rsr/agent-attachments-test--inspect (lambda () ,@body)))
 
+(defun rsr/agent-attachments-test--inspect-search (command &optional choose)
+  "Run COMMAND and inspect its search line and real completion candidates.
+If CHOOSE is supplied, select the candidate it returns."
+  (let (picker (rsr/agent-sessions-icons nil))
+    (cl-letf (((symbol-function 'rsr/agent-search--read)
+               (lambda (line)
+                 (rsr/agent-search--scope (rsr/agent-search--path (rsr/agent-search--parse line)))
+                 (let* ((table #'rsr/agent-search--table)
+                        (metadata (completion-metadata line table nil))
+                        (candidates (all-completions line table))
+                        (affix (completion-metadata-get metadata 'affixation-function)))
+                   (setq picker (list :prompt line :category (completion-metadata-get metadata 'category)
+                                      :candidates candidates :affixes (funcall affix candidates)))
+                   (when-let ((candidate (and choose (funcall choose candidates))))
+                     (rsr/agent-search--lookup (concat line candidate) nil line))))))
+      (funcall command))
+    picker))
+
+(defun rsr/agent-attachments-test--search-at (owner &rest filters)
+  "Inspect search at OWNER with FILTERS."
+  (rsr/agent-attachments-test--inspect-search
+   (lambda () (rsr/agent-search (rsr/agent-search--line owner filters)))))
+
+(defun rsr/agent-attachments-test--labels (picker)
+  "Return just the attachment labels in the captured search PICKER."
+  (delq nil (mapcar (lambda (candidate) (plist-get (rsr/agent-search--value candidate) :label))
+                   (plist-get picker :candidates))))
+
 (defun rsr/agent-attachments-test--picker-text (picker)
   "The prompt and affixed candidates captured in PICKER."
   (concat (plist-get picker :prompt) "\n"
@@ -1073,7 +1102,9 @@ CHOOSE takes the candidates and may select one or invoke a prompt-local key."
   (let* ((map (if (eq (plist-get picker :category) 'agent-attachment-history)
                   rsr/agent-attachments-history-action-map
                 rsr/agent-attachments-action-map))
-         (target (rsr/agent-attachments-test--candidate regexp (plist-get picker :candidates))))
+         (rows (seq-filter (lambda (s) (get-text-property 0 'rsr/agent-attachment-row s))
+                           (plist-get picker :candidates)))
+         (target (rsr/agent-attachments-test--candidate regexp rows)))
     (funcall (keymap-lookup map key) target)))
 
 (defun rsr/agent-attachments-test--prompt-key (key)
@@ -1183,10 +1214,10 @@ CHOOSE takes the candidates and may select one or invoke a prompt-local key."
                                                                :agent-type "claude"
                                                                :worktree-path wt))))))
                 (rsr/agent-attachments-test--without-processes
-                  (let ((picker (rsr/agent-attachments-test--inspect-picker (rsr/agent-attachments-list ws))))
+                  (let ((picker (rsr/agent-attachments-test--search-at ws)))
                     (should (string-match-p "feature" (rsr/agent-attachments-test--picker-text picker))))
-                  (rsr/agent-attachments-test--inspect-picker
-                    (rsr/agent-attachments-list (rsr/agent-attachments--owner 'session "wsid")))
+                  (rsr/agent-attachments-test--search-at
+                   (rsr/agent-attachments--owner 'session "wsid"))
                   (should (rsr/agent-attachments--collect (rsr/agent-attachments--below ws))))))
           (kill-buffer buf))))))
 
@@ -1260,48 +1291,40 @@ CHOOSE takes the candidates and may select one or invoke a prompt-local key."
       (rsr/agent-attachments--attach a1 'other "https://example.invalid/a1" "A1 link")
       (rsr/agent-attachments--attach a1 'other "https://example.invalid/sent" "Sent" 'inbox "sid2")
       (rsr/agent-attachments--attach a2 'plan "file:/zz/two/" "A2 plan")
-      (let* ((picker (rsr/agent-attachments-test--inspect-picker (rsr/agent-attachments-list ws)))
-             (text (rsr/agent-attachments-test--picker-text picker)))
+      (let* ((picker (rsr/agent-attachments-test--search-at ws))
+             (text (rsr/agent-attachments-test--picker-text picker))
+             (labels (rsr/agent-attachments-test--labels picker)))
         (should (equal "A › " (plist-get picker :prompt)))
         (dolist (label '("W plan" "F plan" "A1 link" "A2 plan"))
-          (should (member label (plist-get picker :candidates))))
-        (should (equal "Sent" (car (plist-get picker :candidates))))
+          (should (member label labels)))
+        (should (equal "Sent" (car labels)))
         (should (string-match-p "Sent.*from sid2.*unread" text)))
-      (let ((picker (rsr/agent-attachments-test--inspect-picker
-                      (rsr/agent-attachments-list ws nil 'inbox))))
-        (should (equal '("Sent") (plist-get picker :candidates)))
-        (should (equal "A › Inbox › " (plist-get picker :prompt))))
-      (should (equal "A › Plans › "
-                     (plist-get (rsr/agent-attachments-test--inspect-picker
-                                 (rsr/agent-attachments-list ws 'plan)) :prompt)))
+      (let ((picker (rsr/agent-attachments-test--search-at ws 'inbox)))
+        (should (equal '("Sent") (rsr/agent-attachments-test--labels picker)))
+        (should (equal "A › @inbox " (plist-get picker :prompt))))
       (should (equal '("Sent" "A1 link")
-                     (plist-get (rsr/agent-attachments-test--inspect-picker
-                                  (rsr/agent-attachments-list a1)) :candidates))))))
+                     (rsr/agent-attachments-test--labels
+                      (rsr/agent-attachments-test--search-at a1)))))))
 
-(ert-deftest rsr/agent-attachments-picker-up-and-attach-work-with-no-candidates ()
+(ert-deftest rsr/agent-attachments-search-can-attach-when-there-are-no-candidates ()
   (rsr/agent-attachments-test--with-tree
-    (rsr/agent-attachments--attach f 'plan "file:/zz/fplan/" "F plan")
-    (let (asks)
-      (cl-letf (((symbol-function 'rsr/agent-sessions--picker-consult-p) #'ignore)
-                ((symbol-function 'completing-read)
-                 (lambda (prompt table &rest _)
-                   (let ((candidates (all-completions "" table)))
-                     (push (cons prompt candidates) asks)
-                     (if (null candidates) (rsr/agent-attachments-test--prompt-key "C-c ^") "")))))
-        (rsr/agent-attachments-list a1))
-      (should (equal '(("A › F › " "F plan") ("A › F › sid › ")) asks)))
     (cl-letf (((symbol-function 'read-char-choice) (lambda (&rest _) ?r))
               ((symbol-function 'rsr/agent-attachments--read-new-item)
                (lambda (kind owner)
                  (should (eq kind 'pr))
                  (should (equal owner a1))
-                 (list :kind 'pr :target "https://github.com/o/r/pull/2" :label "PR two"))))
-      (rsr/agent-attachments-test--inspect
-       (lambda () (rsr/agent-attachments-list a1))
-       (lambda (_) (rsr/agent-attachments-test--prompt-key "C-c +"))))
+                 (list :kind 'pr :target "https://github.com/o/r/pull/2" :label "PR two")))
+              ((symbol-function 'rsr/agent-search--read)
+               (lambda (line)
+                 (rsr/agent-search--scope (rsr/agent-search--path (rsr/agent-search--parse line)))
+                 (should-not (all-completions line #'rsr/agent-search--table))
+                 (cl-letf (((symbol-function 'minibuffer-contents-no-properties) (lambda () line))
+                           ((symbol-function 'exit-minibuffer) #'ignore))
+                   (call-interactively (keymap-lookup rsr/agent-search--map "C-c +"))))))
+      (rsr/agent-search (rsr/agent-search--line a1 '(pr))))
     (should (equal '("PR two")
-                   (plist-get (rsr/agent-attachments-test--inspect-picker
-                                (rsr/agent-attachments-list a1)) :candidates)))))
+                   (rsr/agent-attachments-test--labels
+                    (rsr/agent-attachments-test--search-at a1 'pr))))))
 
 (ert-deftest rsr/agent-attachments-picker-y-brings-the-selected-inbox-row-in ()
   (rsr/agent-attachments-test--with-tree
@@ -1310,7 +1333,7 @@ CHOOSE takes the candidates and may select one or invoke a prompt-local key."
              (entry (list :title "Agent two" :session (list :buffer buf :agent-session-id "sid2")))
              sent)
         (rsr/agent-attachments--attach f 'other "https://example.invalid/r" "Report" 'inbox)
-        (let ((picker (rsr/agent-attachments-test--inspect-picker (rsr/agent-attachments-list f))))
+        (let ((picker (rsr/agent-attachments-test--search-at f)))
           (cl-letf (((symbol-function 'rsr/agent-sessions--live-entries) (lambda () (list entry)))
                     ((symbol-function 'rsr/agent-sessions--prompt-agent-p) (lambda (_) t))
                     ((symbol-function 'completing-read) (lambda (_p choices &rest _) (caar choices)))
@@ -1327,14 +1350,14 @@ CHOOSE takes the candidates and may select one or invoke a prompt-local key."
                            a1 'other "https://example.invalid/s" "Sent" 'inbox "sid2") :id))
            (plain (plist-get (rsr/agent-attachments--attach a1 'other "https://example.invalid/p") :id))
            (before (mapcar #'rsr/agent-attachments--row (list id plain))))
-      (rsr/agent-attachments-test--inspect-picker (rsr/agent-attachments-list a1))
+      (rsr/agent-attachments-test--search-at a1)
       (should (equal before (mapcar #'rsr/agent-attachments--row (list id plain)))))))
 
 (ert-deftest rsr/agent-attachments-picker-relabel-and-rekind-keep-the-visit ()
   (rsr/agent-attachments-test--with-tree
     (let ((id (plist-get (rsr/agent-attachments--attach a1 'other "https://example.invalid/v" "Seen") :id)))
       (rsr/agent-attachments--set id 'visited_at 7)
-      (let ((picker (rsr/agent-attachments-test--inspect-picker (rsr/agent-attachments-list a1))))
+      (let ((picker (rsr/agent-attachments-test--search-at a1)))
         (cl-letf (((symbol-function 'read-string) (lambda (&rest _) "Renamed"))
                   ((symbol-function 'completing-read) (lambda (&rest _) "note")))
           (rsr/agent-attachments-test--act picker "Seen" "l")
@@ -1351,7 +1374,7 @@ CHOOSE takes the candidates and may select one or invoke a prompt-local key."
                  (list (list :id "i1" :title "First"
                              :session (list :agent-session-id "sid" :agent-type "claude"
                                             :worktree-path "/zz/repo/"))))))
-      (let ((picker (rsr/agent-attachments-test--inspect-picker (rsr/agent-attachments-list f))))
+      (let ((picker (rsr/agent-attachments-test--search-at f)))
         (should (string-match-p "First.*(member)" (rsr/agent-attachments-test--picker-text picker)))
         (dolist (key '("k" "l" "K" "m"))
           (should (equal "A member of this level, not attached; nothing to edit"
@@ -1415,7 +1438,7 @@ CHOOSE takes the candidates and may select one or invoke a prompt-local key."
             (should (= 2 (length (rsr/agent-attachments--collect (list ws) '(worktree)))))
             (should-not (rsr/agent-attachments--collect (list ws) nil 'inbox)))
           ;; The picker shows them; k, l, K and m refuse.
-          (let ((picker (rsr/agent-attachments-test--inspect-picker (rsr/agent-attachments-list ws 'worktree))))
+          (let ((picker (rsr/agent-attachments-test--search-at ws 'worktree)))
             (should (string-match-p "feature" (rsr/agent-attachments-test--picker-text picker)))
             (dolist (key '("k" "l" "K" "m"))
               (should (equal "Comes from the workspace's repository; nothing to edit"
@@ -1872,7 +1895,7 @@ folder F with a row, `empty' the old empty folder E, `a1' the ended agent."
 
 (defun rsr/agent-attachments-test--diff (owner &optional prefix)
   "Invoke the diff action on OWNER's report; return (BUFFER . TEXT) of what it showed."
-  (let ((picker (rsr/agent-attachments-test--inspect-picker (rsr/agent-attachments-list owner)))
+  (let ((picker (rsr/agent-attachments-test--search-at owner))
         (current-prefix-arg prefix)
         shown)
     (cl-letf (((symbol-function 'pop-to-buffer) (lambda (buffer &rest _) (setq shown buffer))))
@@ -1990,7 +2013,7 @@ shows no diff, so stays unread."
   (rsr/agent-attachments-test--with-tree
     (let ((refreshes 0))
       (rsr/agent-attachments--attach s 'other "https://example.invalid/r" "Removable" 'inbox "sender")
-      (let ((picker (rsr/agent-attachments-test--inspect-picker (rsr/agent-attachments-list s))) asked)
+      (let ((picker (rsr/agent-attachments-test--search-at s)) asked)
         (rsr/agent-attachments-test--counting-refreshes refreshes
           (cl-letf (((symbol-function 'y-or-n-p) (lambda (prompt) (setq asked prompt) t)))
             (rsr/agent-attachments-test--act picker "Removable" "k")))
@@ -2004,15 +2027,15 @@ shows no diff, so stays unread."
       (rsr/agent-attachments-test--counting-refreshes refreshes
         (cl-letf (((symbol-function 'browse-url) #'ignore)
                   ((symbol-function 'rsr/agent-workspace--before-jump) #'ignore))
-          (rsr/agent-attachments-test--inspect
-           (lambda () (rsr/agent-attachments-list s)) #'car)))
+          (rsr/agent-attachments-test--inspect-search
+           (lambda () (rsr/agent-search (rsr/agent-search--line s))) #'car)))
       (should (= 1 refreshes)))))
 
 (ert-deftest rsr/agent-attachments-list-bringing-in-an-inbox-item-refreshes-the-dashboard ()
   (rsr/agent-attachments-test--with-tree
     (let ((refreshes 0))
       (rsr/agent-attachments--attach s 'other "https://example.invalid/b" "Bringable" 'inbox "sender")
-      (let ((picker (rsr/agent-attachments-test--inspect-picker (rsr/agent-attachments-list s))))
+      (let ((picker (rsr/agent-attachments-test--search-at s)))
         (rsr/agent-attachments-test--counting-refreshes refreshes
           (cl-letf (((symbol-function 'rsr/agent-attachments-bring-in) #'ignore))
             (rsr/agent-attachments-test--act picker "Bringable" "y"))))
@@ -2022,7 +2045,7 @@ shows no diff, so stays unread."
   (rsr/agent-attachments-test--with-tree
     (let ((refreshes 0))
       (rsr/agent-attachments--attach s 'other "https://example.invalid/m" "Movable" 'inbox "sender")
-      (let ((picker (rsr/agent-attachments-test--inspect-picker (rsr/agent-attachments-list s))))
+      (let ((picker (rsr/agent-attachments-test--search-at s)))
         (rsr/agent-attachments-test--counting-refreshes refreshes
           (cl-letf (((symbol-function 'rsr/agent-attachments--read-owner) (lambda (&rest _) a2)))
             (rsr/agent-attachments-test--act picker "Movable" "m"))))
@@ -2068,18 +2091,22 @@ shows no diff, so stays unread."
                    (lambda (&rest _) (cl-incf refreshes)))
                   ((symbol-function 'y-or-n-p)
                    (lambda (question) (push question questions) t)))
-          (rsr/agent-attachments-test--inspect
-           (lambda () (rsr/agent-attachments-list s))
-           (lambda (choices)
-             (with-temp-buffer
-               (run-hooks 'minibuffer-setup-hook)
-               (let ((embark-candidate-collectors
-                      (list (lambda () (cons 'agent-attachment
-                                             (mapcar #'substring-no-properties
-                                                     (seq-filter (lambda (name) (string-prefix-p "Drop" name))
-                                                                 choices)))))))
-                 (embark-act-all)))
-             "")))
+          (let ((line (rsr/agent-search--line s)))
+            (rsr/agent-attachments-test--inspect-search
+             (lambda () (rsr/agent-search line))
+             (lambda (choices)
+               (with-temp-buffer
+                 (insert line)
+                 (setq-local embark-candidate-collectors
+                             (list (lambda () (cons 'agent-attachment
+                                                    (mapcar (lambda (name) (substring-no-properties (concat line name)))
+                                                            (seq-filter (lambda (name) (string-prefix-p "Drop" name))
+                                                                        choices))))))
+                 (cl-letf (((symbol-function 'minibuffer-prompt-end) #'point-min)
+                             ((symbol-function 'minibuffer-contents-no-properties) (lambda () line)))
+                   (rsr/agent-search--setup)
+                   (embark-act-all)))
+               nil))))
         (should (= (length questions) 1))
         (unless native-confirm (should (equal '("Remove 2 attachments? ") questions)))
         (should (= refreshes 1))
