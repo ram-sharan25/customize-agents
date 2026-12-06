@@ -95,12 +95,13 @@ and restores pre-prompt windows, parameters, point and buffer lists on return."
            (setq rsr/agent-sessions--previewing nil)))))))
 
 (cl-defun rsr/agent-sessions--pick (prompt candidates category
-                                   &key group affix narrow preview default order (require-match t))
+                                   &key group affix narrow preview default order empty-first (require-match t))
   "Read one of CANDIDATES, with PROMPT and completion CATEGORY.
 GROUP is a completion group function.  AFFIX maps one candidate to the
 \(candidate prefix suffix) triple.  Optional ORDER is a stable sort predicate;
 otherwise preserve the supplied order.  DEFAULT and REQUIRE-MATCH are as in
-`completing-read'.  NARROW is a Consult narrowing spec.  PREVIEW, when
+`completing-read'.  With EMPTY-FIRST, empty input selects the first candidate
+without pinning a default.  NARROW is a Consult narrowing spec.  PREVIEW, when
 non-nil, is (MODE . FN) where MODE is `auto' or `on-demand' and FN takes
 one candidate to display it temporarily."
   (when order
@@ -124,11 +125,12 @@ one candidate to display it temporarily."
                                ,@(when affix `((affixation-function . ,(apply-partially #'mapcar affix))))
                                (display-sort-function . identity)
                                (cycle-sort-function . identity))))
-      (completing-read prompt
-                       (lambda (input pred action)
-                         (if (eq action 'metadata) metadata
-                           (complete-with-action action candidates input pred)))
-                       nil require-match nil nil default))))
+      (let ((choice (completing-read prompt
+                                     (lambda (input pred action)
+                                       (if (eq action 'metadata) metadata
+                                         (complete-with-action action candidates input pred)))
+                                     nil require-match nil nil default)))
+        (if (and empty-first candidates (equal choice "")) (car candidates) choice)))))
 
 (provide 'agent-sessions-picker)
 ;;; agent-sessions-picker.el ends here

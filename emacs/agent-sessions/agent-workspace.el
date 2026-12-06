@@ -597,15 +597,17 @@ running Emacs holds it."
          (project-icon (when projects (rsr/agent-workspace--picker-icon 'folder "P "))))
     (rsr/agent-sessions--pick
      prompt (append names (mapcar (lambda (path) (concat "project " path)) projects)) category
-     :require-match sessionizer
-     ;; No default to pin to the top of the list (e.g. in Vertico).
-     ;; LIVE is already in used_seq order.  Stable partition by unread status,
-     ;; without changing the relative order of projects.
+     :require-match sessionizer :empty-first (not sessionizer)
+     ;; LIVE is already in used_seq order.  Put unread workspaces first, the
+     ;; current workspace last among workspaces, and keep projects in order.
      :order (lambda (left right)
-              (let ((l (gethash left lookup)) (r (gethash right lookup)))
+              (let* ((l (gethash left lookup)) (r (gethash right lookup))
+                     (lid (plist-get l :id)) (rid (plist-get r :id)))
                 (and l (or (not r)
-                           (and (> (plist-get (gethash (plist-get l :id) summaries) :unread) 0)
-                                (zerop (plist-get (gethash (plist-get r :id) summaries) :unread)))))))
+                           (and (not (eql lid rsr/agent-workspace-current))
+                                (or (eql rid rsr/agent-workspace-current)
+                                    (and (> (plist-get (gethash lid summaries) :unread) 0)
+                                         (zerop (plist-get (gethash rid summaries) :unread)))))))))
      :preview (and names
                    (let ((screens (make-hash-table :test #'eql)))
                      (cons 'on-demand
@@ -632,8 +634,8 @@ running Emacs holds it."
 ;;;###autoload
 (defun rsr/agent-workspace-switch (name)
   "Switch to workspace NAME, creating a workspace and shell if new.
-Interactively, offer live names with unread workspaces first, then by use.
-An empty name leaves things unchanged."
+Interactively, offer live names with unread workspaces first, then by use,
+with the current workspace last.  An empty NAME leaves things unchanged."
   (interactive (list (rsr/agent-workspace--read-name)))
   (let ((name (string-trim name)))
     (unless (string-empty-p name)
