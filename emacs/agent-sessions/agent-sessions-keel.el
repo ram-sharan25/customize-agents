@@ -224,12 +224,13 @@ terminal's own replies, which are not typing."
 (defun rsr/agent-keel--resize (size)
   "Ask the owner for SIZE, or for the last-typed window's size when it shows us.
 ghostel passes the size fitting the smallest window; the window typed
-into last wins instead."
-  (let ((win rsr/agent-keel--last-typed-window))
-    (when (and (window-live-p win) (eq (window-buffer win) (current-buffer)))
-      (setq size (rsr/agent-keel--window-size win))))
-  (rsr/agent-keel--frame rsr/agent-keel--proc ?s
-                         (json-encode (list (car size) (cdr size)))))
+into last wins instead.  A transient preview cannot resize the PTY."
+  (unless (bound-and-true-p rsr/agent-sessions--previewing)
+    (let ((win rsr/agent-keel--last-typed-window))
+      (when (and (window-live-p win) (eq (window-buffer win) (current-buffer)))
+        (setq size (rsr/agent-keel--window-size win))))
+    (rsr/agent-keel--frame rsr/agent-keel--proc ?s
+                           (json-encode (list (car size) (cdr size))))))
 
 (defun rsr/agent-keel--frame (proc type payload)
   "Send PROC one frame of TYPE, a character, holding unibyte PAYLOAD."

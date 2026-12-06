@@ -537,25 +537,37 @@
       (rsr/agent-keel-sessionizer))))
 
 (ert-deftest rsr/agent-keel-picker-defers-layout-writes-and-pane-recency ()
-  (let ((rsr/agent-keel--layout-timer nil)
-        (rsr/agent-sessions--previewing t)
-        (writes 0) (armed 0) (used 0))
-    (cl-letf (((symbol-function 'rsr/agent-keel--sets-on-screen) (lambda () '("test-set")))
-              ((symbol-function 'rsr/agent-keel-pane-p) (lambda (_) t))
-              ((symbol-function 'rsr/agent-keel--note-used) (lambda (_) (cl-incf used)))
-              ((symbol-function 'rsr/agent-keel--record-cwds) #'ignore)
-              ((symbol-function 'rsr/agent-keel-save-layout) (lambda () (cl-incf writes)))
-              ((symbol-function 'run-at-time) (lambda (&rest _) (cl-incf armed) 'fake-timer)))
-      (rsr/agent-keel--note-selected (selected-frame))
-      (rsr/agent-keel--layout-changed)
-      (should (= 0 armed used writes))
-      ;; A timer from before the prompt must not persist the preview either.
-      (rsr/agent-keel--layout-save-now)
-      (should (= 1 armed))
-      (should (= 0 writes))
-      (let ((rsr/agent-sessions--previewing nil))
-        (rsr/agent-keel--layout-save-now))
-      (should (= 1 writes)))))
+  (save-window-excursion
+    (delete-other-windows)
+    (with-temp-buffer
+      (let ((pane (current-buffer))
+            (rsr/agent-keel--layout-timer nil)
+            (writes 0) (armed 0) (used 0))
+        (cl-letf (((symbol-function 'rsr/agent-keel--sets-on-screen) (lambda () '("test-set")))
+                  ((symbol-function 'rsr/agent-keel-pane-p) (lambda (buffer) (eq buffer pane)))
+                  ((symbol-function 'rsr/agent-keel--note-used) (lambda (_) (cl-incf used)))
+                  ((symbol-function 'rsr/agent-keel--record-cwds) #'ignore)
+                  ((symbol-function 'rsr/agent-keel-save-layout) (lambda () (cl-incf writes)))
+                  ((symbol-function 'run-at-time) (lambda (&rest _) (cl-incf armed) 'fake-timer)))
+          (let ((state (rsr/agent-sessions--preview-state
+                        (lambda (buffer) (set-window-buffer (selected-window) buffer)))))
+            (funcall state 'setup nil)
+            (unwind-protect
+                (progn
+                  (funcall state 'preview pane)
+                  (should (eq pane (window-buffer (selected-window))))
+                  (rsr/agent-keel--note-selected (selected-frame))
+                  (rsr/agent-keel--layout-changed)
+                  (should (= 0 armed used writes))
+                  ;; A timer from before the prompt must not persist the preview either.
+                  (rsr/agent-keel--layout-save-now)
+                  (should (= 1 armed))
+                  (should (= 0 writes)))
+              (funcall state 'exit nil)
+              (funcall state 'return nil)))
+          (should-not (eq pane (window-buffer (selected-window))))
+          (rsr/agent-keel--layout-save-now)
+          (should (= 1 writes)))))))
 
 (ert-deftest rsr/agent-keel-sessionizer-shares-workspace-picker-metadata ()
   (rsr/agent-keel-layout-test--with

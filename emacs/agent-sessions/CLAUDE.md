@@ -1563,7 +1563,8 @@ switch, arrival, or save code. While a preview or minibuffer is active,
 `rsr/agent-session--clear-attention-on-focus` (along with binding
 `buffer-list-update-hook` to `nil` around preview display and restore), and the
 state restores the original frame configuration before the real selection or on
-abort.
+abort. While a preview is displayed, `rsr/agent-keel--resize` also ignores the
+preview geometry so it cannot send a PTY resize to a live agent.
 
 **History is a separate completion category.** `rsr/agent-attachments-history`
 uses `agent-attachment-history`: rows of ended workspaces with the selected

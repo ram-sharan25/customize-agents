@@ -607,6 +607,32 @@ backend, and tears everything down (panes, server, directory, database)."
                      (lambda () (rsr/agent-keel-test--last-size "t1"))))
             (should (equal (rsr/agent-keel-test--last-size "t1") smallest))))))))
 
+(ert-deftest rsr/agent-keel-picker-preview-does-not-resize-the-pty ()
+  (rsr/agent-keel-test--with-ghostel
+    (rsr/agent-keel-test--with-fake-owner
+      (save-window-excursion
+        (delete-other-windows)
+        (let* ((pane (rsr/agent-keel-test--attached "preview" nil))
+               (right (split-window-right))
+               (state (rsr/agent-sessions--preview-state
+                       (lambda (buffer) (set-window-buffer right buffer))))
+               (sized (lambda () (rsr/agent-keel-test--last-size "preview"))))
+          (funcall state 'setup nil)
+          (unwind-protect
+              (progn
+                (funcall state 'preview pane)
+                (should (eq pane (window-buffer right)))
+                (ghostel--adjust-displayed-sizes (selected-frame))
+                (should-not (rsr/agent-keel-test--wait sized 0.15)))
+            (funcall state 'exit nil)
+            (funcall state 'return nil))
+          (should-not (get-buffer-window pane))
+          ;; The same size change after a real visit reaches the owner.
+          (set-window-buffer right pane)
+          (ghostel--adjust-displayed-sizes (selected-frame))
+          (should (equal (rsr/agent-keel-test--wait sized)
+                         (rsr/agent-keel--window-size right))))))))
+
 (ert-deftest rsr/agent-keel-replies-do-not-mark-typing ()
   (rsr/agent-keel-test--with-ghostel
     (rsr/agent-keel-test--with-fake-owner
