@@ -1242,6 +1242,120 @@ out one that is already taken — or hide one that just became available."
                           ""))))
             worktrees "")))))))
 
+;;;; Ending workers
+
+(defun rsr/agent-orchestration--worker-of-p (buf coordinator-id)
+  "Non-nil when terminal buffer BUF was spawned by COORDINATOR-ID.
+The tag holds the id the coordinator had then, so an alias an Emacs restart
+replaced counts when it still reaches the same buffer."
+  (let ((tag (buffer-local-value 'rsr/agent-orchestration-coordinator buf)))
+    (and tag
+         (or (equal tag coordinator-id)
+             (let ((coordinator (gethash coordinator-id rsr/agent-session-id->buffer)))
+               (and (buffer-live-p coordinator)
+                    (eq coordinator (gethash tag rsr/agent-session-id->buffer))))))))
+
+(defun rsr/agent-orchestration--last-mail-type (id session)
+  "The type of the last message the terminal ID (SESSION) sent, or nil.
+Read from the mail record under both identities the sender could have been
+filed under: its agent session id and its terminal id."
+  (caar (sqlite-select
+         (rsr/agent-sessions--db)
+         "SELECT type FROM mail
+           WHERE (from_kind = 'terminal' AND from_key = ?)
+              OR (from_kind = 'session' AND from_key = ?)
+           ORDER BY sent_at DESC, rowid DESC LIMIT 1"
+         (list id (or (plist-get session :agent-session-id) "")))))
+
+(defun rsr/agent-orchestration--worktree-dirty-p (session)
+  "Non-nil when SESSION's worktree has uncommitted or untracked changes.
+A directory git does not know is not dirty: there is nothing in it to lose."
+  (let ((dir (or (plist-get session :worktree-path)
+                 (let ((buf (plist-get session :buffer)))
+                   (and (buffer-live-p buf)
+                        (buffer-local-value 'default-directory buf))))))
+    (when (and dir (file-directory-p dir))
+      (let ((default-directory (file-name-as-directory dir)))
+        (with-temp-buffer
+          (and (eq 0 (process-file "git" nil t nil "status" "--porcelain"))
+               (> (buffer-size) 0)))))))
+
+(defun rsr/agent-orchestration--kill-label (id session)
+  "ID with the title of SESSION, for a message."
+  (let ((title (rsr/agent-sessions--session-title session)))
+    (if title (format "%s (%s)" id title) id)))
+
+(defun rsr/agent-orchestration-kill (caller-id to force)
+  "End the worker TO of CALLER-ID the way the dashboard's `k' does.
+TO is an address as `send --to' reads it.  Refused, with a one-line reason,
+when the terminal is CALLER-ID's own, or is not a worker CALLER-ID spawned
+unless FORCE, or when the worker has not sent `done' and its worktree is not
+clean unless FORCE.  Returns a string to print: \"Killed ...\" or the reason."
+  (let* ((caller (rsr/agent-sessions--session-for-id caller-id))
+         (session (and caller
+                       (condition-case nil
+                           (rsr/agent-sessions--session-for-address to)
+                         (user-error nil))))
+         (buf (plist-get session :buffer))
+         (id (and (buffer-live-p buf)
+                  (buffer-local-value 'rsr/agent-session-id buf)))
+         (label (and id (rsr/agent-orchestration--kill-label id session))))
+    (cond
+     ((null caller)
+      (format "No Emacs terminal registered for session id %s" caller-id))
+     ((not (buffer-live-p buf))
+      (format "No live terminal for %s (a not-running row goes with k in the dashboard)" to))
+     ((eq buf (plist-get caller :buffer))
+      (format "Refusing to kill %s: it is your own terminal" label))
+     ((and (not force) (not (rsr/agent-orchestration--worker-of-p buf caller-id)))
+      (format "Refusing to kill %s: it is not a worker you spawned (--force to end it anyway)"
+              label))
+     ((and (not force)
+           (not (equal "done" (rsr/agent-orchestration--last-mail-type id session)))
+           (rsr/agent-orchestration--worktree-dirty-p session))
+      (format "Refusing to kill %s: it has not sent done and its worktree has uncommitted changes (--force to end it anyway)"
+              label))
+     (t
+      (if-let* ((reason (rsr/agent-sessions-end-terminal buf)))
+          (format "Refusing to kill %s: %s" label reason)
+        (rsr/agent-sessions--refresh-if-visible)
+        (format "Killed %s" label))))))
+
+(defun rsr/agent-orchestration-kill-done (caller-id)
+  "End every worker of CALLER-ID that has sent `done' and left its worktree clean.
+Returns the lines to print: one per worker, `killed ID ...' or `skipped ID ...:
+REASON', then a summary line."
+  (if (null (rsr/agent-sessions--session-for-id caller-id))
+      (format "No Emacs terminal registered for session id %s" caller-id)
+    (let ((killed 0) (skipped 0) (lines nil))
+      (dolist (entry (seq-filter
+                      (lambda (entry)
+                        (let ((buf (plist-get (plist-get entry :session) :buffer)))
+                          (and (buffer-live-p buf)
+                               (rsr/agent-orchestration--worker-of-p buf caller-id))))
+                      (rsr/agent-sessions--live-entries)))
+        (let* ((id (plist-get entry :id))
+               (session (plist-get entry :session))
+               (label (rsr/agent-orchestration--kill-label id session))
+               (last (rsr/agent-orchestration--last-mail-type id session))
+               (reason
+                (cond
+                 ((not (equal last "done"))
+                  (format "has not sent done%s"
+                          (if last (format " (last mail: %s)" last) "")))
+                 ((rsr/agent-orchestration--worktree-dirty-p session)
+                  "worktree not clean")
+                 (t (rsr/agent-sessions-end-terminal
+                     (plist-get session :buffer))))))
+          (if reason
+              (progn (cl-incf skipped)
+                     (push (format "skipped %s: %s" label reason) lines))
+            (cl-incf killed)
+            (push (format "killed %s" label) lines))))
+      (rsr/agent-sessions--refresh-if-visible)
+      (concat (mapconcat (lambda (line) (concat line "\n")) (nreverse lines) "")
+              (format "Done: killed %d, skipped %d" killed skipped)))))
+
 (provide 'agent-sessions-orchestration)
 
 ;;; agent-sessions-orchestration.el ends here
