@@ -142,7 +142,7 @@ Run with =KEEL_TEST_GUI=1 bash tests/keel/<name>.sh=: =lib.sh='s =emacs_start= p
 - Earlier result (before the fluid-panes work): PASS on 2026-12-03 (Task 29, owner at f1f3604).
 
 - Graphical: not run (Task 31's graphical pass stopped at AC3).
-- Fluid panes: AC6 and AC9 of the fluid-panes requirements (the keys: =C-b c=, =n= and =p= as terminals of the workspace, with =beta= in a second workspace via =rsr/agent-workspace-from-repo= and =C-b n= staying in =alpha='s workspace; the sessionizer's lists from Magit's repositories and Projectile's known projects, no disk search, and its speed). The script was rewritten for them in Tasks 12 to 15.
+- Fluid panes: AC6 and AC9 of the fluid-panes requirements (the keys: =C-b c=, =n= and =p= as terminals of the workspace, with =beta= in a second workspace via =rsr/agent-workspace-from-repo= and =C-b n= staying in =alpha='s workspace; the lists of =C-b f= from Magit's repositories and Projectile's known projects, no disk search, and its speed). The script was rewritten for them in Tasks 12 to 15.
 - Result: PASS on 2026-12-05 (branch =fix/keel-ac-workspace=): =C-b s= is checked as =rsr/agent-workspace-switch= with the workspaces as candidates, =C-b f= for =workspace NAME= candidates, and =C-b n= cycles =alpha='s workspace without leaving it.
 * AC23. Side by side
 - Script: =tests/keel/ac23-side-by-side.sh=

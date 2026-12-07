@@ -26,7 +26,8 @@
 (defconst rsr/agent-search--filter-keys
   (append (mapcar (lambda (k) (cons (plist-get k :kind) (plist-get k :key)))
                   rsr/agent-attachments-kinds)
-          '((inbox . "b") (unread . "u") (here . ".") (workspace . "s") (ended . "h") (view . "v"))))
+          '((inbox . "b") (unread . "u") (here . ".") (workspace . "s") (project . "j")
+            (ended . "h") (view . "v"))))
 
 (defconst rsr/agent-search--filter-descriptions
   '((worktree . "worktrees")
@@ -44,6 +45,7 @@
     (unread . "unread inbox items")
     (here . "only this level, not inside it")
     (workspace . "live workspaces")
+    (project . "known projects")
     (ended . "attachments from ended workspaces")
     (view . "working-view agents and shells"))
   "Short descriptions shown beside filter chips in `@' completion.")
@@ -86,7 +88,7 @@ PIECES are (TYPE START END), offsets used by the structural editor."
   (paths (make-hash-table :test #'equal)) (owners (make-hash-table :test #'equal))
   (children (make-hash-table :test #'equal)) (below (make-hash-table :test #'equal))
   (labels (make-hash-table :test #'equal)) (scopes (make-hash-table :test #'equal))
-  view)
+  workspace-homes view)
 (defvar rsr/agent-search--tree nil)
 
 (defun rsr/agent-search--build-tree ()
@@ -94,8 +96,10 @@ PIECES are (TYPE START END), offsets used by the structural editor."
   (rsr/agent-sessions--with-file-memo
     (let* ((tree (make-rsr/agent-search--tree)) (kids (rsr/agent-search--tree-children tree))
            (below (rsr/agent-search--tree-below tree))
-           (roots (mapcar (lambda (w) (rsr/agent-attachments--owner 'workspace (plist-get w :id)))
-                          (rsr/agent-workspace--live))))
+           (live (rsr/agent-workspace--live))
+           (roots (mapcar (lambda (w) (rsr/agent-attachments--owner 'workspace (plist-get w :id))) live)))
+      (setf (rsr/agent-search--tree-workspace-homes tree)
+            (delq nil (mapcar (lambda (w) (plist-get w :home)) live)))
       (puthash nil roots kids)
       (dolist (root roots)
         (let ((owners (rsr/agent-attachments--below root)))
@@ -132,7 +136,7 @@ PIECES are (TYPE START END), offsets used by the structural editor."
 
 (cl-defstruct (rsr/agent-search--scope (:conc-name rsr/agent-search--scope-))
   owner candidates index workspaces workspace-index workspace-facts
-  ended levels slash-match
+  ended levels slash-match projects project-index
   (filter-counts (make-hash-table :test #'equal)))
 
 (defvar rsr/agent-search--entries-snapshot nil
@@ -259,8 +263,7 @@ The characters survive property-free lookup without adding searchable digits."
   "Return a predicate for working-view rows in SCOPE with FILTERS."
   (let* ((owner (rsr/agent-search--scope-owner scope))
          (path (gethash owner (rsr/agent-search--tree-paths rsr/agent-search--tree)))
-         (kinds (rsr/agent-search--attachment-kinds filters))
-         (kinds (if (and (not owner) (memq 'workspace filters)) (cons 'workspace kinds) kinds)))
+         (kinds (rsr/agent-search--attachment-kinds filters)))
     (lambda (v)
       (let* ((parent (plist-get v :parent-path))
              (session (plist-get v :path)))
@@ -359,6 +362,150 @@ The characters survive property-free lookup without adding searchable digits."
               (rsr/agent-search--scope-workspaces scope) cands))))
   scope)
 
+;;;; Known project rows
+
+(declare-function magit-list-repos "magit-repos" ())
+(defvar magit-repository-directories)
+(defvar projectile-known-projects)
+
+(defun rsr/agent-search--project-mode-p (input)
+  "Non-nil when INPUT is at `all ›' with the `@project' filter."
+  (and (null (rsr/agent-search--path input))
+       (memq 'project (rsr/agent-search--filters input))
+       (not (memq 'ended (rsr/agent-search--filters input)))
+       (not (memq 'view (rsr/agent-search--filters input)))))
+
+(defun rsr/agent-search--known-projects ()
+  "List Magit's configured local repositories, then Projectile's known projects.
+Do not load Projectile or probe remote directories during listing."
+  (append (when (require 'magit-repos nil t)
+            (let ((magit-repository-directories
+                   (seq-remove (lambda (entry) (file-remote-p (car entry)))
+                               magit-repository-directories)))
+              (magit-list-repos)))
+          (bound-and-true-p projectile-known-projects)))
+
+(defun rsr/agent-search--project-scope (scope)
+  "Populate root SCOPE's project candidates once, without starting Git."
+  (when (and scope (null (rsr/agent-search--scope-owner scope))
+             (null (rsr/agent-search--scope-project-index scope)))
+    (rsr/agent-sessions--with-file-memo
+      (let ((seen (make-hash-table :test #'equal)) choices)
+        (dolist (known (rsr/agent-search--known-projects))
+          (let* ((dir (file-name-as-directory (expand-file-name known)))
+                 (key (if (file-remote-p dir) dir
+                        (let ((canonical (rsr/agent-sessions--canonical-path dir)))
+                          (or (rsr/agent-sessions--canonical-path
+                               (nth 3 (rsr/agent-sessions--checkout canonical)))
+                              canonical)))))
+            (unless (gethash key seen)
+              (puthash key t seen)
+              (let* ((label (directory-file-name (abbreviate-file-name dir)))
+                     ;; Separate the project key from identical workspace names.
+                     (candidate (concat (replace-regexp-in-string "[›\n]" " " label)
+                                        (rsr/agent-search--candidate-suffix 2))))
+                (push (cons candidate (list :project dir :project-label label :project-key key))
+                      choices)))))
+        (pcase-let ((`(,index . ,entries)
+                     (rsr/agent-sessions--picker-index (nreverse choices) #'downcase
+                                                      #'rsr/agent-search--candidate-suffix)))
+          (dolist (entry entries)
+            (put-text-property 0 (length (car entry)) 'rsr/agent-search-value (cdr entry) (car entry)))
+          (setf (rsr/agent-search--scope-project-index scope) index
+                (rsr/agent-search--scope-projects scope) (mapcar #'car entries)))))))
+
+(defun rsr/agent-search--project-visible-p (value filters)
+  "Non-nil when project row VALUE shows under FILTERS.
+With `@workspace' also set, the workspace row stands for an open project."
+  (not (and (memq 'workspace filters)
+            (member (plist-get value :project-key)
+                    (rsr/agent-search--tree-workspace-homes rsr/agent-search--tree)))))
+
+(defun rsr/agent-search--project-matches-p (filters)
+  (and (memq 'project filters) (not (memq 'inbox filters)) (not (memq 'unread filters))))
+
+(defun rsr/agent-search--project-rows (input scope)
+  (when (and (rsr/agent-search--project-mode-p input)
+             (rsr/agent-search--project-matches-p (rsr/agent-search--filters input)))
+    (rsr/agent-search--project-scope scope)
+    (let ((filters (rsr/agent-search--filters input)))
+      (seq-filter (lambda (s) (rsr/agent-search--project-visible-p
+                               (rsr/agent-search--value s) filters))
+                  (rsr/agent-search--scope-projects scope)))))
+
+(defun rsr/agent-search--first-project (line)
+  (when-let* (((stringp line))
+              (input (rsr/agent-search--parse line))
+              ((and (rsr/agent-search--project-mode-p input)
+                    (string-empty-p (string-trim (rsr/agent-search--field input)))))
+              (scope (rsr/agent-search--cached-scope nil))
+              (row (car (rsr/agent-search--project-rows input scope))))
+    (rsr/agent-search--value row)))
+
+(defun rsr/agent-search--project-entry (input scope field)
+  (when (and (rsr/agent-search--project-mode-p input)
+             (rsr/agent-search--project-matches-p (rsr/agent-search--filters input)))
+    (rsr/agent-search--project-scope scope)
+    (let ((entry (gethash (downcase field) (rsr/agent-search--scope-project-index scope))))
+      (and entry (rsr/agent-search--project-visible-p
+                  (cdr entry) (rsr/agent-search--filters input))
+           entry))))
+
+(defun rsr/agent-search--project-row-count (scope filters &optional settled)
+  "Count project rows FILTERS leave in root SCOPE, scanning if needed.
+Without SETTLED, an unscanned list counts 0: typing `@' must not scan the disk."
+  (if (rsr/agent-search--project-matches-p filters)
+      (progn
+        (when settled (rsr/agent-search--project-scope scope))
+        (cl-count-if (lambda (s) (rsr/agent-search--project-visible-p
+                                  (rsr/agent-search--value s) filters))
+                     (rsr/agent-search--scope-projects scope)))
+    0))
+
+(defun rsr/agent-search--project-match-label (value query)
+  "Use the project's basename unless QUERY looks like a path.
+A fuzzy match on parent directories should not preempt Create workspace."
+  (when-let ((label (plist-get value :project-label)))
+    (if (string-search "/" query) label (file-name-nondirectory label))))
+
+(defun rsr/agent-search--project-name-tier (value query)
+  "Rank project VALUE for QUERY.
+0 is a name containing it, 1 a name matching it fuzzily, 2 a path only."
+  (let* ((name (downcase (file-name-nondirectory (or (plist-get value :project-label) ""))))
+         (words (split-string (downcase query) " " t)))
+    (cond ((null words) 0)
+          ((cl-every (lambda (w) (string-search w name)) words) 0)
+          ((cl-every (lambda (w) (let ((i 0))
+                                   (and (cl-every (lambda (c) (setq i (cl-position c name :start i))
+                                                    (and i (setq i (1+ i))))
+                                                  w)
+                                        t)))
+                     words)
+           1)
+          (t 2))))
+
+(defun rsr/agent-search--project-rank (rows query)
+  "Stably order project ROWS so name matches for QUERY precede path-only ones.
+A query containing `/' is a path and keeps ROWS as they are."
+  (if (or (not (consp rows)) (string-search "/" query)
+          (string-empty-p (string-trim query))
+          (not (cl-some (lambda (s) (plist-get (rsr/agent-search--value s) :project)) rows)))
+      rows
+    (let ((tiers (mapcar (lambda (s)
+                           (cons s (let ((v (rsr/agent-search--value s)))
+                                     (if (plist-get v :project)
+                                         (rsr/agent-search--project-name-tier v query)
+                                       0))))
+                         rows)))
+      (mapcar #'car (sort tiers (lambda (a b) (< (cdr a) (cdr b))))))))
+
+(defun rsr/agent-search--project-affix ()
+  (list (list (rsr/agent-workspace--picker-icon 'folder "P ") "")))
+
+(defun rsr/agent-search--project-hints (input scope)
+  (cons (rsr/agent-search--hint-item "RET" "open project")
+        (rsr/agent-search--common-hint-parts input scope)))
+
 ;;;; Ended workspace attachments
 
 (defun rsr/agent-search--build-ended (owner)
@@ -452,7 +599,7 @@ The characters survive property-free lookup without adding searchable digits."
     (when (or owner (not path)) (gethash owner (rsr/agent-search--tree-scopes rsr/agent-search--tree)))))
 
 (defun rsr/agent-search--attachment-kinds (filters)
-  (seq-remove (lambda (f) (memq f '(workspace view here unread inbox ended))) filters))
+  (seq-remove (lambda (f) (memq f '(workspace project view here unread inbox ended))) filters))
 
 (defun rsr/agent-search--workspace-matches-p (filters unread)
   (and (memq 'workspace filters) (not (memq 'inbox filters))
@@ -471,21 +618,22 @@ The characters survive property-free lookup without adding searchable digits."
         ((plist-get row :ended) nil)
         ((plist-get row :workspace)
          (rsr/agent-search--workspace-matches-p filters (plist-get row :search-unread-p)))
+        ((plist-get row :project) (rsr/agent-search--project-matches-p filters))
         (t (funcall (rsr/agent-search--attachment-test filters owner (rsr/agent-search--attachment-kinds filters)) row))))
 
 (defun rsr/agent-search--scope-filter (scope filters &optional navigation)
   "Return a candidate predicate for SCOPE and FILTERS.
 NAVIGATION keeps Go to rows in ordinary search, but not in projections."
   (let* ((owner (rsr/agent-search--scope-owner scope))
-         (workspaces (and (not owner) (memq 'workspace filters)))
+         (projection (and (not owner) (or (memq 'workspace filters) (memq 'project filters))))
          (kinds (rsr/agent-search--attachment-kinds filters))
-         (attachments (and (or kinds (not workspaces))
+         (attachments (and (or kinds (not projection))
                            (rsr/agent-search--attachment-test filters owner kinds))))
-    (when (or attachments (and navigation (not workspaces)))
+    (when (or attachments (and navigation (not projection)))
       (lambda (s)
         (let ((value (rsr/agent-search--value s)))
           (if (plist-get value :level)
-              (and navigation (not workspaces))
+              (and navigation (not projection))
             (and attachments (funcall attachments value))))))))
 
 (defconst rsr/agent-search--chips
@@ -496,7 +644,7 @@ NAVIGATION keeps Go to rows in ordinary search, but not in projections."
 (defun rsr/agent-search--filter-available-p (filter path)
   "Whether FILTER is offered at PATH."
   (pcase filter
-    ('workspace (null path))
+    ((or 'workspace 'project) (null path))
     ('ended (and path (not (cdr path))))
     (_ t)))
 
@@ -525,6 +673,7 @@ NAVIGATION keeps Go to rows in ordinary search, but not in projections."
                            (rsr/agent-search--workspace-scope scope)
                            (seq-filter (lambda (s) (rsr/agent-search--matches (rsr/agent-search--value s) filters nil))
                                        (rsr/agent-search--scope-workspaces scope)))
+                         (rsr/agent-search--project-rows input scope)
                          (when-let ((pred (rsr/agent-search--scope-filter scope filters t)))
                            (seq-filter pred rows)))))))))
 
@@ -553,14 +702,14 @@ NAVIGATION keeps Go to rows in ordinary search, but not in projections."
                         'rsr/agent-search-value (list :create-workspace text))))))))
 
 (defun rsr/agent-search--workspace-name-match-p (query candidates)
-  "Non-nil when QUERY matches a visible workspace name in CANDIDATES."
+  "Non-nil when QUERY matches a visible workspace or project name in CANDIDATES."
   (let ((text (string-trim query)))
     (when-let (((not (string-empty-p text)))
                (names (cl-loop for s in candidates
                                for v = (rsr/agent-search--value s)
-                               for ws = (plist-get v :workspace)
-                               when ws collect (replace-regexp-in-string
-                                                "[›\n]" " " (plist-get ws :name)))))
+                               for name = (or (plist-get (plist-get v :workspace) :name)
+                                              (rsr/agent-search--project-match-label v text))
+                               when name collect (replace-regexp-in-string "[›\n]" " " name))))
       (let ((completion-lazy-hilit nil)
             (completion-lazy-hilit-fn nil)
             (completion-ignore-case t))
@@ -584,7 +733,7 @@ NAVIGATION keeps Go to rows in ordinary search, but not in projections."
     ('lambda
      (or (and (rsr/agent-search--resolve string string pred) t)
          (let ((i (rsr/agent-search--parse string)))
-           (and (rsr/agent-search--workspace-mode-p i)
+           (and (or (rsr/agent-search--workspace-mode-p i) (rsr/agent-search--project-mode-p i))
                 (string-empty-p (string-trim (rsr/agent-search--field i)))))))
     (_ (let* ((input (rsr/agent-search--parse string)) (field (rsr/agent-search--field input))
               (prefix (substring string 0 (rsr/agent-search--base input)))
@@ -599,6 +748,8 @@ NAVIGATION keeps Go to rows in ordinary search, but not in projections."
                                   (string-prefix-p "@" field)
                                   (rsr/agent-search--filter (substring field 1))) "" field))
               (result (complete-with-action action source match-arg pred)))
+         (when (and (eq action t) (rsr/agent-search--project-mode-p input))
+           (setq result (rsr/agent-search--project-rank result actual)))
          (when (and create (or (not pred) (funcall pred create)))
            (cond ((string-empty-p field)
                   (setq result (if (rsr/agent-search--workspace-name-match-p actual source)
@@ -635,6 +786,7 @@ NAVIGATION keeps Go to rows in ordinary search, but not in projections."
                                                    (rsr/agent-search--workspace-scope scope)
                                                    (gethash (downcase field)
                                                             (rsr/agent-search--scope-workspace-index scope)))
+                                              (rsr/agent-search--project-entry i scope field)
                                               (gethash (downcase field) (rsr/agent-search--scope-index scope)))))))
                             (chip (car (member field (rsr/agent-search--chips i))))
                             (create-name (and ws-mode scope (not entry) (not chip)
@@ -669,6 +821,7 @@ NAVIGATION keeps Go to rows in ordinary search, but not in projections."
                        when (and (plist-get v :workspace)
                                  (rsr/agent-search--matches v filters nil))
                        return v)))))
+      (rsr/agent-search--first-project (or input candidate))
       'no-row))
 
 (defun rsr/agent-search--group (s transform)
@@ -676,6 +829,7 @@ NAVIGATION keeps Go to rows in ordinary search, but not in projections."
     (let ((v (rsr/agent-search--value s)))
       (cond ((plist-get v :create-workspace) "New")
             ((plist-get v :workspace) "Live workspaces")
+            ((plist-get v :project) "Projects")
             ((rsr/agent-search--view-item v) (plist-get v :group))
             ((plist-get v :level) "Go to")
             ((plist-get v :chip) "Filters")
@@ -686,15 +840,17 @@ NAVIGATION keeps Go to rows in ordinary search, but not in projections."
 (defvar rsr/agent-search--affix-input nil
   "Input parsed by the completion table for non-Consult filter rows.")
 
-(defun rsr/agent-search--project-count (scope filters)
-  "Count the rows that FILTERS would leave in SCOPE."
+(defun rsr/agent-search--project-count (scope filters &optional settled)
+  "Count rows that FILTERS would leave in SCOPE.
+SETTLED is non-nil when `project' is already a chosen filter."
   (cond
    ((memq 'ended filters)
     (length (rsr/agent-search--ended-candidates scope filters)))
    ((memq 'view filters)
     (length (rsr/agent-search--view-rows scope filters)))
    (t
-    (+ (if-let ((pred (rsr/agent-search--scope-filter scope filters)))
+    (+ (rsr/agent-search--project-row-count scope filters settled)
+       (if-let ((pred (rsr/agent-search--scope-filter scope filters)))
            (cl-count-if pred (rsr/agent-search--scope-candidates scope)) 0)
        (if-let ((facts (and (memq 'workspace filters) (rsr/agent-search--scope-workspace-facts scope))))
            (cl-loop for unread being the hash-values of facts
@@ -713,7 +869,7 @@ NAVIGATION keeps Go to rows in ordinary search, but not in projections."
                  (cl-loop for (filter . _) in rsr/agent-search--filter-keys
                           when (rsr/agent-search--filter-available-p filter path)
                           collect (cons filter (rsr/agent-search--project-count
-                                                scope (cons filter key))))
+                                                scope (cons filter key) (memq 'project key))))
                  cache))))
 
 (defun rsr/agent-search--chip-affix (s filter input)
@@ -746,6 +902,7 @@ NAVIGATION keeps Go to rows in ordinary search, but not in projections."
                               ((plist-get v :workspace)
                                (list (cdr (rsr/agent-workspace--picker-affix
                                            s (plist-get v :workspace) (plist-get v :summary)))))
+                              ((plist-get v :project) (rsr/agent-search--project-affix))
                               ((rsr/agent-search--view-item v) (list (plist-get v :affix)))
                               ((plist-get v :level)
                                (list (list "→ " (propertize (format "  %s · %d" (plist-get v :type)
@@ -845,7 +1002,7 @@ NAVIGATION keeps Go to rows in ordinary search, but not in projections."
     (rsr/agent-search--replace (or path (rsr/agent-search--path i))
                                (cond ((plist-get v :chip)
                                       (append (remq (plist-get v :chip) chips) (list (plist-get v :chip))))
-                                     (path (remq 'workspace chips))
+                                     (path (remq 'project (remq 'workspace chips)))
                                      (t chips))
                                "")))
 
@@ -923,7 +1080,7 @@ NAVIGATION keeps Go to rows in ordinary search, but not in projections."
          (v (rsr/agent-search--selected)))
     (cond ((or (eq (car (plist-get v :level)) 'folder) (plist-get v :chip))
            (rsr/agent-search--enter v))
-          ((and (rsr/agent-search--workspace-mode-p i)
+          ((and (or (rsr/agent-search--workspace-mode-p i) (rsr/agent-search--project-mode-p i))
                 (not (bound-and-true-p vertico--input))
                 (string-empty-p (string-trim field)))
            (exit-minibuffer))
@@ -1222,10 +1379,14 @@ prompt as showing only the first `rsr/agent-search--file-limit' entries."
                        (length (plist-get (rsr/agent-search--scope-ended scope) :candidates)))
                       ((memq 'view (rsr/agent-search--filters i))
                        (length (rsr/agent-search--view-rows scope nil)))
-                      ((rsr/agent-search--workspace-mode-p i)
-                       (rsr/agent-search--workspace-scope scope)
-                       (let ((extra (rsr/agent-search--attachment-kinds (rsr/agent-search--filters i))))
-                         (+ (length (rsr/agent-search--scope-workspaces scope))
+                      ((or (rsr/agent-search--workspace-mode-p i) (rsr/agent-search--project-mode-p i))
+                       (let* ((workspaces (rsr/agent-search--workspace-mode-p i))
+                              (filters (rsr/agent-search--filters i))
+                              (extra (rsr/agent-search--attachment-kinds filters)))
+                         (+ (if workspaces
+                                (length (rsr/agent-search--scope-workspaces (rsr/agent-search--workspace-scope scope)))
+                              0)
+                            (length (rsr/agent-search--project-rows i scope))
                             (if (rsr/agent-search--create-candidate i (rsr/agent-search--field i)) 1 0)
                             (if extra
                                 (cl-count-if (lambda (s) (not (plist-get (rsr/agent-search--value s) :level)))
@@ -1251,6 +1412,9 @@ prompt as showing only the first `rsr/agent-search--file-limit' entries."
   (let* ((dsf (and (bound-and-true-p vertico--metadata)
                    (completion-metadata-get vertico--metadata 'display-sort-function)))
          (sorted (if dsf (funcall dsf candidates) candidates))
+         ;; The flex style orders by score over the whole path; names come first.
+         (sorted (rsr/agent-search--project-rank
+                  sorted (rsr/agent-search--field (rsr/agent-search--input))))
          (create (cl-find-if (lambda (s) (plist-get (rsr/agent-search--value s) :create-workspace))
                              sorted)))
     (if (not create)
@@ -1262,7 +1426,8 @@ prompt as showing only the first `rsr/agent-search--file-limit' entries."
           (cons create rest))))))
 
 (defconst rsr/agent-search--kind-key-order
-  '(plan codebase worktree agent terminal agenda note issue pr file other inbox unread here workspace ended view)
+  '(plan codebase worktree agent terminal agenda note issue pr file other inbox unread here
+    workspace project ended view)
   "Display order of the `C-c k' legend.")
 
 (defun rsr/agent-search--hint-item (key desc)
@@ -1389,7 +1554,7 @@ ROWS is nil in the normal resizing minibuffer."
     (rsr/agent-search--hint-item "TAB" "go in")))
 
 (defun rsr/agent-search--workspace-neighbor-key ()
-  "Return a motion key that will select a workspace next to Create."
+  "Return a motion key that will select a workspace or project next to Create."
   (when (and (bound-and-true-p vertico--input) (>= vertico--index 0))
     (cl-loop for (key cmd step) in '(("C-n" vertico-next 1) ("C-p" vertico-previous -1))
              for index = (+ vertico--index step)
@@ -1399,7 +1564,8 @@ ROWS is nil in the normal resizing minibuffer."
                                      ((and vertico-cycle (not vertico--allow-prompt))
                                       (mod index vertico--total)))
              when (and destination (eq cmd (key-binding (kbd key)))
-                       (plist-get (rsr/agent-search--value (nth destination vertico--candidates)) :workspace))
+                       (let ((value (rsr/agent-search--value (nth destination vertico--candidates))))
+                         (or (plist-get value :workspace) (plist-get value :project))))
              return key)))
 
 (defun rsr/agent-search--embark-key-p ()
@@ -1449,7 +1615,8 @@ ROWS is nil in the normal resizing minibuffer."
         (delq nil
               (list (rsr/agent-search--hint-item "RET" "create")
                     (when-let ((key (rsr/agent-search--workspace-neighbor-key)))
-                      (rsr/agent-search--hint-item key "pick an existing one"))
+                      (rsr/agent-search--hint-item key (if (rsr/agent-search--project-mode-p input)
+                                                          "pick a match" "pick an existing one")))
                     (rsr/agent-search--hint-item "C-c DEL" "all search")
                     (rsr/agent-search--hint-item "C-c ?" "hide"))))
        ((plist-get row :workspace)
@@ -1465,6 +1632,7 @@ ROWS is nil in the normal resizing minibuffer."
                         (rsr/agent-search--hint-item "DEL" "all search")
                       (rsr/agent-search--hint-item "C-c DEL" "all search"))
                     (rsr/agent-search--hint-item "C-c ?" "hide"))))
+       ((plist-get row :project) (rsr/agent-search--project-hints input scope))
        ((plist-get row :level)
         (append
          (delq nil
@@ -1613,10 +1781,12 @@ ROWS is nil in the normal resizing minibuffer."
                                            (list :keys (cons "M-." (ensure-list
                                                                     (bound-and-true-p consult-preview-key)))
                                                  :predicate (lambda (cand)
-                                                              (if (and (consp cand) (or (plist-get cand :workspace)
-                                                                                        (rsr/agent-search--view-item cand)))
-                                                                  "M-."
-                                                                (bound-and-true-p consult-preview-key)))))
+                                                              (cond ((and (consp cand) (or (plist-get cand :workspace)
+                                                                                           (rsr/agent-search--view-item cand)))
+                                                                     "M-.")
+                                                                    ;; Clear a previous preview, but display nothing.
+                                                                    ((and (consp cand) (plist-get cand :project)) 'any)
+                                                                    (t (bound-and-true-p consult-preview-key))))))
                          :state (and rsr/agent-sessions-picker-preview (rsr/agent-search--preview-state)))
         (rsr/agent-search--lookup (completing-read "Search: " #'rsr/agent-search--table nil t line))))))
 
@@ -1691,6 +1861,7 @@ C-c f finds a file in the selected folder attachment."
                (rsr/agent-workspace--switch-to (plist-get (plist-get v :workspace) :id)))
               ((plist-get v :create-workspace)
                (rsr/agent-workspace-switch (plist-get v :create-workspace)))
+              ((plist-get v :project) (rsr/agent-workspace-from-repo (plist-get v :project)))
               ((eq (car chosen) 'workspace)
                (rsr/agent-workspace--switch-to (rsr/agent-attachments--owner-id chosen)))
               ((eq (car chosen) 'session)

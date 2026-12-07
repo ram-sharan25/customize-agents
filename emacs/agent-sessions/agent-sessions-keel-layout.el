@@ -35,17 +35,13 @@
 (declare-function rsr/agent-workspace--buffer-member "agent-workspace" (buf))
 (declare-function rsr/agent-workspace--landing-interactive "agent-workspace")
 (declare-function rsr/agent-workspace-switch "agent-workspace" (&optional name))
-(declare-function rsr/agent-workspace-from-repo "agent-workspace" (dir))
-(declare-function rsr/agent-workspace--switch-to "agent-workspace" (id))
-(declare-function rsr/agent-workspace--live "agent-workspace" ())
-(declare-function rsr/agent-workspace--pick "agent-workspace" (prompt category live &rest options))
+(declare-function rsr/agent-search "agent-search" (&optional start filters &key open-sole))
+(defvar rsr/agent-sessions--dir)
 (defvar rsr/agent-workspace--landing-override)
 (defvar rsr/agent-workspace-current nil)
 (defvar rsr/agent-workspace--replace-key nil)
 (declare-function ghostel "ghostel")
 (declare-function ghostel-send-key "ghostel")
-(declare-function magit-list-repos "magit-repos")
-(defvar projectile-known-projects)
 (defvar rsr/agent-sessions-terminal)
 (defvar rsr/agent-sessions--open-options)
 (defvar rsr/agent-sessions-buffer-name)
@@ -496,7 +492,7 @@ the saved state has never held is split off below the place."
       (puthash set-id place rsr/agent-keel--set-places))
     (get-buffer-window buf)))
 
-;;; Keys and the sessionizer
+;;; Keys
 
 (defvar rsr/agent-keel-prefix-map
   (let ((m (make-sparse-keymap)))
@@ -506,14 +502,16 @@ the saved state has never held is split off below the place."
     (define-key m (kbd "n") #'rsr/agent-keel-next-terminal)
     (define-key m (kbd "p") #'rsr/agent-keel-previous-terminal)
     (define-key m (kbd "s") #'rsr/agent-workspace-switch)
-    (define-key m (kbd "f") #'rsr/agent-keel-sessionizer)
+    (define-key m (kbd "f") #'rsr/agent-keel-find-project)
     (define-key m (kbd "x") #'rsr/agent-keel-kill-pane)
     (define-key m (kbd "C-b") #'rsr/agent-keel-send-prefix)
     m)
-  "The C-b prefix inside keel panes.  Add bindings with `define-key' in your config.")
+  "The C-b prefix inside keel panes.
+Add bindings with `define-key' in your config.")
 
-;; `defvar' keeps the map of an older load: `C-b s' was the chooser there.
+;; `defvar' keeps the map of an older load; update the keys moved to search.
 (define-key rsr/agent-keel-prefix-map (kbd "s") #'rsr/agent-workspace-switch)
+(define-key rsr/agent-keel-prefix-map (kbd "f") #'rsr/agent-keel-find-project)
 
 (define-key rsr/agent-keel-pane-mode-map (kbd "C-b") rsr/agent-keel-prefix-map)
 
@@ -672,27 +670,11 @@ stop is the workspace's only one."
                                        (rsr/agent-keel--live-panes))))
         #'string<))
 
-(defun rsr/agent-keel--known-projects ()
-  "Magit's repositories, then the projects Projectile already knows, abbreviated.
-Projectile is never loaded."
-  (delete-dups (mapcar (lambda (d) (directory-file-name (abbreviate-file-name d)))
-                       (append (and (require 'magit-repos nil t) (magit-list-repos))
-                               (bound-and-true-p projectile-known-projects)))))
-
-(defun rsr/agent-keel-sessionizer ()
-  "Switch to a workspace, or start one from a project checkout.
-The choices are the live workspaces by name and the known projects.  A
-workspace is switched to, its saved screen restored; a project is that
-repository's workspace (a linked worktree resolves to its main checkout), made
-when there is none, with a shell in it."
+(defun rsr/agent-keel-find-project ()
+  "Search live workspaces and known projects."
   (interactive)
-  (let ((pick (rsr/agent-workspace--pick "Workspace or project › " 'agent-sessionizer
-                                         (rsr/agent-workspace--live)
-                                         :projects (rsr/agent-keel--known-projects)
-                                         :prefix "workspace " :require-match t)))
-    (cond ((consp pick) (rsr/agent-workspace--switch-to (plist-get pick :id)))
-          ((stringp pick) (rsr/agent-workspace-from-repo (expand-file-name pick)))
-          (t (user-error "Nothing chosen")))))
+  (require 'agent-search (expand-file-name "agent-search" rsr/agent-sessions--dir))
+  (rsr/agent-search "all › @workspace @project "))
 
 ;;; Agent commands
 

@@ -598,27 +598,6 @@ running Emacs holds it."
     (seq-sort (lambda (left right) (< (funcall rank left) (funcall rank right)))
               workspaces)))
 
-(cl-defun rsr/agent-workspace--pick (prompt category live
-                                    &key projects prefix require-match)
-  "Pick from LIVE workspaces and optional PROJECTS, using completion CATEGORY.
-PREFIX, if non-nil, is added to workspace names."
-  (let* ((summaries (rsr/agent-sessions--workspace-summaries live))
-         (ordered (rsr/agent-workspace--ordered live summaries))
-         (project-icon (when projects (rsr/agent-workspace--picker-icon 'folder "P "))))
-    (rsr/agent-sessions--pick
-     prompt (append (mapcar (lambda (row) (cons (concat prefix (plist-get row :name)) row)) ordered)
-                    (mapcar (lambda (path) (cons (concat "project " path) path)) projects))
-     category :require-match require-match
-     :preview (and live
-                   (let ((screens (make-hash-table :test #'eql)))
-                     (cons 'on-demand (lambda (row) (rsr/agent-workspace--preview row screens)))))
-     :group (lambda (row) (if (consp row) "Live workspaces" "Projects"))
-     :affix (lambda (candidate row)
-              (if (consp row)
-                  (rsr/agent-workspace--picker-affix
-                   candidate row (gethash (plist-get row :id) summaries))
-                (list candidate project-icon ""))))))
-
 ;;;###autoload
 (defun rsr/agent-workspace-switch (&optional name)
   "Switch to workspace NAME, creating a shell if new.

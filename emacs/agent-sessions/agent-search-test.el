@@ -412,7 +412,7 @@
           (base "A › @plan "))
       (should (equal (mapcar (lambda (s) (plist-get (rsr/agent-search--value s) :chip))
                              (rsr/agent-search--completions "all › @" table))
-                     '(worktree agent terminal plan codebase issue pr note agenda file other inbox unread here workspace view)))
+                     '(worktree agent terminal plan codebase issue pr note agenda file other inbox unread here workspace project view)))
       ;; Below `all ›', `@workspace' is omitted so it cannot filter attachments out.
       (should (equal (mapcar (lambda (s) (plist-get (rsr/agent-search--value s) :chip))
                              (rsr/agent-search--completions (concat base "@") table))
@@ -2086,7 +2086,7 @@
                             (legend (string-join (last rows 2) " ")))
                        (should (cl-every (lambda (s) (<= (string-width s) 61)) (last rows 2)))
                        (should (equal (split-string legend " " t)
-                                      '("p✓" "c" "w" "a" "t" "g" "n" "i" "r" "f" "o" "b" "u" "." "s" "v" "C-g")))
+                                      '("p✓" "c" "w" "a" "t" "g" "n" "i" "r" "f" "o" "b" "u" "." "s" "j" "v" "C-g")))
                        (setq-local rsr/agent-search-test--legend-seen t))))))
       (cl-letf (((symbol-function 'rsr/agent-search--popup-size) (lambda () '(61 . 6))))
         (advice-add 'vertico--display-candidates :after watch)
@@ -2119,6 +2119,169 @@
      (lambda () (setq after-reload (rsr/agent-search-test--many-files))) nil "<f5> RET")
     (should (equal "file-000" after-unload))
     (should (equal after-unload after-reload))))
+
+;;;; Known projects
+
+(defvar projectile-known-projects)
+(defvar magit-repository-directories)
+
+(ert-deftest rsr/agent-search-project-is-root-only-and-yields-to-view-and-ended ()
+  (dolist (line '("all › @project " "all › @workspace @project "))
+    (should (rsr/agent-search--project-mode-p (rsr/agent-search--parse line))))
+  (dolist (line '("A › @project " "all › @project @view " "all › @project @ended "
+                  "all › @view @project "))
+    (should-not (rsr/agent-search--project-mode-p (rsr/agent-search--parse line))))
+  (should-not (rsr/agent-search--filter-available-p 'project '("A")))
+  (should (rsr/agent-search--filter-available-p 'project nil)))
+
+(ert-deftest rsr/agent-search-project-rows-use-known-sources-without-processes ()
+  (require 'magit-repos)
+  (rsr/agent-attachments-test--with-db
+    (let* ((root (make-temp-file "agent-search-projects-" t))
+           (repo (expand-file-name "magit/" root))
+           (open (expand-file-name "open/" root))
+           (linked (expand-file-name "linked/" root))
+           (alias (expand-file-name "alias/" root))
+           (plain (expand-file-name "plain/" root))
+           (nested (expand-file-name "nested/not-scanned/.git" root))
+           (magit-repository-directories (list (cons root 1)))
+           (projectile-known-projects nil)
+           (rsr/agent-search--affixes (make-hash-table :test #'equal))
+           (rsr/agent-sessions-icons nil)
+           (line "all › @workspace @project ")
+           (scans 0)
+           (magit-scan (symbol-function 'magit-list-repos))
+           (require-feature (symbol-function 'require)))
+      (unwind-protect
+          (progn
+            (dolist (p (list (expand-file-name ".git" repo) (expand-file-name ".git" open) linked plain nested))
+              (make-directory p t))
+            (with-temp-file (expand-file-name ".git" linked)
+              (insert "gitdir: " (expand-file-name ".git/worktrees/linked" open) "\n"))
+            (make-symbolic-link (directory-file-name open) (directory-file-name alias))
+            (rsr/agent-workspace--create "already open" open)
+            (cl-letf (((symbol-function 'rsr/agent-sessions--live-entries) #'ignore)
+                      ((symbol-function 'magit-list-repos)
+                       (lambda () (cl-incf scans) (funcall magit-scan)))
+                      ((symbol-function 'require)
+                       (lambda (feature &rest args)
+                         (should-not (eq feature 'projectile))
+                         (apply require-feature feature args)))
+                      ((symbol-function 'process-file) (lambda (&rest _) (ert-fail "listing ran a process")))
+                      ((symbol-function 'call-process) (lambda (&rest _) (ert-fail "listing ran a process")))
+                      ((symbol-function 'make-process) (lambda (&rest _) (ert-fail "listing ran a process"))))
+              (let ((rsr/agent-search--tree (plist-get (rsr/agent-search--snapshot line) :tree)))
+                (rsr/agent-search-test--rows "all › @workspace ")
+                (should (zerop scans))
+                ;; Typing `@' offers the chip without scanning the disk.
+                (rsr/agent-search-test--rows "all › @")
+                (should (zerop scans))
+                (should (equal (sort (mapcar (lambda (r) (plist-get r :project))
+                                             (rsr/agent-search-test--rows "all › @j "))
+                                     #'string<)
+                               (sort (list repo open) #'string<))))
+              (setq projectile-known-projects (list plain alias linked repo))
+              (let* ((rsr/agent-search--tree (plist-get (rsr/agent-search--snapshot line) :tree))
+                     (rows (rsr/agent-search-test--rows line))
+                     (cands (all-completions line #'rsr/agent-search--table))
+                     (projects (seq-filter (lambda (s) (plist-get (rsr/agent-search--value s) :project)) cands)))
+                (should (equal (mapcar (lambda (s) (rsr/agent-search--group s nil)) cands)
+                               '("Live workspaces" "Live workspaces" "Projects" "Projects")))
+                (should (equal (delq nil (mapcar (lambda (r) (plist-get r :project)) rows)) (list repo plain)))
+                (should (equal (cadr (rsr/agent-search--affix (car projects))) "P "))
+                (should (equal (rsr/agent-search--lookup (concat line (substring-no-properties (car projects))) nil line)
+                               (rsr/agent-search--value (car projects))))
+                (should (equal (rsr/agent-search-test--rows "all › @j @unread ") nil))
+                (should (= 3 (rsr/agent-search--project-count (rsr/agent-search--scope nil) '(project) t)))
+                (should (equal '((:chip project)) (rsr/agent-search-test--rows "all › @j")))
+                (should-not (rsr/agent-search-test--rows "A › @j"))
+                (should (= 2 scans)))))
+        (delete-directory root t)))))
+
+(ert-deftest rsr/agent-search-project-name-matches-rank-before-path-only ()
+  (let* ((rows (mapcar (lambda (p)
+                         (propertize p 'rsr/agent-search-value
+                                     (list :project p :project-label (directory-file-name p))))
+                       '("~/src/apps/other-service/" "~/src/api/" "~/src/rapid/")))
+         (names (lambda (q) (mapcar (lambda (s) (file-name-nondirectory
+                                                 (plist-get (rsr/agent-search--value s) :project-label)))
+                                    (rsr/agent-search--project-rank rows q)))))
+    ;; Name containing the text, then a fuzzy name match, then path only.
+    (should (equal (funcall names "api") '("api" "rapid" "other-service")))
+    ;; A query with a slash is a path: keep the given order.
+    (should (equal (funcall names "src/api") '("other-service" "api" "rapid")))
+    (should (equal (funcall names "") '("other-service" "api" "rapid")))))
+
+(ert-deftest rsr/agent-search-project-ret-order-actions-and-hints ()
+  (rsr/agent-search-test--tree
+    (let* ((root (make-temp-file "agent-search-project-" t))
+           (repo (expand-file-name "matching-repo/" root))
+           (plain (expand-file-name "not-a-repo/" root))
+           (magit-repository-directories nil)
+           (projectile-known-projects (list repo plain))
+           (rsr/agent-search-key-hints t)
+           result opened saved)
+      (unwind-protect
+          (progn
+            (make-directory (expand-file-name ".git" repo) t)
+            (make-directory plain)
+            (cl-letf (((symbol-function 'rsr/agent-workspace-new)
+                       (lambda (name &optional home) (push (cons name home) opened) 'new))
+                      ((symbol-function 'rsr/agent-workspace--switch-to) (lambda (id) (setq saved id))))
+              (rsr/agent-search-test--run-prompt
+               (lambda () (setq result (call-interactively #'rsr/agent-keel-find-project)))
+               `(("<f6>" . ,(lambda ()
+                              (interactive)
+                              (should (equal (minibuffer-contents-no-properties)
+                                             "all › @workspace @project matching-repo"))
+                              (should (equal (plist-get (rsr/agent-search--selected) :project) repo))
+                              (should (string-prefix-p "RET open project" (rsr/agent-search-test--hint-text 120)))
+                              (should-not (string-match-p "M-\\.\\|TAB\\|C-c f" (rsr/agent-search-test--hint-text 120)))
+                              (should (cl-some (lambda (s) (plist-get (rsr/agent-search--value s) :create-workspace))
+                                               vertico--candidates)))))
+               "<f5> m a t c h i n g - r e p o <f6> RET")
+              (should (eq result 'new))
+              (should (equal opened (list (cons "matching-repo" repo))))
+              (rsr/agent-search-test--run-prompt
+               #'rsr/agent-keel-find-project nil "<f5> A RET")
+              (should (eql saved w))
+              (rsr/agent-search-test--run-prompt
+               #'rsr/agent-keel-find-project nil "<f5> F r e s h RET")
+              (should (equal (car opened) '("Fresh")))
+              (let (refused)
+                (rsr/agent-search-test--run-prompt
+                 (lambda ()
+                   (condition-case err (rsr/agent-keel-find-project)
+                     (user-error (setq refused (error-message-string err)))))
+                 nil "<f5> n o t - a - r e p o RET")
+                (should (string-match-p "Not in a git checkout" refused))))
+            (should (= 2 (length opened))))
+        (delete-directory root t)))))
+
+(ert-deftest rsr/agent-search-project-rows-clear-workspace-preview-without-opening ()
+  (rsr/agent-search-test--tree
+    (let ((ws '(:workspace (:id 42)))
+          (project '(:project "/tmp/known/"))
+          (original (window-buffer (selected-window)))
+          (preview (generate-new-buffer " *project-test-preview*"))
+          calls)
+      (unwind-protect
+          (cl-letf (((symbol-function 'rsr/agent-workspace--preview)
+                     (lambda (row _) (push (plist-get row :id) calls) (set-window-buffer nil preview)))
+                    ((symbol-function 'rsr/agent-attachments--preview)
+                     (lambda (&rest _) (ert-fail "project previewed as an attachment"))))
+            (let ((state (rsr/agent-search--preview-state)))
+              (funcall state 'setup nil)
+              (unwind-protect
+                  (progn
+                    (funcall state 'preview ws)
+                    (should (eq (window-buffer (selected-window)) preview))
+                    (funcall state 'preview project)
+                    (should (eq (window-buffer (selected-window)) original))
+                    (should (equal calls '(42))))
+                (funcall state 'exit nil)
+                (funcall state 'return nil))))
+        (kill-buffer preview)))))
 
 ;;;; Ended workspace attachments
 
@@ -2357,6 +2520,21 @@
                ,@body))
          (kill-buffer agent)
          (kill-buffer shell)))))
+
+(ert-deftest rsr/agent-search-view-wins-over-project-and-workspace-rows ()
+  (rsr/agent-search-test--with-view
+    (save-window-excursion
+      (set-window-buffer (selected-window) shell)
+      (cl-letf (((symbol-function 'rsr/agent-search--known-projects)
+                 (lambda () (ert-fail "@view scanned for projects"))))
+        (let* ((snap (rsr/agent-search--snapshot "all › @view "))
+               (rsr/agent-search--tree (plist-get snap :tree))
+               (view (rsr/agent-search-test--rows "all › @view ")))
+          (should view)
+          (should-not (cl-some (lambda (v) (plist-get v :project)) view))
+          (dolist (line '("all › @project @view " "all › @view @project "
+                          "all › @workspace @view " "all › @view @workspace "))
+            (should (equal view (rsr/agent-search-test--rows line)))))))))
 
 (ert-deftest rsr/agent-search-view-rows-follow-dashboard-and-filter-by-kind-and-level ()
   (rsr/agent-search-test--with-view
