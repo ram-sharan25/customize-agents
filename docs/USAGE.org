@@ -4,7 +4,7 @@ Task by task: the key or command, and what you should see.  Keys under =C-c i= a
 
 * Open the dashboard
 
-=C-c s d= (=M-x rsr/agent-sessions-list=) opens the full dashboard (=*Agent Sessions*=); =C-c s v= picks an agent or terminal in the working view, and =C-u C-c s v= (=M-x rsr/agent-sessions-working-view=) opens the working view (=*agent-sessions: working*=) in the sidebar.
+=C-c s d= (=M-x rsr/agent-sessions-list=) opens the full dashboard (=*Agent Sessions*=); =C-c s v= opens search at =all › @view =, and =C-u C-c s v= (=M-x rsr/agent-sessions-working-view=) opens the working view (=*agent-sessions: working*=) in the sidebar.
 
 A side window opens on the left, 45 columns wide.  =*Agent Sessions*= lists every live workspace Emacs knows; =*agent-sessions: working*= filters the same tree (with every dashboard key) to only workspaces in the working view (or =No workspace in the working view; W on a workspace adds it= when empty), and refreshes keep both buffers in sync.  The tree is: workspace → folder (rows in no folder sit directly under the workspace; empty folders are shown dimmed) → session row.  Attachments are not drawn under rows; rows and workspace headings carry =✉N= for unread inbox items, and a workspace heading shows =● = when current, = [view]= when in the working view, and =!= when any row needs attention.  A worktree is not a heading; it shows as an =@branch= label.  =q= closes the window; the terminals keep running.  Change the side with =rsr/agent-sessions-display-side= (=nil= opens an ordinary window) and the width with =rsr/agent-sessions-window-width=.
 
@@ -97,7 +97,9 @@ In =@workspace= mode, typing text that is not an exact live workspace name adds 
 
 On a codebase, worktree, plan folder or file attachment that points to a directory, press =C-c f= to fuzzy-find a file inside it. The prompt shows paths relative to that folder (and =(first 20000)= when the 20,000-file cap is exceeded). =RET= visits the file without marking the folder attachment opened or read; =C-g= or =DEL= on an empty file prompt returns to the same line and row.
 
-With Consult, scrolling previews a local file or directory in another window, or shows a live pane behind the search; workspace rows preview their saved screen only on demand with =M-.=. Previewing never starts a terminal or marks an inbox item read. See [[file:WORKSPACES.org::*Optional Vertico popup][Optional Vertico popup]] to show these prompts in a centred popup.
+=C-c s v= opens =all › @view = with working-view agents and shells grouped by workspace and folder. Use =@view @agent= or =@view @terminal= to narrow by kind, or type a workspace or folder name followed by =TAB= or =/= to narrow by level. =RET= jumps to the selected live pane.
+
+With Consult, scrolling attachment rows previews local files, directories or live panes. Workspace and =@view= rows preview only on demand with =M-.=: the workspace's saved screen or the selected live pane, respectively. Previewing never starts a terminal or marks an inbox item read. See [[file:WORKSPACES.org::*Optional Vertico popup][Optional Vertico popup]] to show these prompts in a centred popup.
 
 With Embark, press =C-.= (or your binding for =embark-act=) on a candidate:
 
@@ -207,7 +209,7 @@ The whole model, the lifecycle and the upgrade are in [[file:WORKSPACES.org][WOR
 | =m=                     | Move the agent or shell at point, with what is attached to it, to another workspace or folder. |
 | =h=                     | The current workspace's history.                                                       |
 | =d=                     | The full dashboard (=*Agent Sessions*=).                                               |
-| =v=                     | Pick an agent or terminal by workspace and folder, with provider/terminal icons (=C-u C-c s v= opens the sidebar; =M-.= previews a live pane on demand). |
+| =v=                     | Search working-view agents and terminals (=all › @view =); =C-u C-c s v= opens the sidebar. |
 | =T=                     | A new shell at the checkout's root, in the workspace and folder at point.              |
 
 =C-u= before a find key, or =C-c S= followed by the same key, starts at the current workspace. After an attach the message names the key that opens it ("=C-c s p= opens it"; "=C-u C-c s p= opens it" when the owner is elsewhere in the current workspace). If neither scope reaches it, the message says it is in another workspace. The kinds: plan (=p=), codebase (=c=), worktree (=w=), agent (=a=), terminal (=t=), agenda (=g=, a TODO heading or an Area project file), note (=n=), issue (=i=, a Linear URL), pull request (=r=, a GitHub URL), file (=f=), other (=o=).  With no workspace alive, a find key offers to create one. See [[*The attachment search][The attachment search]] for actions.
