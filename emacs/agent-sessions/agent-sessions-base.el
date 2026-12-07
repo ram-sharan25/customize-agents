@@ -15,6 +15,7 @@
 (declare-function rsr/agent-sessions--session-branch "agent-sessions-render")
 (declare-function rsr/agent-sessions-note-newline "agent-sessions-commands")
 (declare-function rsr/agent-sessions-restore-filter-repo "agent-sessions-restore")
+(declare-function rsr/agent-sessions--schedule-hook-refresh "agent-sessions-hooks")
 
 ;;; Personal values (~/.customize-agents/config)
 
@@ -989,13 +990,25 @@ nil, or an app that is not installed, opens them with `browse-url'."
        (memq rsr/agent-sessions--hook-refresh-timer timer-list)))
 
 (defun rsr/agent-sessions--cancel-hook-refresh ()
-  "Cancel any pending hook-driven dashboard redraw."
-  (when (rsr/agent-sessions--hook-refresh-pending-p)
-    (cancel-timer rsr/agent-sessions--hook-refresh-timer))
-  (setq rsr/agent-sessions--hook-refresh-timer nil))
+  "Cancel any pending hook-driven dashboard redraw.
+Return non-nil if a live timer was cancelled."
+  (let ((pending (rsr/agent-sessions--hook-refresh-pending-p)))
+    (when pending
+      (cancel-timer rsr/agent-sessions--hook-refresh-timer))
+    (setq rsr/agent-sessions--hook-refresh-timer nil)
+    pending))
 
-;; A reload must drop any pending timer from the previous code.
-(rsr/agent-sessions--cancel-hook-refresh)
+(defun rsr/agent-sessions--reload-hook-refresh ()
+  "Preserve a pending hook redraw across a module reload.
+Cancels any live timer from the previous code and reschedules it
+when `rsr/agent-sessions--schedule-hook-refresh' is available."
+  (when (and (rsr/agent-sessions--cancel-hook-refresh)
+             (fboundp 'rsr/agent-sessions--schedule-hook-refresh))
+    (rsr/agent-sessions--schedule-hook-refresh)))
+
+;; A reload must drop any pending timer from the previous code without
+;; losing the redraw it was waiting to run.
+(rsr/agent-sessions--reload-hook-refresh)
 
 (defun rsr/agent-sessions--refresh-if-visible (&optional skip)
   "Refresh every open dashboard buffer other than SKIP.

@@ -39,8 +39,8 @@ delay after its first pending event."
           (run-at-time (max 0 (or rsr/agent-sessions-hook-refresh-delay 0))
                        nil #'rsr/agent-sessions--flush-hook-refresh))))
 
-;; A reload of this module alone must also drop any pending timer.
-(rsr/agent-sessions--cancel-hook-refresh)
+;; A reload of this module alone must also replace any pending timer.
+(rsr/agent-sessions--reload-hook-refresh)
 
 (defun rsr/agent-session-focus-from-notification (name)
   "Raise Emacs and show the session terminal buffer called NAME.

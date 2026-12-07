@@ -4071,25 +4071,36 @@ SCHEDULED-SYM is bound to the list of scheduled timer plists (newest first)."
         (kill-buffer term)
         (delete-directory dir t)))))
 
-(ert-deftest rsr/agent-hook-reload-cancels-pending-timer ()
-  "Reloading `agent-sessions-base' or `agent-sessions-hooks' cancels a pending timer."
-  (let* ((dir (file-name-directory (locate-library "agent-sessions-hooks")))
-         (tm1 (run-at-time 10 nil #'ignore))
-         (tm2 nil))
-    (unwind-protect
-        (progn
-          (setq rsr/agent-sessions--hook-refresh-timer tm1)
-          (load (expand-file-name "agent-sessions-base.el" dir) nil t)
-          (should-not rsr/agent-sessions--hook-refresh-timer)
-          (should-not (memq tm1 timer-list))
-          (setq tm2 (run-at-time 10 nil #'ignore))
-          (setq rsr/agent-sessions--hook-refresh-timer tm2)
-          (load (expand-file-name "agent-sessions-hooks.el" dir) nil t)
-          (should-not rsr/agent-sessions--hook-refresh-timer)
-          (should-not (memq tm2 timer-list)))
-      (when (timerp tm1) (cancel-timer tm1))
-      (when (timerp tm2) (cancel-timer tm2))
-      (rsr/agent-sessions--cancel-hook-refresh))))
+(ert-deftest rsr/agent-hook-reload-preserves-pending-redraw ()
+  "Reloading replaces a live hook timer with a fresh one and clears dead ones."
+  (rsr/agent-sessions-test--with-temp-db
+    (let ((refreshes 0)
+          (rsr/agent-sessions-hook-refresh-delay 0.05))
+      (cl-letf (((symbol-function 'rsr/agent-sessions--refresh-if-visible)
+                 (lambda (&rest _) (cl-incf refreshes))))
+        (rsr/agent-hook-test--with-fake-clock advance _scheduled
+          ;; 1. Live timer: reload cancels the old timer and schedules a fresh one.
+          (rsr/agent-hook-test--notify-event "missing" "PreToolUse")
+          (let ((tm1 rsr/agent-sessions--hook-refresh-timer))
+            (should (timerp tm1))
+            (should (memq tm1 timer-list))
+            (rsr/agent-sessions--reload-hook-refresh)
+            (let ((tm2 rsr/agent-sessions--hook-refresh-timer))
+              (should-not (memq tm1 timer-list))
+              (should (timerp tm2))
+              (should-not (eq tm1 tm2))
+              (should (memq tm2 timer-list)))
+            (funcall advance 50)
+            (should (= 1 refreshes))
+            (should-not rsr/agent-sessions--hook-refresh-timer))
+          ;; 2. Externally cancelled timer: reload clears it without rescheduling.
+          (rsr/agent-hook-test--notify-event "missing" "PostToolUse")
+          (let ((tm3 rsr/agent-sessions--hook-refresh-timer))
+            (cancel-timer tm3)
+            (rsr/agent-sessions--reload-hook-refresh)
+            (should-not rsr/agent-sessions--hook-refresh-timer)
+            (funcall advance 100)
+            (should (= 1 refreshes))))))))
 
 (ert-deftest rsr/agent-hook-cancelled-timer-reschedules ()
   "A hook timer cancelled from outside does not freeze subsequent hook redraws."
