@@ -1,7 +1,7 @@
 #!/bin/bash
 # AC31 (AC10): nothing else moves.  A and S are a set on screen beside
 # notes.txt.  A spawn, a hook event, a sync that adopts a terminal, a layout
-# save and `R' on a not-running row in another repository each leave every
+# save and `R' on a not-running row in another workspace each leave every
 # window as it was.  Only the spawn, the adoption and `R' change the owner's list.
 . "$(dirname "$0")/lib.sh"
 keel_begin AC31
@@ -55,16 +55,19 @@ ev "(rsr/agent-keel-save-layout)" >/dev/null
 sleep 1
 same_windows "layout save"; same_ids "layout save"
 
-# (5) R on a not-running row in beta
+# (5) R on a not-running row in another workspace.
 db=$keel_dir/agent-sessions.db
 now=$(date +%s)
 sqlite3 "$db" "INSERT INTO keel_terminals (owner_id, id, group_name, cwd, title, status, updated_at, instance, ended)
-               VALUES ('lostb-owner', 'lostb', 'beta', '$keel_dir/beta', 'lostb', 'stopped', $now, 'old', 0);
+               VALUES ('lostb-owner', 'lostb', 'ac31-lost', '$keel_dir/beta', 'lostb', 'stopped', $now, 'old', 0);
                INSERT INTO sessions (emacs_sid, agent_type, worktree, opened_at)
                VALUES ('lostb', NULL, '$keel_dir/beta', $now);" || fail AC31 "could not insert the not-running row"
-# the reconcile fills the lost list but draws nothing; the refresh shows the row
-ev "(progn (rsr/agent-keel--reconcile-records (mapcar (lambda (tm) (alist-get 'id tm)) (rsr/agent-keel-list)) nil)
-           (rsr/agent-sessions--refresh-if-visible) t)" >/dev/null
+# Give the lost shell a member row, then reconcile and redraw the dashboard.
+[ "$(ev_with '(let ((workspace (rsr/agent-workspace--create "ac31-lost" "@D@")))
+                 (rsr/agent-workspace--member-set (rsr/agent-keel--owner-key "lostb-owner") workspace)
+                 (rsr/agent-keel--reconcile-records (mapcar (lambda (tm) (alist-get (quote id) tm)) (rsr/agent-keel-list)) nil)
+                 (rsr/agent-sessions--refresh-if-visible) t)' D "$(elisp_str "$keel_dir/beta")")" = t ] \
+  || fail AC31 "could not register the not-running shell in its workspace"
 alive=$(keel_alive)
 dash_key lostb R || fail AC31 "no row lostb on the dashboard"
 wait_for "[ \"\$(keel_alive)\" -gt $alive ]" 10 || fail AC31 "R on lostb started nothing: $(keel list)"
