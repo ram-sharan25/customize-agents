@@ -4164,5 +4164,17 @@ SCHEDULED-SYM is bound to the list of scheduled timer plists (newest first)."
                                   messages)))))
         (mapc #'kill-buffer (list full working))))))
 
+(ert-deftest rsr/agent-hook-delay-guards-non-numbers ()
+  "Non-number or negative hook refresh delays do not signal and clamp safely."
+  (rsr/agent-sessions-test--with-temp-db
+    (cl-letf (((symbol-function 'rsr/agent-sessions--refresh-if-visible) #'ignore))
+      (rsr/agent-hook-test--with-fake-clock advance scheduled
+        (dolist (spec '((nil . 0.05) ("fast" . 0.05) (-1 . 0)))
+          (let ((rsr/agent-sessions-hook-refresh-delay (car spec)))
+            (rsr/agent-hook-test--notify-event "missing" "PreToolUse")
+            (should (equal (plist-get (car scheduled) :delay) (cdr spec)))
+            (funcall advance 100)
+            (should-not rsr/agent-sessions--hook-refresh-timer)))))))
+
 (provide 'agent-sessions-test)
 ;;; agent-sessions-test.el ends here

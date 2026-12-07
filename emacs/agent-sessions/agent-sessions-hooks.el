@@ -35,9 +35,11 @@ Events arriving while a redraw is already pending share it, so a burst
 coalesces into one redraw and a steady stream redraws at most once per
 delay after its first pending event."
   (unless (rsr/agent-sessions--hook-refresh-pending-p)
-    (setq rsr/agent-sessions--hook-refresh-timer
-          (run-at-time (max 0 (or rsr/agent-sessions-hook-refresh-delay 0))
-                       nil #'rsr/agent-sessions--flush-hook-refresh))))
+    (let ((delay (if (numberp rsr/agent-sessions-hook-refresh-delay)
+                     (max 0 rsr/agent-sessions-hook-refresh-delay)
+                   0.05)))
+      (setq rsr/agent-sessions--hook-refresh-timer
+            (run-at-time delay nil #'rsr/agent-sessions--flush-hook-refresh)))))
 
 ;; A reload of this module alone must also replace any pending timer.
 (rsr/agent-sessions--reload-hook-refresh)
