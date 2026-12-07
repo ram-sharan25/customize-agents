@@ -11,14 +11,16 @@
 
 (declare-function rsr/agent-sessions--create-terminal "agent-sessions-commands")
 (declare-function rsr/agent-sessions--session-for-id "agent-sessions-terminals")
-(declare-function rsr/agent-sessions--workspace-summaries "agent-sessions-render" (workspaces))
+(declare-function rsr/agent-sessions--workspace-summaries "agent-sessions-render"
+                  (workspaces &optional live-entries))
 (declare-function rsr/agent-sessions--workspace-markers "agent-sessions-render" (summary face-property))
-(declare-function rsr/agent-sessions--icon "agent-sessions-render" (kind &optional file))
+(declare-function rsr/agent-sessions--icon "agent-sessions-render" (kind &optional file face-property))
 (declare-function rsr/agent-keel--record "agent-sessions-keel")
 (declare-function rsr/agent-attachments--owner "agent-attachments")
 (declare-function rsr/agent-attachments--pass-up "agent-attachments")
 (declare-function rsr/agent-attachments--move-with-session "agent-attachments")
 (declare-function rsr/agent-attachments--changed "agent-attachments")
+(declare-function rsr/agent-search "agent-search" (&optional start filters &key open-sole))
 
 (defconst rsr/agent-workspace--folders-table "folders"
   "The table of folders, each in one workspace (schema 4).")
@@ -587,24 +589,26 @@ running Emacs holds it."
     (rsr/agent-workspace--screen-restore
      state (selected-frame) #'rsr/agent-sessions--preview-file)))
 
+(defun rsr/agent-workspace--ordered (workspaces summaries)
+  "Order WORKSPACES (MRU first): unread first, then MRU, current last."
+  (let ((rank (lambda (row)
+                (cond ((eql (plist-get row :id) rsr/agent-workspace-current) 2)
+                      ((zerop (plist-get (gethash (plist-get row :id) summaries) :unread)) 1)
+                      (t 0)))))
+    (seq-sort (lambda (left right) (< (funcall rank left) (funcall rank right)))
+              workspaces)))
+
 (cl-defun rsr/agent-workspace--pick (prompt category live
-                                    &key projects prefix require-match empty-first)
+                                    &key projects prefix require-match)
   "Pick from LIVE workspaces and optional PROJECTS, using completion CATEGORY.
 PREFIX, if non-nil, is added to workspace names."
-  (let ((summaries (rsr/agent-sessions--workspace-summaries live))
-        (project-icon (when projects (rsr/agent-workspace--picker-icon 'folder "P "))))
+  (let* ((summaries (rsr/agent-sessions--workspace-summaries live))
+         (ordered (rsr/agent-workspace--ordered live summaries))
+         (project-icon (when projects (rsr/agent-workspace--picker-icon 'folder "P "))))
     (rsr/agent-sessions--pick
-     prompt (append (mapcar (lambda (row) (cons (concat prefix (plist-get row :name)) row)) live)
+     prompt (append (mapcar (lambda (row) (cons (concat prefix (plist-get row :name)) row)) ordered)
                     (mapcar (lambda (path) (cons (concat "project " path) path)) projects))
-     category :require-match require-match :empty-first empty-first
-     ;; Preserve used_seq and project order within each group and rank.
-     :order (let ((rank (lambda (row)
-                          (cond ((eql (plist-get row :id) rsr/agent-workspace-current) 2)
-                                ((zerop (plist-get (gethash (plist-get row :id) summaries) :unread)) 1)
-                                (t 0)))))
-              (lambda (left right)
-                (and (consp left) (consp right)
-                     (< (funcall rank left) (funcall rank right)))))
+     category :require-match require-match
      :preview (and live
                    (let ((screens (make-hash-table :test #'eql)))
                      (cons 'on-demand (lambda (row) (rsr/agent-workspace--preview row screens)))))
@@ -615,26 +619,22 @@ PREFIX, if non-nil, is added to workspace names."
                    candidate row (gethash (plist-get row :id) summaries))
                 (list candidate project-icon ""))))))
 
-(defun rsr/agent-workspace--read ()
-  "Read a live workspace row or a new name."
-  (rsr/agent-workspace--pick
-   (format "workspace (current: %s) › "
-           (or (and rsr/agent-workspace-current rsr/agent-workspace--current-name) "none"))
-   'agent-workspace (rsr/agent-workspace--live) :empty-first t))
-
 ;;;###autoload
-(defun rsr/agent-workspace-switch (name)
-  "Switch to workspace NAME (or a workspace row), creating a shell if new.
-Interactively, offer live names with unread workspaces first, then by use,
-with the current workspace last.  An empty NAME leaves things unchanged."
-  (interactive (list (rsr/agent-workspace--read)))
-  (if (consp name)
-      (rsr/agent-workspace--switch-to (plist-get name :id))
-    (let ((name (string-trim name)))
-      (unless (string-empty-p name)
-        (if-let* ((row (rsr/agent-workspace--by-name name)))
-            (rsr/agent-workspace--switch-to (plist-get row :id))
-          (rsr/agent-workspace-new name))))))
+(defun rsr/agent-workspace-switch (&optional name)
+  "Switch to workspace NAME, creating a shell if new.
+Interactively, open workspace search at `all › @workspace '.
+An empty NAME leaves things unchanged."
+  (interactive)
+  (if (and (null name) (called-interactively-p 'any))
+      (progn
+        (require 'agent-search (expand-file-name "agent-search" rsr/agent-sessions--dir))
+        (rsr/agent-search "all › @workspace "))
+    (when (stringp name)
+      (let ((name (string-trim name)))
+        (unless (string-empty-p name)
+          (if-let* ((row (rsr/agent-workspace--by-name name)))
+              (rsr/agent-workspace--switch-to (plist-get row :id))
+            (rsr/agent-workspace-new name)))))))
 
 ;;;###autoload
 (defun rsr/agent-workspace-new (name &optional home)

@@ -34,7 +34,7 @@
 (declare-function rsr/agent-workspace--by-home "agent-workspace" (home))
 (declare-function rsr/agent-workspace--buffer-member "agent-workspace" (buf))
 (declare-function rsr/agent-workspace--landing-interactive "agent-workspace")
-(declare-function rsr/agent-workspace-switch "agent-workspace" (name))
+(declare-function rsr/agent-workspace-switch "agent-workspace" (&optional name))
 (declare-function rsr/agent-workspace-from-repo "agent-workspace" (dir))
 (declare-function rsr/agent-workspace--switch-to "agent-workspace" (id))
 (declare-function rsr/agent-workspace--live "agent-workspace" ())
