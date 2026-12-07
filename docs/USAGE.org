@@ -18,9 +18,9 @@ A session row reads: status glyph, title, agent (=claude=, =pi=, …), then the 
 | =✖=   | the agent reported an error                                        |
 | =◌=   | not running: its terminal ended with keel (after a reboot); =R= restarts it |
 
-The row whose terminal is on screen carries a =▸= marker.  An error (=✖=) row is also highlighted and sorted above those needing you; looking at it does not clear it.  Unread attachments carry a leading =●=.
+The row whose terminal is on screen carries a =▸= marker.  An error (=✖=) row is also highlighted; looking at it does not clear it.  Unread attachments carry a leading =●=.
 
-A row needing you is highlighted and, by default, sorted to the top of its group. Only agents in the working view trigger a desktop notification (=rsr/agent-session-notify-on-attention=); agents outside it still show as needing attention in the full dashboard. Mail between agents is unaffected. Looking at the terminal clears its highlight.
+A row needing you is highlighted. Only agents in the working view trigger a desktop notification (=rsr/agent-session-notify-on-attention=); agents outside it still show as needing attention in the full dashboard. Mail between agents is unaffected. Looking at the terminal clears its highlight.
 
 * Start an agent or a shell
 
@@ -63,11 +63,9 @@ From =rsr/agent-sessions-mode-map= (=agent-sessions.el=) and the keys =agent-wor
 | =R=           | Not-running row: restart it.  Workspace or folder heading: restart every not-running row under it, 2 s apart.  Elsewhere: pick an ended session to resume (=C-c C-r= in the list narrows to one repository). |
 | =n=, =p=      | Next, previous row.                                                                          |
 | =N=, =P=      | Next, previous row that needs you.                                                           |
-| =M-n=, =M-p=  | Move the item at point down or up within its group; the order is saved.  Off while =s= is on. |
+| =M-n=, =M-p=  | Move the item at point down or up within its group; the order is saved.                    |
 | =C-c C-o=     | Forget the manual order of this group (=C-u=: of every group).                               |
-| =s=           | Toggle sorting by recent activity (rows then move as agents work).                           |
-| =S=           | Toggle lifting rows that need you to the top of their group.                                |
-| =S-TAB=       | Show one more level: workspaces, folders, sessions, then back.                |
+| =S-TAB=       | Show one more level: workspaces, folders, sessions, then back.                               |
 | =g=           | Refresh, re-reading git worktrees and branches from disk.                                    |
 | =c=           | The workflow menu with "as child" on: open a stage as a child of the row's session, in its plan (asks which plan when it has several). |
 | =y=           | Bring an inbox item at point into an agent's session as a read prompt and attachment; on a folder or workspace, asks which live agent should read it. |

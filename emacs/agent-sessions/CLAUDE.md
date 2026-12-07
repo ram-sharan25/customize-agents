@@ -165,7 +165,8 @@ the value last seen on the current handle drops any load-once caches
 (`rsr/agent-sessions--folders-invalidate`, notes, manual order, workflow states,
 and `rsr/agent-attachments--changed`) that another Emacs's commits could make
 stale. A load-once cache dropped by a write or a `data_version` bump reloads on
-the next redraw.
+the next redraw; while another Emacs is active (writing session log events or
+its minute heartbeat), the redraw after its commit reloads every load-once cache.
 
 Two consequences of persisting things keyed by identity: a note keyed on a
 session id outlives the session that had it (nothing prunes it — a stale row
@@ -292,7 +293,7 @@ sits waiting must not re-announce on every subsequent event. If you add states,
 preserve "edge-triggered, not level-triggered."
 
 **The manual unread mark (`u`) rides on the buffer, not on the status.** It
-makes a row *look* like needs-attention (face, marker, sort bucket, `N`/`P`)
+makes a row *look* like needs-attention (face, marker, `N`/`P`)
 without ever being written into the registry, for three reasons: a plain
 terminal that no hook has fired for has no registry entry to write to; hook
 status computation falls back to the *previous* status for informational
@@ -353,7 +354,7 @@ once the process is gone.
 The corollary, learned the hard way: **a row's status is whatever was
 rendered, so nothing may re-derive it from the registry.** `N`/`P` did exactly
 that (`gethash` on `rsr/agent-sessions`) and so navigated past every row `u` had
-marked, while the face, marker and sort bucket — all fed by `--live-entries`,
+marked, while the face and marker — both fed by `--live-entries`,
 which applies the overlay — agreed the row needed attention. The render now
 records `(line-pos . status)` into `rsr/agent-sessions--row-status` as it draws,
 and navigation reads that. Any future consumer of "what state is this row in"
@@ -361,24 +362,18 @@ belongs on that list, not on a second lookup.
 
 **Row order must not depend on anything that changes while a session runs.**
 The dashboard re-renders frequently as sessions report hook events, so ordering
-by `:updated-at` made two concurrently busy sessions swap places repeatedly —
-the row you were aiming at moved out from under point. The default order therefore
+by activity time would make two concurrently busy sessions swap places repeatedly —
+the row you were aiming at would move out from under point. Row order therefore
 uses only keys that never change: buffer creation time, then buffer name as a
 deterministic final tie-break (hash iteration order must never leak into the
-layout), so a row never moves on its own. `S`
-(`rsr/agent-sessions-sort-by-attention`) puts a coarse attention bucket
-(error → needs-attention → running → rest) in front of those for anyone who
-wants waiting rows lifted to the top; a row then moves when its status
-changes. That was the default until the user asked for rows that stay put.
+layout), so a row never moves on its own.
 Repos and worktrees are alphabetical.
 A row reads status glyph, title, agent (`claude`, `pi`), then the workflow
 state last, so it reads "claude is planning" and a row with no state spends no
 blank column before its title. The title drops the `✳`/spinner glyph Claude
 puts in front of it, which the status glyph already conveys. The `@` worktree label
 sits on the heading above, the folder's or, for rows in no folder, the
-repo's; a row repeats it, after its title, only when its own differs. Recency sort
-survives behind `s`
-for when you want it; don't make it the default again.
+repo's; a row repeats it, after its title, only when its own differs.
 
 **Manual order overrides the automatic one per group, and only per group.**
 `M-n`/`M-p` move the repo, worktree, folder, or row at point within its siblings and
@@ -394,8 +389,6 @@ pane's buffer name in every group, so the row comes back where it was placed.
 Reordering acts on the flat
 per-repo list that `--insert-entries` then nests, so moving a *fork* row
 past a sibling of its parent's group may not visibly move it — the nesting wins.
-Manual order is disabled while `s` (recency) is active; those two orderings
-would fight, and recency should stay a temporary lens.
 
 **Folders belong to workspaces.** The dashboard tree is workspace → folder → session. Sessions in no folder are listed directly under the workspace, before its folders
 and with no heading: a "No folder" heading was noise, alone under every workspace
@@ -1496,7 +1489,7 @@ id) to the new owner's.
 
 **The dashboard tree is workspaces, folders, rows.** `--build-tree` groups live and lost entries by their member's workspace id (`--workspace-assignments` loaded by `--load-folders`; rendering never writes a member), ordered manually or by workspace recency (`used_seq`). Workspace headings carry `● ` when current, ` [view]` when in the working view, ` !` when any row needs attention, and ` ✉N` for unread inbox rows across the workspace, its folders, and its members. Folder headings carry ` ✉N` for the folder's own unread items (the ones an agent's closing passes up) and its members', so `y` has a visible target. Workspace summaries and folder unread counts read membership from the same loaded member maps (`--workspace-members-cached` over `--workspace-assignments` and `--folder-assignments`, grouped once per redraw as `--members-by-workspace`), so one redraw reads membership from one place with zero `members` queries. A warm redraw runs only four fixed queries — `PRAGMA data_version` (which SQLite bumps when another connection commits, dropping stale load-once caches via `--sync-db-caches`), `rsr/agent-workspace--live`, `rsr/agent-workspace--working-view` (bound once per refresh as `rsr/agent-sessions--working-view-ids`), and `rsr/agent-attachments--unread-table` (bound as `rsr/agent-sessions--unread-table`) — never per-row or per-group queries; a load-once cache dropped by a write or a `data_version` bump reloads on the next redraw. Empty folders are shown dimmed; session rows carry ` ✉N` for unread inbox items and no file/link subsections. A live terminal whose member row is missing from every live workspace is not drawn as a row; the full dashboard ends with a `no workspace: TITLE, …` line so the miss is visible (rendering still writes nothing).
 
-**The working view shares the mode.** `rsr/agent-sessions-working-view` (`C-u C-c s v`) opens `*agent-sessions: working*` through `rsr/agent-sessions--open-buffer` with buffer-local `rsr/agent-sessions--view-filter` set to `'working`; `V` (`rsr/agent-sessions-toggle-dashboard-view`) toggles the sidebar between `*Agent Sessions*` and `*agent-sessions: working*` through `--open-buffer`, preserving `magit-section-ident` point when present. `rsr/agent-sessions-working-view-pick` (`C-c s v`, in `agent-sessions-commands.el`) presents `--working-view-entries` (in `agent-sessions-render.el`, sharing `--visible-nodes` and `--ordered-folder-entries` with `--refresh`) in one `rsr/agent-sessions--pick` call (`agent-working-view`), grouped by workspace and folder, with dashboard icons/faces and status, attention, and unread markers, plus on-demand (`M-.`) pane preview, jumping via `rsr/agent-sessions--show-terminal` (`SINGLE`). `rsr/agent-sessions--refresh` filters `--build-tree`'s workspace nodes via `--visible-nodes` against `rsr/agent-workspace--working-view` and inserts `"No workspace in the working view; W on a workspace adds it\n"` when none match (and "No active sessions." when no live workspace exists at all). `M-n`/`M-p` on a workspace heading there swap only among the workspaces the buffer draws (`--group-at-point` filters its key list by the working view; `--merge-order` keeps the hidden ones' slots), so a move is always visible. `rsr/agent-sessions--refresh-if-visible` refreshes both `*Agent Sessions*` and `*agent-sessions: working*`. The on-screen mark (`--mark-on-screen-soon`/`-now`) and the point `+` leaves on the new row (`--goto-terminal-row`) cover both buffers (`rsr/agent-sessions--dashboard-buffers`); the keel pane order for a split set still follows the full dashboard's rows. A command that changes what both show (titles, state, notes, sort, order, folders) ends in `rsr/agent-sessions--refresh-all`: this buffer, then the other one.
+**The working view shares the mode.** `rsr/agent-sessions-working-view` (`C-u C-c s v`) opens `*agent-sessions: working*` through `rsr/agent-sessions--open-buffer` with buffer-local `rsr/agent-sessions--view-filter` set to `'working`; `V` (`rsr/agent-sessions-toggle-dashboard-view`) toggles the sidebar between `*Agent Sessions*` and `*agent-sessions: working*` through `--open-buffer`, preserving `magit-section-ident` point when present. `rsr/agent-sessions-working-view-pick` (`C-c s v`, in `agent-sessions-commands.el`) presents `--working-view-entries` (in `agent-sessions-render.el`, sharing `--visible-nodes` and `--ordered-folder-entries` with `--refresh`) in one `rsr/agent-sessions--pick` call (`agent-working-view`), grouped by workspace and folder, with dashboard icons/faces and status, attention, and unread markers, plus on-demand (`M-.`) pane preview, jumping via `rsr/agent-sessions--show-terminal` (`SINGLE`). `rsr/agent-sessions--refresh` filters `--build-tree`'s workspace nodes via `--visible-nodes` against `rsr/agent-workspace--working-view` and inserts `"No workspace in the working view; W on a workspace adds it\n"` when none match (and "No active sessions." when no live workspace exists at all). `M-n`/`M-p` on a workspace heading there swap only among the workspaces the buffer draws (`--group-at-point` filters its key list by the working view; `--merge-order` keeps the hidden ones' slots), so a move is always visible. `rsr/agent-sessions--refresh-if-visible` refreshes both `*Agent Sessions*` and `*agent-sessions: working*`. The on-screen mark (`--mark-on-screen-soon`/`-now`) and the point `+` leaves on the new row (`--goto-terminal-row`) cover both buffers (`rsr/agent-sessions--dashboard-buffers`); the keel pane order for a split set still follows the full dashboard's rows. A command that changes what both show (titles, state, notes, order, folders) ends in `rsr/agent-sessions--refresh-all`: this buffer, then the other one.
 
 **Alerts are gated by the working view, mail is not.** The attention path asks
 `rsr/agent-workspace--alerts-p` about the workspace of the agent whose status
