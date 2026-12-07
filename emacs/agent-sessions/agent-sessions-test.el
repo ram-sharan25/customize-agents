@@ -3797,14 +3797,15 @@ Returns (TRUENAME-COUNT HEAD-COUNT CONFIG-COUNT)."
   "Run BODY with `run-at-time' driven by a deterministic millisecond clock.
 ADVANCE-SYM is bound to a function (DELTA-MS) that advances the clock by
 DELTA-MS milliseconds and fires due live timers in `timer-list'.
-SCHEDULED-SYM is bound to the list of scheduled timer plists (newest first)."
+When SCHEDULED-SYM is non-nil, it is bound to the list of scheduled
+timer plists (newest first)."
   (declare (indent 2) (debug t))
   (let ((now (cl-gensym "now-"))
         (queue (cl-gensym "queue-")))
     `(let ((,now 0)
            (,queue nil)
            (timer-list nil)
-           (,scheduled-sym nil))
+           ,@(when scheduled-sym `((,scheduled-sym nil))))
        (cl-letf (((symbol-function 'run-at-time)
                   (lambda (delay _repeat fn &rest args)
                     (let* ((tm (timer-create))
@@ -3814,7 +3815,7 @@ SCHEDULED-SYM is bound to the list of scheduled timer plists (newest first)."
                       (timer-set-function tm fn args)
                       (push tm timer-list)
                       (push entry ,queue)
-                      (push entry ,scheduled-sym)
+                      ,@(when scheduled-sym `((push entry ,scheduled-sym)))
                       tm))))
          (let ((,advance-sym
                 (lambda (delta-ms)
@@ -3993,7 +3994,7 @@ SCHEDULED-SYM is bound to the list of scheduled timer plists (newest first)."
               (with-current-buffer b (rsr/agent-sessions-mode)))
             (cl-letf (((symbol-function 'rsr/agent-sessions--refresh)
                        (lambda () (cl-incf redraws))))
-              (rsr/agent-hook-test--with-fake-clock advance _scheduled
+              (rsr/agent-hook-test--with-fake-clock advance nil
                 ;; 1. `--refresh-if-visible' cancels the pending timer.
                 (rsr/agent-hook-test--notify-event "missing" "PreToolUse")
                 (should (timerp rsr/agent-sessions--hook-refresh-timer))
@@ -4078,7 +4079,7 @@ SCHEDULED-SYM is bound to the list of scheduled timer plists (newest first)."
           (rsr/agent-sessions-hook-refresh-delay 0.05))
       (cl-letf (((symbol-function 'rsr/agent-sessions--refresh-if-visible)
                  (lambda (&rest _) (cl-incf refreshes))))
-        (rsr/agent-hook-test--with-fake-clock advance _scheduled
+        (rsr/agent-hook-test--with-fake-clock advance nil
           ;; 1. Live timer: reload cancels the old timer and schedules a fresh one.
           (rsr/agent-hook-test--notify-event "missing" "PreToolUse")
           (let ((tm1 rsr/agent-sessions--hook-refresh-timer))
@@ -4153,7 +4154,7 @@ SCHEDULED-SYM is bound to the list of scheduled timer plists (newest first)."
                           (if (eq (current-buffer) full)
                               (error "boom")
                             (cl-incf working-redraws)))))
-              (rsr/agent-hook-test--with-fake-clock advance _scheduled
+              (rsr/agent-hook-test--with-fake-clock advance nil
                 (rsr/agent-hook-test--notify-event "missing" "PreToolUse")
                 (funcall advance 50)
                 (should-not rsr/agent-sessions--hook-refresh-timer)

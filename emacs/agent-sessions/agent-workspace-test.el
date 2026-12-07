@@ -7,6 +7,8 @@
 (require 'agent-sessions-shared)
 (require 'agent-sessions-restore)
 
+(defvar rsr/agent-sessions-hook-refresh-delay)
+
 (defmacro rsr/agent-workspace-test--with-db (&rest body)
   "Run BODY with a fresh on-disk database, removed afterwards."
   (declare (indent 0))
