@@ -19,6 +19,24 @@
                   rsr/agent-attachments-kinds)
           '((inbox . "b") (unread . "u") (here . ".") (workspace . "s"))))
 
+(defconst rsr/agent-search--filter-descriptions
+  '((worktree . "worktrees")
+    (agent . "agents")
+    (terminal . "shells")
+    (plan . "plans")
+    (codebase . "codebases")
+    (issue . "issues")
+    (pr . "pull requests")
+    (note . "notes")
+    (agenda . "agenda items")
+    (file . "files")
+    (other . "other")
+    (inbox . "items agents sent you")
+    (unread . "unread inbox items")
+    (here . "only this level, not inside it")
+    (workspace . "live workspaces"))
+  "Short descriptions shown beside filter chips in `@' completion.")
+
 (defun rsr/agent-search--filter (word)
   "Resolve WORD without its @, giving one-letter keys precedence."
   (car (if (= (length word) 1) (rassoc word rsr/agent-search--filter-keys)
@@ -100,7 +118,7 @@ PIECES are (TYPE START END), offsets used by the structural editor."
                     (user-error "Not a live search level: %S" owner))) filters "")))
 
 (cl-defstruct (rsr/agent-search--scope (:conc-name rsr/agent-search--scope-))
-  owner candidates index workspaces workspace-index)
+  owner candidates index workspaces workspace-index filter-counts)
 
 (defvar rsr/agent-search--entries-snapshot nil
   "Non-nil when `rsr/agent-attachments--entries' already holds a fresh snapshot.")
@@ -299,9 +317,12 @@ PIECES are (TYPE START END), offsets used by the structural editor."
 (defun rsr/agent-search--table (string pred action)
   "Synchronous programmed completion for a settled prefix plus one field."
   (pcase action
-    ('metadata '(metadata (category . agent-attachment) (group-function . rsr/agent-search--group)
-                          (affixation-function . rsr/agent-search--affix-all)
-                          (display-sort-function . identity) (cycle-sort-function . identity)))
+    ('metadata
+     (let ((path (rsr/agent-search--path (rsr/agent-search--parse string))))
+       `(metadata (category . agent-attachment) (group-function . rsr/agent-search--group)
+                  (affixation-function . ,(lambda (strings)
+                                            (rsr/agent-search--affix-all strings path)))
+                  (display-sort-function . identity) (cycle-sort-function . identity))))
     (`(boundaries . ,suffix)
      `(boundaries ,(rsr/agent-search--base (rsr/agent-search--parse string)) . ,(length suffix)))
     ('lambda
@@ -395,22 +416,73 @@ PIECES are (TYPE START END), offsets used by the structural editor."
             (t (rsr/agent-attachments--group-title (rsr/agent-attachments--group-kind v)))))))
 
 (defvar rsr/agent-search--affixes nil)
-(defun rsr/agent-search--affix (s)
-  (let* ((v (rsr/agent-search--value s))
-         (affix (or (gethash v rsr/agent-search--affixes)
-                    (puthash v (cond ((plist-get v :create-workspace) '("+ " ""))
-                                     ((plist-get v :workspace)
-                                      (cdr (rsr/agent-workspace--picker-affix
-                                            s (plist-get v :workspace) (plist-get v :summary))))
-                                     ((plist-get v :level)
-                                      (list "→ " (propertize (format "  %s · %d" (plist-get v :type)
-                                                                      (plist-get v :count)) 'face 'shadow)))
-                                     ((plist-get v :chip) '("" ""))
-                                     (t (cdr (rsr/agent-attachments--affix s v))))
-                             rsr/agent-search--affixes))))
-    (cons s affix)))
+(defvar rsr/agent-search--affix-path nil
+  "Path override used while `affixation-function' formats filter rows.")
 
-(defun rsr/agent-search--affix-all (strings) (mapcar #'rsr/agent-search--affix strings))
+(defun rsr/agent-search--filter-counts (scope)
+  "Return an alist of (FILTER . COUNT) for SCOPE's cached rows."
+  (or (rsr/agent-search--scope-filter-counts scope)
+      (setf (rsr/agent-search--scope-filter-counts scope)
+            (let* ((owner (rsr/agent-search--scope-owner scope))
+                   (counts (make-hash-table :test #'eq)))
+              (dolist (s (rsr/agent-search--scope-candidates scope))
+                (let ((v (rsr/agent-search--value s)))
+                  (when (plist-get v :target)
+                    (cl-incf (gethash (plist-get v :kind) counts 0))
+                    (when (equal owner (rsr/agent-attachments--row-owner v))
+                      (cl-incf (gethash 'here counts 0)))
+                    (when (rsr/agent-attachments--inbox-p v)
+                      (cl-incf (gethash 'inbox counts 0)))
+                    (when (rsr/agent-attachments--unread-p v)
+                      (cl-incf (gethash 'unread counts 0))))))
+              (unless owner
+                (puthash 'workspace
+                         (length (gethash nil (rsr/agent-search--tree-children rsr/agent-search--tree)))
+                         counts))
+              (mapcar (lambda (k) (cons (car k) (gethash (car k) counts 0)))
+                      rsr/agent-search--filter-keys)))))
+
+(defun rsr/agent-search--chip-affix (s filter path)
+  "Return (S \"\" SUFFIX) for filter chip S of FILTER at PATH."
+  (let* ((key (or (cdr (assq filter rsr/agent-search--filter-keys)) ""))
+         (desc (or (cdr (assq filter rsr/agent-search--filter-descriptions)) ""))
+         (scope (and rsr/agent-search--tree (rsr/agent-search--cached-scope path)))
+         (count (if scope (or (cdr (assq filter (rsr/agent-search--filter-counts scope))) 0) 0))
+         (name-len (1+ (length (symbol-name filter))))
+         (pad (make-string (max 1 (- 12 name-len)) ?\s))
+         (info (format "%s%s · %s" pad key desc))
+         (gap (make-string (max 2 (- 48 (+ name-len (length info)))) ?\s))
+         (count-str (format "%d" count))
+         (suffix (if (zerop count)
+                     (propertize (concat info gap count-str) 'face 'shadow)
+                   (concat (propertize (concat info gap) 'face 'shadow) count-str))))
+    (list s "" suffix)))
+
+(defun rsr/agent-search--affix (s)
+  (let ((v (rsr/agent-search--value s)))
+    (if-let ((chip (plist-get v :chip)))
+        (rsr/agent-search--chip-affix
+         s chip (if rsr/agent-search--active
+                    (rsr/agent-search--path (rsr/agent-search--input))
+                  rsr/agent-search--affix-path))
+      (let ((affix (or (and rsr/agent-search--affixes (gethash v rsr/agent-search--affixes))
+                       (let ((computed
+                              (cond ((plist-get v :create-workspace) '("+ " ""))
+                                    ((plist-get v :workspace)
+                                     (cdr (rsr/agent-workspace--picker-affix
+                                           s (plist-get v :workspace) (plist-get v :summary))))
+                                    ((plist-get v :level)
+                                     (list "→ " (propertize (format "  %s · %d" (plist-get v :type)
+                                                                    (plist-get v :count)) 'face 'shadow)))
+                                    (t (cdr (rsr/agent-attachments--affix s v))))))
+                         (if rsr/agent-search--affixes
+                             (puthash v computed rsr/agent-search--affixes)
+                           computed)))))
+        (cons s affix)))))
+
+(defun rsr/agent-search--affix-all (strings &optional path)
+  (let ((rsr/agent-search--affix-path path))
+    (mapcar #'rsr/agent-search--affix strings)))
 
 ;;;; Editing the search line
 
