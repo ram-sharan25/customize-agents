@@ -128,6 +128,7 @@ PIECES are (TYPE START END), offsets used by the structural editor."
 
 (cl-defstruct (rsr/agent-search--scope (:conc-name rsr/agent-search--scope-))
   owner candidates index workspaces workspace-index workspace-facts
+  levels slash-match
   (filter-counts (make-hash-table :test #'equal)))
 
 (defvar rsr/agent-search--entries-snapshot nil
@@ -176,7 +177,7 @@ PIECES are (TYPE START END), offsets used by the structural editor."
            (counts (make-hash-table :test #'equal))
            ;; Root workspace flags come from the same rows as chip counts;
            ;; leave display summaries lazy until the workspace picker is used.
-           (facts (unless owner (make-hash-table :test #'equal))) choices)
+           (facts (unless owner (make-hash-table :test #'equal))) choices levels)
       (when facts
         (dolist (root children) (puthash root nil facts)))
       (dolist (row rows)
@@ -191,6 +192,7 @@ PIECES are (TYPE START END), offsets used by the structural editor."
                (jump (and entry (rsr/agent-attachments--session-thing
                                  (plist-get entry :session) (plist-get entry :title))))
                (value (list :level child :path path :jump jump :type type :count (gethash path counts 0))))
+          (push (cons name value) levels)
           (push (cons (concat name (propertize (concat " " type " " (string-join path " ")
                                                         (when jump (concat " " (plist-get jump :target))))
                                                'invisible t)) value) choices)))
@@ -210,7 +212,8 @@ PIECES are (TYPE START END), offsets used by the structural editor."
             (put-text-property 0 (length s) 'rsr/agent-search-value v s)
             (when (plist-get v :target) (put-text-property 0 (length s) 'rsr/agent-attachment-row v s))))
         (make-rsr/agent-search--scope
-         :owner owner :index index :candidates (mapcar #'car entries) :workspace-facts facts)))))
+         :owner owner :index index :candidates (mapcar #'car entries)
+         :workspace-facts facts :levels (nreverse levels))))))
 
 (defun rsr/agent-search--workspace-scope (scope)
   "Populate workspace candidates and index on root SCOPE on first use."
@@ -446,7 +449,8 @@ NAVIGATION keeps Go to rows in ordinary search, but not in projections."
             ((plist-get v :chip) "Filters")
             (t (rsr/agent-attachments--group-title (rsr/agent-attachments--group-kind v)))))))
 
-(defvar rsr/agent-search--affixes nil)
+(defvar rsr/agent-search--affixes nil
+  "Per-search map of row to ((PREFIX SUFFIX) . CAPABILITIES).")
 (defvar rsr/agent-search--affix-input nil
   "Input parsed by the completion table for non-Consult filter rows.")
 
@@ -495,20 +499,19 @@ NAVIGATION keeps Go to rows in ordinary search, but not in projections."
     (if-let ((chip (plist-get v :chip)))
         (rsr/agent-search--chip-affix
          s chip (if rsr/agent-search--active (rsr/agent-search--input) rsr/agent-search--affix-input))
-      (let ((affix (or (and rsr/agent-search--affixes (gethash v rsr/agent-search--affixes))
-                       (let ((computed
-                              (cond ((plist-get v :create-workspace) '("+ " ""))
-                                    ((plist-get v :workspace)
-                                     (cdr (rsr/agent-workspace--picker-affix
-                                           s (plist-get v :workspace) (plist-get v :summary))))
-                                    ((plist-get v :level)
-                                     (list "→ " (propertize (format "  %s · %d" (plist-get v :type)
-                                                                    (plist-get v :count)) 'face 'shadow)))
-                                    (t (cdr (rsr/agent-attachments--affix s v))))))
-                         (if rsr/agent-search--affixes
-                             (puthash v computed rsr/agent-search--affixes)
-                           computed)))))
-        (cons s affix)))))
+      (let ((cached
+             (or (and rsr/agent-search--affixes (gethash v rsr/agent-search--affixes))
+                 (let ((display
+                        (cond ((plist-get v :create-workspace) '(("+ " "")))
+                              ((plist-get v :workspace)
+                               (list (cdr (rsr/agent-workspace--picker-affix
+                                           s (plist-get v :workspace) (plist-get v :summary)))))
+                              ((plist-get v :level)
+                               (list (list "→ " (propertize (format "  %s · %d" (plist-get v :type)
+                                                                    (plist-get v :count)) 'face 'shadow))))
+                              (t (rsr/agent-search--attachment-display s v)))))
+                   (if rsr/agent-search--affixes (puthash v display rsr/agent-search--affixes) display)))))
+        (cons s (car cached))))))
 
 (defun rsr/agent-search--affix-all (strings input)
   (let ((rsr/agent-search--affix-input input))
@@ -530,6 +533,8 @@ NAVIGATION keeps Go to rows in ordinary search, but not in projections."
 (defvar vertico-posframe-size-function)
 (defvar vertico--input)
 (defvar vertico--index)
+(defvar vertico--allow-prompt)
+(defvar vertico-cycle)
 (defvar vertico--candidates)
 (defvar vertico--total)
 (defvar vertico--metadata)
@@ -542,6 +547,7 @@ NAVIGATION keeps Go to rows in ordinary search, but not in projections."
 (defvar embark--run-after-command-functions)
 (defvar rsr/agent-search--attach nil)
 (defvar-local rsr/agent-search--file-active nil)
+(defvar-local rsr/agent-search--file-empty-p nil)
 (defvar-local rsr/agent-search--hints-p nil)
 (defvar-local rsr/agent-search--kind-key-active nil)
 (defvar rsr/agent-search--hints-session :unset
@@ -636,15 +642,21 @@ NAVIGATION keeps Go to rows in ordinary search, but not in projections."
     (if (string-empty-p field)
         (let ((v (or selected (rsr/agent-search--selected))))
           (and (or (plist-get v :level) (plist-get v :workspace)) v))
-      (let* ((scope (rsr/agent-search--cached-scope (rsr/agent-search--path input)))
-             (levels (cl-loop for s in (and scope (rsr/agent-search--scope-candidates scope))
-                              for v = (rsr/agent-search--value s) when (plist-get v :level)
-                              collect (cons (car (last (plist-get v :path))) v))))
+      (when-let* ((scope (rsr/agent-search--cached-scope (rsr/agent-search--path input)))
+                  (levels (rsr/agent-search--scope-levels scope)))
         (if (rsr/agent-search--workspace-mode-p input)
             (cdr (assoc-string field levels t))
-          (cdr (or (assoc field levels)
-                   (let ((matches (rsr/agent-search--completions field (mapcar #'car levels))))
-                     (and (not (cdr matches)) (assoc (car matches) levels))))))))))
+          (or (cdr (assoc field levels))
+              ;; One child-only completion per input, not per redisplay or move.
+              (let ((key (list field completion-ignore-case completion-styles
+                               completion-category-defaults completion-category-overrides
+                               (bound-and-true-p orderless-matching-styles)))
+                    (cached (rsr/agent-search--scope-slash-match scope)))
+                (if (equal key (car cached)) (cdr cached)
+                  (let* ((matches (rsr/agent-search--completions field (mapcar #'car levels)))
+                         (match (and (not (cdr matches)) (cdr (assoc (car matches) levels)))))
+                    (setf (rsr/agent-search--scope-slash-match scope) (cons key match))
+                    match)))))))))
 
 (defun rsr/agent-search--slash ()
   (interactive)
@@ -739,27 +751,48 @@ NAVIGATION keeps Go to rows in ordinary search, but not in projections."
         (seq-take files limit)
       files)))
 
+(defun rsr/agent-search--folder-path (row)
+  "Return ROW's eligible local path for file search, if any."
+  (when-let ((target (plist-get row :target))
+             ((and (stringp target) (memq (plist-get row :kind) '(codebase worktree plan file))))
+             (path (car (rsr/agent-attachments--file-parts target)))
+             ((not (file-remote-p path))))
+    path))
+
+(defun rsr/agent-search--folder-directory (path)
+  "Return PATH normalized as a directory if it is one."
+  (when (and path (file-directory-p path))
+    (file-name-as-directory (expand-file-name path))))
+
+(defun rsr/agent-search--attachment-display (candidate row)
+  "Affix CANDIDATE and cache the useful actions on ROW in the same pass."
+  (let* ((missing (rsr/agent-attachments--missing-p row))
+         (folder (and (not missing)
+                      (rsr/agent-search--folder-directory (rsr/agent-search--folder-path row)))))
+    (list (cdr (rsr/agent-attachments--affix candidate row missing))
+          :open (not missing)
+          ;; One entry is enough to rule out an empty directory; never walk
+          ;; here. Uncertain folders can open a picker with no files to visit.
+          :find-file (and folder (condition-case nil
+                                     (and (directory-files folder nil directory-files-no-dot-files-regexp t 1) t)
+                                   (file-error t))))))
+
 (defun rsr/agent-search--find-file ()
   "Find a file inside the selected folder attachment."
   (interactive)
   (let* ((row (rsr/agent-search--selected))
-         (target (plist-get row :target))
-         (path (and (memq (plist-get row :kind) '(codebase worktree plan file))
-                    (stringp target)
-                    (car (rsr/agent-attachments--file-parts target))))
-         (folder (and path (not (file-remote-p path)) (file-directory-p path)
-                      (file-name-as-directory (expand-file-name path))))
+         (path (rsr/agent-search--folder-path row))
+         (folder (rsr/agent-search--folder-directory path))
          (rsr/agent-search--files-truncated nil)
          (files (and folder (rsr/agent-search--folder-files folder))))
     (unless row (user-error "Narrow to one row first"))
     (unless folder
-      (if (and path (not (file-remote-p path)) (not (file-exists-p path)))
+      (if (and path (rsr/agent-attachments--missing-p row))
           (if (or (memq (plist-get row :kind) '(codebase worktree))
                   (string-suffix-p "/" path))
               (user-error "Folder is missing: %s" path)
             (user-error "Missing: %s" path))
         (user-error "This row is not a folder")))
-    (unless files (user-error "No files in %s" folder))
     ;; Unwind the search reader and its preview before switching prompts.
     (throw 'rsr/agent-search--find-file
            (list :find-directory folder :files files :row row
@@ -799,8 +832,9 @@ NAVIGATION keeps Go to rows in ordinary search, but not in projections."
   (unless (eq rsr/agent-search--hints-session :unset)
     (setq rsr/agent-search--hints-session rsr/agent-search--hints-p)))
 
-(defun rsr/agent-search--file-setup (folder)
-  (setq-local rsr/agent-search--file-active t completion-ignore-case t)
+(defun rsr/agent-search--file-setup (folder &optional empty)
+  (setq-local rsr/agent-search--file-active t rsr/agent-search--file-empty-p empty
+              completion-ignore-case t)
   (rsr/agent-search--init-hints)
   (rsr/agent-search--styles 'agent-attachment-file)
   (use-local-map (make-composed-keymap rsr/agent-search--file-map (current-local-map)))
@@ -817,11 +851,12 @@ When TRUNCATED (or `rsr/agent-search--files-truncated') is non-nil, mark the
 prompt as showing only the first `rsr/agent-search--file-limit' entries."
   (let* ((name (file-name-nondirectory (directory-file-name folder)))
          (label (if (string-empty-p name) folder name))
-         (prompt (if (or truncated rsr/agent-search--files-truncated)
-                     (format "%s › find file (first %d): " label rsr/agent-search--file-limit)
-                   (format "%s › find file: " label)))
+         (prompt (cond ((not files) (format "%s › no files: " label))
+                       ((or truncated rsr/agent-search--files-truncated)
+                        (format "%s › find file (first %d): " label rsr/agent-search--file-limit))
+                       (t (format "%s › find file: " label))))
          (candidate
-          (minibuffer-with-setup-hook (:append (lambda () (rsr/agent-search--file-setup folder)))
+          (minibuffer-with-setup-hook (:append (lambda () (rsr/agent-search--file-setup folder (not files))))
             (rsr/agent-sessions--pick
              prompt files 'agent-attachment-file
              :preview (cons 'auto (lambda (candidate)
@@ -963,17 +998,6 @@ prompt as showing only the first `rsr/agent-search--file-limit' entries."
   '(plan codebase worktree agent terminal agenda note issue pr file other inbox unread here workspace)
   "Display order of the `C-c k' legend.")
 
-(defun rsr/agent-search--find-file-row-p (row)
-  "Non-nil when ROW can open `C-c f', without touching disk."
-  (when-let ((kind (plist-get row :kind))
-             (target (plist-get row :target))
-             ((memq kind '(codebase worktree plan file)))
-             (parts (rsr/agent-attachments--file-parts target))
-             (path (car parts)))
-    (and (not (file-remote-p path))
-         (or (memq kind '(codebase worktree))
-             (string-suffix-p "/" path)))))
-
 (defun rsr/agent-search--hint-item (key desc)
   "Format one KEY + DESC hint segment."
   (concat (propertize key 'face 'rsr/agent-search-hint-key)
@@ -1087,15 +1111,53 @@ ROWS is nil in the normal resizing minibuffer."
     (push (rsr/agent-search--hint-item "C-c ?" "hide") parts)
     (nreverse parts)))
 
+(defun rsr/agent-search--entry-hint (input row)
+  "Advertise slash only if it enters the same path as TAB on ROW."
+  (if (equal (plist-get row :path) (plist-get (rsr/agent-search--slash-target input row) :path))
+      (rsr/agent-search--hint-alt "TAB" "/" "go in")
+    (rsr/agent-search--hint-item "TAB" "go in")))
+
+(defun rsr/agent-search--workspace-neighbor-key ()
+  "Return a motion key that will select a workspace next to Create."
+  (when (and (bound-and-true-p vertico--input) (>= vertico--index 0))
+    (cl-loop for (key cmd step) in '(("C-n" vertico-next 1) ("C-p" vertico-previous -1))
+             for index = (+ vertico--index step)
+             ;; If cycling includes the prompt, a move across either end
+             ;; cannot reach a workspace from there.
+             for destination = (cond ((<= 0 index (1- vertico--total)) index)
+                                     ((and vertico-cycle (not vertico--allow-prompt))
+                                      (mod index vertico--total)))
+             when (and destination (eq cmd (key-binding (kbd key)))
+                       (plist-get (rsr/agent-search--value (nth destination vertico--candidates)) :workspace))
+             return key)))
+
+(defun rsr/agent-search--embark-key-p ()
+  (eq (key-binding (kbd "C-.")) 'embark-act))
+
+(defun rsr/agent-search--pending-filter-hints (input row)
+  "Describe what typing, TAB and deletion do to an unfinished filter."
+  (let ((at-end (= (point) (point-max)))
+        (bare (equal (rsr/agent-search--field input) "@"))
+        ;; Search's TAB uses the first candidate when the prompt is selected.
+        (chip (plist-get (or row (and (bound-and-true-p vertico--input)
+                                     (car vertico--candidates)
+                                     (rsr/agent-search--value (car vertico--candidates)))) :chip)))
+    (delq nil (list (when (and bare at-end) (rsr/agent-search--hint-item "letter" "narrow"))
+                    (when chip (rsr/agent-search--hint-item "TAB" "set filter"))
+                    (when at-end (rsr/agent-search--hint-item "DEL" (if bare "cancel" "delete char")))
+                    (when (rsr/agent-search--filters input) (rsr/agent-search--hint-item "C-c DEL" "clear chips"))
+                    (rsr/agent-search--hint-item "@p @f" "kinds = any")))))
+
 (defun rsr/agent-search--hint-parts ()
   "Return the list of formatted hint segments for the active prompt."
   (if rsr/agent-search--file-active
-      (let ((has-sel (and (or (not (bound-and-true-p vertico--input)) (>= vertico--index 0))
-                          (> (or (bound-and-true-p vertico--total) 1) 0)))
+      (let ((has-sel (and (not rsr/agent-search--file-empty-p)
+                          (or (not (bound-and-true-p vertico--input))
+                              (and (>= vertico--index 0) (> vertico--total 0)))))
             parts)
         (when has-sel
           (push (rsr/agent-search--hint-item "RET" "visit") parts)
-          (when (featurep 'embark)
+          (when (rsr/agent-search--embark-key-p)
             (push (rsr/agent-search--hint-item "C-." "act on file") parts)))
         (push (rsr/agent-search--hint-item "DEL" "on empty: back to search") parts)
         (push (rsr/agent-search--hint-item "C-g" "back") parts)
@@ -1109,23 +1171,18 @@ ROWS is nil in the normal resizing minibuffer."
            (row (rsr/agent-search--current-value)))
       (cond
        ((string-prefix-p "@" field)
-        (list (rsr/agent-search--hint-alt "letter" "TAB" "set filter")
-              (rsr/agent-search--hint-item "@p @f" "several = any of them")
-              (rsr/agent-search--hint-item "DEL" "cancel")
-              (rsr/agent-search--hint-item "C-c DEL" "clear all")))
+        (rsr/agent-search--pending-filter-hints input row))
        ((plist-get row :create-workspace)
         (delq nil
               (list (rsr/agent-search--hint-item "RET" "create")
-                    (when (> (or (bound-and-true-p vertico--total) 0) 1)
-                      (rsr/agent-search--hint-item "C-n" "pick an existing one"))
+                    (when-let ((key (rsr/agent-search--workspace-neighbor-key)))
+                      (rsr/agent-search--hint-item key "pick an existing one"))
                     (rsr/agent-search--hint-item "C-c DEL" "all search")
                     (rsr/agent-search--hint-item "C-c ?" "hide"))))
        ((plist-get row :workspace)
         (delq nil
               (list (rsr/agent-search--hint-item "RET" "switch")
-                    (if (rsr/agent-search--slash-target input row)
-                        (rsr/agent-search--hint-alt "TAB" "/" "go in")
-                      (rsr/agent-search--hint-item "TAB" "go in"))
+                    (rsr/agent-search--entry-hint input row)
                     (when (and rsr/agent-sessions-picker-preview (featurep 'consult))
                       (rsr/agent-search--hint-item "M-." "preview"))
                     (when (string-empty-p field)
@@ -1138,9 +1195,7 @@ ROWS is nil in the normal resizing minibuffer."
        ((plist-get row :level)
         (append
          (delq nil
-               (list (if (rsr/agent-search--slash-target input row)
-                         (rsr/agent-search--hint-alt "TAB" "/" "go in")
-                       (rsr/agent-search--hint-item "TAB" "go in"))
+               (list (rsr/agent-search--entry-hint input row)
                      (pcase (car (plist-get row :level))
                        ('folder (rsr/agent-search--hint-item "RET" "go in"))
                        ('workspace (rsr/agent-search--hint-item "RET" "switch"))
@@ -1148,14 +1203,13 @@ ROWS is nil in the normal resizing minibuffer."
                                    (rsr/agent-search--hint-item "RET" "open"))))))
          (rsr/agent-search--common-hint-parts input scope)))
        ((plist-get row :target)
-        (append
-         (delq nil
-               (list (rsr/agent-search--hint-item "RET" "open")
-                     (when (rsr/agent-search--find-file-row-p row)
-                       (rsr/agent-search--hint-item "C-c f" "find file"))
-                     (when (featurep 'embark)
-                       (rsr/agent-search--hint-item "C-." "act"))))
-         (rsr/agent-search--common-hint-parts input scope)))
+        (let ((caps (and rsr/agent-search--affixes (cdr (gethash row rsr/agent-search--affixes)))))
+          (append
+           (delq nil
+                 (list (when (plist-get caps :open) (rsr/agent-search--hint-item "RET" "open"))
+                       (when (plist-get caps :find-file) (rsr/agent-search--hint-item "C-c f" "find file"))
+                       (when (rsr/agent-search--embark-key-p) (rsr/agent-search--hint-item "C-." "act"))))
+           (rsr/agent-search--common-hint-parts input scope))))
        (t (rsr/agent-search--common-hint-parts input scope))))))
 
 (defun rsr/agent-search--legend-p ()

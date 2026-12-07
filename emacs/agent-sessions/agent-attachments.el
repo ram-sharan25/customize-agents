@@ -1545,8 +1545,8 @@ the same kind and target.  Derived rows are attachments, so none come with the
         (concat "…" (truncate-string-to-width text width (- width 43)))
       text)))
 
-(defun rsr/agent-attachments--affix (candidate row)
-  "Affix CANDIDATE with ROW's icon, dim target and status."
+(cl-defun rsr/agent-attachments--affix (candidate row &optional (missing (rsr/agent-attachments--missing-p row)))
+  "Affix CANDIDATE with ROW's icon, dim target and MISSING status."
   (let* ((kind (rsr/agent-attachments--kind (plist-get row :kind)))
          (icon (cond ((null kind) "?")
                      ((and rsr/agent-sessions-icons (require 'nerd-icons nil t))
@@ -1565,7 +1565,7 @@ the same kind and target.  Derived rows are attachments, so none come with the
            (when (and sender (not (string-prefix-p "from " candidate)))
              (propertize (concat "  from " (cdr (rsr/agent-attachments--session-label sender)))
                          'face 'shadow))
-           (when (rsr/agent-attachments--missing-p row) (propertize "  (missing)" 'face 'error))
+           (when missing (propertize "  (missing)" 'face 'error))
            (cond ((plist-get row :member) (propertize "  (member)" 'face 'success))
                  ((plist-get row :derived) (propertize "  (repository)" 'face 'shadow)))
            (when (rsr/agent-attachments--unread-p row)
