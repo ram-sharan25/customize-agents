@@ -589,6 +589,8 @@ Workspaces are in manual order, else most recently used first (`used_at')."
   (when workspaces
     (rsr/agent-sessions--sync-db-caches)
     (let ((rsr/agent-sessions--unread-table (rsr/agent-attachments--unread-table))
+          (rsr/agent-sessions--members-by-workspace
+           (rsr/agent-sessions--members-by-workspace-table))
           (working-ids (rsr/agent-workspace--working-view))
           (entries (rsr/agent-sessions--entries-by-workspace (rsr/agent-sessions--live-entries)))
           (summaries (make-hash-table :test #'eql)))
@@ -786,6 +788,8 @@ Each item is a plist (:entry ENTRY :workspace WS :folder FOLDER :unread N)."
       (magit-insert-section (rsr/agent-sessions-root)
         (let* ((rsr/agent-sessions--unread-table (rsr/agent-attachments--unread-table))
                (rsr/agent-sessions--working-view-ids (rsr/agent-workspace--working-view))
+               (rsr/agent-sessions--members-by-workspace
+                (rsr/agent-sessions--members-by-workspace-table))
                (entries (rsr/agent-sessions--live-entries))
                (nodes (rsr/agent-sessions--build-tree entries))
                (working-p (eq rsr/agent-sessions--view-filter 'working))

@@ -864,6 +864,8 @@ all a plain terminal has to be identified by.  See
   "Hash of agent session id to folder id, loaded with the folder list.")
 (defvar rsr/agent-sessions--workspace-assignments nil
   "Hash of member key to workspace id, loaded with the folder list.")
+(defvar rsr/agent-sessions--members-by-workspace nil
+  "During a render, hash of workspace id to cached member plists; else nil.")
 
 (defcustom rsr/agent-sessions-states
   '("TODO" "PLANNING" "PLAN-REVIEW" "IMPLEMENTING" "IMPL-REVIEW" "PR-OPEN"

@@ -234,20 +234,37 @@ its folder id, nil for none."
   "Drop the folder and member cache; the next use reads them again."
   (setq rsr/agent-sessions--folders-loaded-p nil))
 
-(defun rsr/agent-sessions--workspace-members-cached (workspace-id)
-  "Return cached membership plists (:key :workspace-id :folder-id) for WORKSPACE-ID."
+(defun rsr/agent-sessions--member-plist (key workspace-id)
+  "Build cached member plist for KEY in WORKSPACE-ID."
+  (list :key key
+        :workspace-id workspace-id
+        :folder-id (and (hash-table-p rsr/agent-sessions--folder-assignments)
+                        (gethash key rsr/agent-sessions--folder-assignments))))
+
+(defun rsr/agent-sessions--members-by-workspace-table ()
+  "Group cached member plists by workspace id for one render pass."
   (rsr/agent-sessions--load-folders)
-  (let (members)
+  (let ((table (make-hash-table :test #'eql)))
     (when (hash-table-p rsr/agent-sessions--workspace-assignments)
       (maphash (lambda (key ws-id)
-                 (when (eql ws-id workspace-id)
-                   (push (list :key key
-                               :workspace-id ws-id
-                               :folder-id (and (hash-table-p rsr/agent-sessions--folder-assignments)
-                                               (gethash key rsr/agent-sessions--folder-assignments)))
-                         members)))
+                 (push (rsr/agent-sessions--member-plist key ws-id)
+                       (gethash ws-id table)))
                rsr/agent-sessions--workspace-assignments))
-    members))
+    table))
+
+(defun rsr/agent-sessions--workspace-members-cached (workspace-id)
+  "Return cached membership plists (:key :workspace-id :folder-id) for WORKSPACE-ID."
+  (if rsr/agent-sessions--members-by-workspace
+      (gethash workspace-id rsr/agent-sessions--members-by-workspace)
+    (rsr/agent-sessions--load-folders)
+    (let (members)
+      (when (hash-table-p rsr/agent-sessions--workspace-assignments)
+        (maphash (lambda (key ws-id)
+                   (when (eql ws-id workspace-id)
+                     (push (rsr/agent-sessions--member-plist key ws-id)
+                           members)))
+                 rsr/agent-sessions--workspace-assignments))
+      members)))
 
 (defun rsr/agent-sessions--folder (id)
   "Return the saved folder with ID, or nil."
