@@ -545,11 +545,12 @@ it reads one flag, and only a dirty one that has just got a window is drawn, so
 `switch-to-buffer`, `C-x b`, `winner-undo` and a restored configuration all show
 current rows without going through `--open-buffer`. Anything that reads a
 dashboard's rendered rows must be right for a hidden buffer: `--goto-row`
-(`N`/`P`) and `--goto-session-id` (so `--row-locations` and `--rows` too, via
-callers) call `rsr/agent-sessions--ensure-fresh` first, which redraws a dirty
-current buffer; `--goto-terminal-row` leaves a hidden dirty one's target in
+(`N`/`P`) and `--goto-session-id` call `rsr/agent-sessions--ensure-fresh`
+first, which redraws a dirty current buffer (other readers of
+`--row-locations`, such as `k`, run only in the shown current buffer);
+`--goto-terminal-row` leaves a hidden dirty one's target in
 `rsr/agent-sessions--pending-goto`, which the draw that shows it applies; the
-on-screen mark (`--mark-on-screen-now`) covers only shown dashboards, and a
+on-screen mark (`--mark-on-screen-now`) covers the dashboards a window on any frame shows, as `--refresh-if-visible` does, and a
 hidden one gets it from its own draw or from the show that runs
 `--mark-on-screen-soon`; keel's pane order and `--group-at-point` read data
 (`--display-order`, `--build-tree`), and `emacs-agent` verbs read the registry,
