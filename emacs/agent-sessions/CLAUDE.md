@@ -379,13 +379,14 @@ status glyph already conveys. The `@` worktree label sits on the heading above,
 the folder's or, for rows in no folder, the repo's; a row repeats it, after its
 title, only when its own differs.
 
-A plain terminal's cwd changes silently on `cd` (keel sends no event):
-`default-directory` on a keel pane and `keel_terminals.cwd` only catch up on
-the minute `--sync` (or `--record-cwds`), while `rsr/agent-keel--pane-cwd`
-calls `rsr/agent-keel-list` per pane. To stay current without a socket call per
-row, `--terminal-cwd` reads `rsr/agent-keel-list` once per redraw through
-`rsr/agent-sessions--memoize` (only when a plain keel pane is rendered) and
-falls back to the buffer's `default-directory`.
+A plain terminal's path comes from its buffer's `default-directory` and
+nothing else: the render never calls keel, so it never waits, signals or
+touches `rsr/agent-keel--instance`, and the file-memo invariant below stays
+true. A `cd` sends no event; keel's minute `--sync` copies the owner's cwd into
+`default-directory` and redraws, so the path is up to one sync interval stale
+after a `cd`. Each row part runs under `condition-case`: one that signals adds
+nothing to the row and is logged once, so a part never fails the dashboard.
+Every part takes `(ENTRY CTX)`.
 
 **Manual order overrides the automatic one per group, and only per group.**
 `M-n`/`M-p` move the repo, worktree, folder, or row at point within its siblings and
