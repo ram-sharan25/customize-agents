@@ -36,6 +36,7 @@
           (rsr/agent-workspace--arrival-selection nil)
           (rsr/agent-workspace--screen-timer nil)
           (rsr/agent-sessions--hook-refresh-timer nil)
+          (rsr/agent-sessions-hook-refresh-delay 60)
           (rsr/agent-sessions--folders-loaded-p nil)
           (rsr/agent-sessions--folders nil)
           (rsr/agent-sessions--folder-assignments nil)

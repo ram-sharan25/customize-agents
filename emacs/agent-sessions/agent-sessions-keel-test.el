@@ -328,6 +328,7 @@ backend, and tears everything down (panes, server, directory, database)."
           (rsr/agent-workspace--arrival-selection nil)
           (rsr/agent-workspace--screen-timer nil)
           (rsr/agent-sessions--hook-refresh-timer nil)
+          (rsr/agent-sessions-hook-refresh-delay 60)
           (rsr/agent-sessions--folders-loaded-p nil)
           (rsr/agent-sessions--folder-assignments nil)
           (rsr/agent-sessions--workspace-assignments nil)
@@ -1158,7 +1159,8 @@ fake's terminal, \"t1\" by default."
                  payload))))
     (cl-letf (((symbol-function 'rsr/agent-sessions--detect-parent) #'ignore)
               ((symbol-function 'rsr/agent-orchestration-deliver) #'ignore)
-              ((symbol-function 'rsr/agent-sessions--refresh-if-visible) #'ignore))
+              ((symbol-function 'rsr/agent-sessions--refresh-if-visible) #'ignore)
+              ((symbol-function 'rsr/agent-sessions--schedule-hook-refresh) #'ignore))
       (rsr/agent-hook-notify id "claude" file))))
 
 (ert-deftest rsr/agent-keel-hook-status-is-recorded-at-once ()

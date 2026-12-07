@@ -22,7 +22,8 @@
           (rsr/agent-workspace--state-workspace nil)
           (rsr/agent-workspace--arrival-selection nil)
           (rsr/agent-workspace--screen-timer nil)
-          (rsr/agent-sessions--hook-refresh-timer nil))
+          (rsr/agent-sessions--hook-refresh-timer nil)
+          (rsr/agent-sessions-hook-refresh-delay 60))
      (unwind-protect (progn ,@body)
        (rsr/agent-sessions--cancel-hook-refresh)
        (when rsr/agent-workspace--screen-timer
