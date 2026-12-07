@@ -201,6 +201,7 @@ keel_begin() {
   echo "$1: dir $keel_dir"
   trap 'keel_cleanup' EXIT
   owner_start || fail "$1" "owner did not start"
+  keel_claude_shim || fail "$1" "no claude on PATH for the test shim"
   make_repo "$keel_dir/repo"
   make_repo "$KEEL_PROJECT"
   emacs_start || fail "$1" "Emacs did not start"
@@ -234,11 +235,35 @@ test_project() {
   ev "(rsr/agent-sessions--wire \"$1/.claude/settings.json\" rsr/agent-sessions-claude-hook-events (shell-quote-argument \"$KEEL_WORKTREE/emacs/agent-sessions/agent-sessions-claude-hook.sh\"))" >/dev/null
 }
 
-# emacs_env: the test Emacs's terminals get this worktree's bin on PATH (so
-# emacs-agent and agent-launch are this worktree's) and spawn leaves the
-# user's ~/.claude.json alone (a worker's trust prompt is answered by hand).
+# KEEL_DENY: the tools no test Claude may use.  A test agent must never publish
+# or write anything on the user's account: Artifact and its companions, and
+# every MCP tool (the claude.ai connectors: Docs, Linear, Slack, ...).
+KEEL_DENY="Artifact ArtifactData ArtifactComments PublishPlugin ShareOnboardingGuide RemoteTrigger DesignSync mcp__*"
+
+# keel_claude_shim: write $keel_dir/bin/claude, a wrapper that runs the real
+# claude with no MCP servers (--strict-mcp-config, no --mcp-config) and the
+# KEEL_DENY tools denied.  emacs_env puts it first on the test terminals' PATH
+# and KEEL_CLAUDE names it, so every way a test starts a Claude (typed
+# command, start_claude, emacs-agent spawn, agent-launch) goes through it.
+# --disallowedTools is variadic, so --strict-mcp-config follows it to end its
+# list before the caller's arguments (a prompt) begin.
+keel_claude_shim() {
+  keel_dir >/dev/null
+  local real; real=$(PATH=${KEEL_REAL_PATH:-$PATH} command -v claude) || return 1
+  mkdir -p "$keel_dir/bin"
+  printf '#!/bin/sh\nexec %q --disallowedTools "%s" --strict-mcp-config "$@"\n' "$real" "$KEEL_DENY" > "$keel_dir/bin/claude"
+  chmod +x "$keel_dir/bin/claude"
+  KEEL_CLAUDE="$keel_dir/bin/claude"
+}
+[ -n "${KEEL_REAL_PATH:-}" ] || KEEL_REAL_PATH=$PATH
+
+# emacs_env: the test Emacs's terminals get the claude shim and this
+# worktree's bin on PATH (so claude is restricted, and emacs-agent and
+# agent-launch are this worktree's) and spawn leaves the user's ~/.claude.json
+# alone (a worker's trust prompt is answered by hand).
 emacs_env() {
-  ev "(progn (setenv \"PATH\" (concat \"$KEEL_WORKTREE/emacs/agent-sessions/bin:$EMACSCLIENT_DIR:\" (getenv \"PATH\")))
+  keel_claude_shim || return 1
+  ev "(progn (setenv \"PATH\" (concat \"$keel_dir/bin:$KEEL_WORKTREE/emacs/agent-sessions/bin:$EMACSCLIENT_DIR:\" (getenv \"PATH\")))
              (setq rsr/agent-orchestration-trust-new-worktrees nil) t)" >/dev/null
 }
 
@@ -281,11 +306,9 @@ answer_trust() {
   fi
 }
 
-# KEEL_CLAUDE: how every real Claude in these scripts is started.  The Artifact
-# tool is disallowed: a test agent must never publish a claude.ai artifact on
-# the user's account.  (Spawned workers get the same from the project's
-# permissions.deny in project-settings.json.)
-KEEL_CLAUDE="claude --disallowedTools Artifact"
+# KEEL_CLAUDE (set by keel_claude_shim, which keel_begin runs): how every real
+# Claude in these scripts is started: the shim, so it has no MCP servers or
+# connectors and cannot publish.
 
 # start_claude OID BUF SID: run claude in the shell pane and wait for SessionStart.
 start_claude() {

@@ -4,7 +4,14 @@
       "Bash(emacs-agent:*)"
     ],
     "deny": [
-      "Artifact"
+      "Artifact",
+      "ArtifactData",
+      "ArtifactComments",
+      "PublishPlugin",
+      "ShareOnboardingGuide",
+      "RemoteTrigger",
+      "DesignSync",
+      "mcp__*"
     ]
   }
 }
