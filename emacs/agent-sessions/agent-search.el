@@ -143,8 +143,7 @@ PIECES are (TYPE START END), offsets used by the structural editor."
            (rows (cl-loop for root in (if owner (list owner) children)
                           append (rsr/agent-attachments--collect
                                   (gethash root (rsr/agent-search--tree-below tree)))))
-           (counts (make-hash-table :test #'equal)) choices
-           (ws-data (and (null owner) (rsr/agent-search--workspace-candidates paths))))
+           (counts (make-hash-table :test #'equal)) choices)
       (dolist (row rows)
         (let ((path (gethash (rsr/agent-attachments--row-owner row) paths)))
           (while path (cl-incf (gethash path counts 0)) (setq path (butlast path)))))
@@ -174,8 +173,19 @@ PIECES are (TYPE START END), offsets used by the structural editor."
             (put-text-property 0 (length s) 'rsr/agent-search-value v s)
             (when (plist-get v :target) (put-text-property 0 (length s) 'rsr/agent-attachment-row v s))))
         (make-rsr/agent-search--scope
-         :owner owner :index index :candidates (mapcar #'car entries)
-         :workspaces (cdr ws-data) :workspace-index (car ws-data))))))
+         :owner owner :index index :candidates (mapcar #'car entries))))))
+
+(defun rsr/agent-search--workspace-scope (scope)
+  "Populate workspace candidates and index on root SCOPE on first use."
+  (when (and scope (null (rsr/agent-search--scope-owner scope))
+             (null (rsr/agent-search--scope-workspace-index scope)))
+    (rsr/agent-sessions--with-file-memo
+      (pcase-let ((`(,index . ,cands)
+                   (rsr/agent-search--workspace-candidates
+                    (rsr/agent-search--tree-paths rsr/agent-search--tree))))
+        (setf (rsr/agent-search--scope-workspace-index scope) index
+              (rsr/agent-search--scope-workspaces scope) cands))))
+  scope)
 
 (defun rsr/agent-search--scope (path)
   "The cached scope for PATH, or nil for an invalid edited breadcrumb."
@@ -196,27 +206,37 @@ PIECES are (TYPE START END), offsets used by the structural editor."
              (not (memq 'inbox filters))
              (or (not (memq 'unread filters))
                  (> (plist-get (plist-get row :summary) :unread) 0)))
-      (and (or (null kinds) (memq (plist-get row :kind) kinds))
-           (or (not (memq 'here filters)) (equal owner (rsr/agent-attachments--row-owner row)))
-           (or (not (memq 'inbox filters)) (rsr/agent-attachments--inbox-p row))
-           (or (not (memq 'unread filters)) (rsr/agent-attachments--unread-p row))))))
+      (let ((att-kinds (remq 'workspace kinds)))
+        (and (or (null att-kinds) (memq (plist-get row :kind) att-kinds))
+             (or (not (memq 'here filters)) (equal owner (rsr/agent-attachments--row-owner row)))
+             (or (not (memq 'inbox filters)) (rsr/agent-attachments--inbox-p row))
+             (or (not (memq 'unread filters)) (rsr/agent-attachments--unread-p row)))))))
 
 (defconst rsr/agent-search--chips
   (mapcar (pcase-lambda (`(,filter . ,key))
             (propertize (concat "@" (symbol-name filter) (propertize (concat " @" key) 'invisible t))
                         'rsr/agent-search-value (list :chip filter))) rsr/agent-search--filter-keys))
 
+(defun rsr/agent-search--chips (input)
+  "Return filter chips offered at INPUT's level (`@workspace' only at `all ›')."
+  (if (rsr/agent-search--path input)
+      (seq-remove (lambda (s) (eq 'workspace (plist-get (rsr/agent-search--value s) :chip)))
+                  rsr/agent-search--chips)
+    rsr/agent-search--chips))
+
 (defun rsr/agent-search--value (s) (and (not (string-empty-p s)) (get-text-property 0 'rsr/agent-search-value s)))
 
 (defun rsr/agent-search--source (input field)
   (if (string-prefix-p "@" field)
-      (if-let ((key (and (= (length field) 2) (rsr/agent-search--filter (substring field 1)))))
-          (seq-filter (lambda (s) (eq key (plist-get (rsr/agent-search--value s) :chip))) rsr/agent-search--chips)
-        rsr/agent-search--chips)
+      (let ((chips (rsr/agent-search--chips input)))
+        (if-let ((key (and (= (length field) 2) (rsr/agent-search--filter (substring field 1)))))
+            (seq-filter (lambda (s) (eq key (plist-get (rsr/agent-search--value s) :chip))) chips)
+          chips))
     (when-let ((scope (rsr/agent-search--cached-scope (rsr/agent-search--path input))))
       (let ((filters (rsr/agent-search--filters input)))
         (cond ((not filters) (rsr/agent-search--scope-candidates scope))
               ((rsr/agent-search--workspace-mode-p input)
+               (rsr/agent-search--workspace-scope scope)
                (let ((extra (seq-remove (lambda (f) (memq f '(workspace here unread inbox))) filters))
                      (ws (seq-filter (lambda (s)
                                        (rsr/agent-search--matches (rsr/agent-search--value s) filters nil))
@@ -252,7 +272,8 @@ PIECES are (TYPE START END), offsets used by the structural editor."
              (not (string-prefix-p "@" query)))
     (let ((text (string-trim query)))
       (unless (or (string-empty-p text) (string-prefix-p "@" text))
-        (when-let ((scope (rsr/agent-search--cached-scope (rsr/agent-search--path input))))
+        (when-let ((scope (rsr/agent-search--workspace-scope
+                           (rsr/agent-search--cached-scope (rsr/agent-search--path input)))))
           (unless (rsr/agent-search--workspace-exact-p scope text)
             (propertize (format "Create workspace “%s”" text)
                         'rsr/agent-search-value (list :create-workspace text))))))))
@@ -326,10 +347,11 @@ PIECES are (TYPE START END), offsets used by the structural editor."
                             (ws-mode (rsr/agent-search--workspace-mode-p i))
                             (entry (and scope
                                         (or (and ws-mode
+                                                 (rsr/agent-search--workspace-scope scope)
                                                  (gethash (downcase field)
                                                           (rsr/agent-search--scope-workspace-index scope)))
                                             (gethash (downcase field) (rsr/agent-search--scope-index scope)))))
-                            (chip (car (member field rsr/agent-search--chips)))
+                            (chip (car (member field (rsr/agent-search--chips i))))
                             (create-name (and ws-mode scope (not entry) (not chip)
                                               (rsr/agent-search--create-name field)))
                             (create (and create-name (not (string-empty-p create-name))
@@ -354,7 +376,8 @@ PIECES are (TYPE START END), offsets used by the structural editor."
         (when (and parsed (rsr/agent-search--workspace-mode-p parsed)
                    (string-empty-p (string-trim (rsr/agent-search--field parsed))))
           (let ((filters (rsr/agent-search--filters parsed)))
-            (when-let ((scope (rsr/agent-search--cached-scope nil)))
+            (when-let ((scope (rsr/agent-search--workspace-scope
+                               (rsr/agent-search--cached-scope nil))))
               (cl-loop for s in (rsr/agent-search--scope-workspaces scope)
                        for v = (rsr/agent-search--value s)
                        when (and (plist-get v :workspace)
@@ -495,9 +518,11 @@ PIECES are (TYPE START END), offsets used by the structural editor."
                      (levels (cl-loop for s in (and scope (rsr/agent-search--scope-candidates scope))
                                       for v = (rsr/agent-search--value s) when (plist-get v :level)
                                       collect (cons (car (last (plist-get v :path))) v))))
-                (cdr (or (assoc field levels)
-                         (let ((matches (rsr/agent-search--completions field (mapcar #'car levels))))
-                           (and (not (cdr matches)) (assoc (car matches) levels)))))))))
+                (if (rsr/agent-search--workspace-mode-p i)
+                    (cdr (assoc-string field levels t))
+                  (cdr (or (assoc field levels)
+                           (let ((matches (rsr/agent-search--completions field (mapcar #'car levels))))
+                             (and (not (cdr matches)) (assoc (car matches) levels))))))))))
     (if (or (plist-get v :level) (plist-get v :workspace))
         (rsr/agent-search--enter v)
       (insert "/"))))
@@ -723,9 +748,11 @@ prompt as showing only the first `rsr/agent-search--file-limit' entries."
 (defvar-local rsr/agent-search--count-overlay nil)
 (defun rsr/agent-search--count ()
   (let* ((i (rsr/agent-search--input)) (scope (rsr/agent-search--scope (rsr/agent-search--path i)))
-         (total (cond ((string-prefix-p "@" (rsr/agent-search--field i)) (length rsr/agent-search--chips))
+         (total (cond ((string-prefix-p "@" (rsr/agent-search--field i))
+                       (length (rsr/agent-search--chips i)))
                       ((not scope) 0)
                       ((rsr/agent-search--workspace-mode-p i)
+                       (rsr/agent-search--workspace-scope scope)
                        (let ((extra (seq-remove (lambda (f) (memq f '(workspace here unread inbox)))
                                                 (rsr/agent-search--filters i))))
                          (+ (length (rsr/agent-search--scope-workspaces scope))

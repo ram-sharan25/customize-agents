@@ -358,8 +358,16 @@
           (table #'rsr/agent-search--table)
           (base "A › @plan "))
       (should (equal (mapcar (lambda (s) (plist-get (rsr/agent-search--value s) :chip))
-                             (rsr/agent-search--completions (concat base "@") table))
+                             (rsr/agent-search--completions "all › @" table))
                      '(worktree agent terminal plan codebase issue pr note agenda file other inbox unread here workspace)))
+      ;; Below `all ›', `@workspace' is omitted so it cannot filter attachments out.
+      (should (equal (mapcar (lambda (s) (plist-get (rsr/agent-search--value s) :chip))
+                             (rsr/agent-search--completions (concat base "@") table))
+                     '(worktree agent terminal plan codebase issue pr note agenda file other inbox unread here)))
+      (rsr/agent-search--scope '("A"))
+      (should-not (rsr/agent-search--completions "A › @s" table))
+      (should (cl-some (lambda (s) (plist-get (rsr/agent-search--value s) :target))
+                       (rsr/agent-search--completions "A › @workspace " table)))
       (let ((line (concat base "@fie")))
         (rsr/agent-search-test--edit line (length line)
           (let ((rsr/agent-search--active t))
@@ -509,7 +517,7 @@
                          ("734 › " rsr/agent-search-level))))
         (should (equal s (rsr/agent-search--scope-owner (rsr/agent-search--cached-scope '("A" "feat/one" "734")))))
         (rsr/agent-search-test--vertico 0 (run-hooks 'post-command-hook))
-        (should (equal (overlay-get rsr/agent-search--count-overlay 'before-string) "1/15 "))
+        (should (equal (overlay-get rsr/agent-search--count-overlay 'before-string) "1/14 "))
         (run-hooks 'minibuffer-exit-hook)
         (should-not (overlay-buffer rsr/agent-search--count-overlay))
         (should-not (rsr/agent-search-test--painted)))
@@ -1175,6 +1183,85 @@
                           (should (eql 77 result)))
                       (vertico-mode (if was-vertico 1 -1))))))))
         (delete-directory base t)))))
+
+(ert-deftest rsr/agent-search-workspace-slash-inserts-on-fuzzy-and-enters-exact ()
+  (rsr/agent-attachments-test--with-db
+    (let ((feat (rsr/agent-workspace--create "feature-dash"))
+          (alpha (rsr/agent-workspace--create "Alpha")))
+      (dolist (id (list w feat alpha)) (rsr/agent-workspace--touch id))
+      (rsr/agent-workspace--set-current w)
+      (let ((rsr/agent-search--tree (rsr/agent-search--build-tree))
+            (completion-styles '(basic flex)))
+        ;; Fuzzy/prefix match in workspace mode inserts `/' instead of descending.
+        (let ((line "all › @workspace feat"))
+          (rsr/agent-search-test--edit line (length line)
+            (rsr/agent-search--slash)
+            (should (equal "all › @workspace feat/" (buffer-string)))))
+        ;; Exact case-insensitive match descends and drops `@workspace'.
+        (let ((line "all › @workspace alpha"))
+          (rsr/agent-search-test--edit line (length line)
+            (rsr/agent-search--slash)
+            (should (equal "Alpha › " (buffer-string)))))
+        ;; Empty field enters the selected workspace.
+        (let ((line "all › @workspace "))
+          (rsr/agent-search-test--edit line (length line)
+            (rsr/agent-search-test--vertico 0
+              (rsr/agent-search--slash)
+              (should (equal "Alpha › " (buffer-string))))))))))
+
+(ert-deftest rsr/agent-search-workspace-at-prefixed-name-limit ()
+  (rsr/agent-attachments-test--with-db
+    (let ((at-ws (rsr/agent-workspace--create "@home")))
+      (rsr/agent-workspace--touch at-ws)
+      (rsr/agent-workspace--set-current w)
+      (let ((rsr/agent-search--tree (rsr/agent-search--build-tree))
+            (line "all › @workspace "))
+        (rsr/agent-search--scope nil)
+        ;; Typing `@home' or `@new' opens chip completion rather than matching or creating a workspace.
+        (should-not (rsr/agent-search--create-candidate (rsr/agent-search--parse (concat line "@new")) "@new"))
+        (should-not (rsr/agent-search--completions (concat line "@home") #'rsr/agent-search--table))
+        (should-not (rsr/agent-search--completions (concat line "@new") #'rsr/agent-search--table))
+        (should (eq 'no-row (rsr/agent-search--lookup (concat line "@new"))))
+        ;; Moving to the `@home' row on empty input still selects and switches to it.
+        (rsr/agent-search-test--edit line (length line)
+          (rsr/agent-search-test--vertico 0
+            (should (eql at-ws (plist-get (plist-get (rsr/agent-search--selected) :workspace) :id)))))))))
+
+(ert-deftest rsr/agent-search-root-snapshot-defers-workspace-summaries ()
+  (rsr/agent-attachments-test--with-db
+    (let ((calls 0)
+          (orig (symbol-function 'rsr/agent-sessions--workspace-summaries)))
+      (cl-letf (((symbol-function 'rsr/agent-sessions--live-entries) #'ignore)
+                ((symbol-function 'rsr/agent-sessions--workspace-summaries)
+                 (lambda (ws &optional entries)
+                   (cl-incf calls)
+                   (funcall orig ws entries))))
+        ;; Plain root search does not compute workspace summaries.
+        (let ((snap (rsr/agent-search--snapshot "all › ")))
+          (should (= 0 calls))
+          ;; Entering @workspace computes them once and caches on the root scope.
+          (let ((rsr/agent-search--tree (plist-get snap :tree)))
+            (should (rsr/agent-search--table "all › @workspace " nil t))
+            (should (= 1 calls))
+            (should (rsr/agent-search--table "all › @workspace " nil t))
+            (should (= 1 calls))))))))
+
+(ert-deftest rsr/agent-search-declare-function-arities-match ()
+  (require 'check-declare)
+  (let* ((dir (file-name-directory (locate-library "agent-search")))
+         (layout (expand-file-name "agent-sessions-keel-layout.el" dir))
+         (ws (expand-file-name "agent-workspace.el" dir))
+         (search (expand-file-name "agent-search.el" dir))
+         (render (expand-file-name "agent-sessions-render.el" dir)))
+    (should-not (check-declare-verify
+                 ws (list (list layout "rsr/agent-workspace-switch" '(&optional name))
+                          (list layout "rsr/agent-workspace--pick"
+                                '(prompt category live &key projects prefix require-match)))))
+    (should-not (check-declare-verify
+                 search (list (list ws "rsr/agent-search" '(&optional start filters &key open-sole)))))
+    (should-not (check-declare-verify
+                 render (list (list ws "rsr/agent-sessions--workspace-summaries" '(workspaces &optional live-entries))
+                              (list ws "rsr/agent-sessions--icon" '(kind &optional file face-property)))))))
 
 (ert-deftest rsr/agent-search-workspace-preview-is-on-demand-only ()
   (skip-unless (require 'consult nil t))

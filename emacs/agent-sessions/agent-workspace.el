@@ -11,15 +11,16 @@
 
 (declare-function rsr/agent-sessions--create-terminal "agent-sessions-commands")
 (declare-function rsr/agent-sessions--session-for-id "agent-sessions-terminals")
-(declare-function rsr/agent-sessions--workspace-summaries "agent-sessions-render" (workspaces))
+(declare-function rsr/agent-sessions--workspace-summaries "agent-sessions-render"
+                  (workspaces &optional live-entries))
 (declare-function rsr/agent-sessions--workspace-markers "agent-sessions-render" (summary face-property))
-(declare-function rsr/agent-sessions--icon "agent-sessions-render" (kind &optional file))
+(declare-function rsr/agent-sessions--icon "agent-sessions-render" (kind &optional file face-property))
 (declare-function rsr/agent-keel--record "agent-sessions-keel")
 (declare-function rsr/agent-attachments--owner "agent-attachments")
 (declare-function rsr/agent-attachments--pass-up "agent-attachments")
 (declare-function rsr/agent-attachments--move-with-session "agent-attachments")
 (declare-function rsr/agent-attachments--changed "agent-attachments")
-(declare-function rsr/agent-search "agent-search" (&optional start filters &rest args))
+(declare-function rsr/agent-search "agent-search" (&optional start filters &key open-sole))
 
 (defconst rsr/agent-workspace--folders-table "folders"
   "The table of folders, each in one workspace (schema 4).")
