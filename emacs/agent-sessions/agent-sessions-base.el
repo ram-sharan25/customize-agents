@@ -67,6 +67,41 @@ package from loading."
      (directory-file-name
       (expand-file-name (cdr (assoc key rsr/agent-sessions--config-defaults)))))))
 
+;;; Per-redraw file memo
+
+(defvar rsr/agent-sessions--file-memo nil
+  "Hash table memoizing per-redraw path and git-file lookups, or nil.
+Dynamically bound to a fresh hash table by `rsr/agent-sessions--with-file-memo'
+for the duration of one render, picker build, or search snapshot build.")
+
+(defconst rsr/agent-sessions--memo-miss (make-symbol "miss")
+  "Sentinel distinguishing a cache miss from a memoized nil value.")
+
+(defmacro rsr/agent-sessions--with-file-memo (&rest body)
+  "Evaluate BODY with `rsr/agent-sessions--file-memo' bound to a hash table.
+Reuses an already-bound outer table so nested callers share one pass."
+  (declare (indent 0) (debug t))
+  `(let ((rsr/agent-sessions--file-memo
+          (or rsr/agent-sessions--file-memo
+              (make-hash-table :test #'equal))))
+     ,@body))
+
+(defmacro rsr/agent-sessions--memoize (tag arg &rest body)
+  "Memoize BODY under (TAG . ARG) while `rsr/agent-sessions--file-memo' is bound.
+When unbound (nil), evaluate BODY directly."
+  (declare (indent 2))
+  (let ((memo (make-symbol "memo"))
+        (key (make-symbol "key"))
+        (cached (make-symbol "cached")))
+    `(let ((,memo rsr/agent-sessions--file-memo))
+       (if ,memo
+           (let* ((,key (cons ,tag ,arg))
+                  (,cached (gethash ,key ,memo rsr/agent-sessions--memo-miss)))
+             (if (eq ,cached rsr/agent-sessions--memo-miss)
+                 (puthash ,key (progn ,@body) ,memo)
+               ,cached))
+         (progn ,@body)))))
+
 ;;; Repository and window helpers
 
 (defun rsr/agent-sessions--safe-name (string)
@@ -78,18 +113,19 @@ package from loading."
 A repo laid out as REPO/<branch>/ has its main checkout named after a branch,
 so its name is kept as `agent-sessions.repo-name' rather than read from a
 folder.  Reads `.git/config' rather than running git."
-  (with-temp-buffer
-    (ignore-errors
-      (insert-file-contents (expand-file-name ".git/config" main)))
-    (let ((case-fold-search t))
-      (and (re-search-forward "^\\[agent-sessions\\][ \t]*$" nil t)
-           (let ((end (save-excursion
-                        (if (re-search-forward "^\\[" nil t)
-                            (match-beginning 0)
-                          (point-max)))))
-             (and (re-search-forward
-                   "^[ \t]*repo-name[ \t]*=[ \t]*\\(.*?\\)[ \t]*$" end t)
-                  (match-string-no-properties 1)))))))
+  (rsr/agent-sessions--memoize 'repo-name main
+    (with-temp-buffer
+      (ignore-errors
+        (insert-file-contents (expand-file-name ".git/config" main)))
+      (let ((case-fold-search t))
+        (and (re-search-forward "^\\[agent-sessions\\][ \t]*$" nil t)
+             (let ((end (save-excursion
+                          (if (re-search-forward "^\\[" nil t)
+                              (match-beginning 0)
+                            (point-max)))))
+               (and (re-search-forward
+                     "^[ \t]*repo-name[ \t]*=[ \t]*\\(.*?\\)[ \t]*$" end t)
+                    (match-string-no-properties 1))))))))
 
 (defun rsr/agent-sessions--checkout (dir)
   "For DIR inside a git checkout, return (REPO WORKTREE ROOT MAIN), else nil.
@@ -400,7 +436,9 @@ no prompt event; `PreInvocation' (before each model call) marks the turn.")
 
 (defun rsr/agent-sessions--canonical-path (path)
   "Return PATH canonicalized to a directory name for use as a hash-table key."
-  (and path (file-name-as-directory (file-truename path))))
+  (when path
+    (rsr/agent-sessions--memoize 'canonical path
+      (file-name-as-directory (file-truename path)))))
 
 (defun rsr/agent-sessions--worktree-label (path branch)
   "Return the display label for the worktree at PATH on BRANCH.
@@ -420,22 +458,23 @@ not a readable worktree.  Reading the file rather than asking git keeps a
 render free of subprocesses, yet still follows a branch switched since the
 session was registered."
   (when path
-    (ignore-errors
-      (let* ((dotgit (expand-file-name ".git" path))
-             (gitdir (if (file-directory-p dotgit)
-                         dotgit
-                       ;; A linked worktree's .git is a file naming its gitdir.
-                       (with-temp-buffer
-                         (insert-file-contents dotgit)
-                         (and (looking-at "gitdir: *\\(.*\\)$")
-                              (expand-file-name (match-string 1) path)))))
-             (head (with-temp-buffer
-                     (insert-file-contents (expand-file-name "HEAD" gitdir))
-                     (buffer-substring-no-properties
-                      (point-min) (line-end-position)))))
-        (if (string-prefix-p "ref: refs/heads/" head)
-            (substring head (length "ref: refs/heads/"))
-          'detached)))))
+    (rsr/agent-sessions--memoize 'head-branch path
+      (ignore-errors
+        (let* ((dotgit (expand-file-name ".git" path))
+               (gitdir (if (file-directory-p dotgit)
+                           dotgit
+                         ;; A linked worktree's .git is a file naming its gitdir.
+                         (with-temp-buffer
+                           (insert-file-contents dotgit)
+                           (and (looking-at "gitdir: *\\(.*\\)$")
+                                (expand-file-name (match-string 1) path)))))
+               (head (with-temp-buffer
+                       (insert-file-contents (expand-file-name "HEAD" gitdir))
+                       (buffer-substring-no-properties
+                        (point-min) (line-end-position)))))
+          (if (string-prefix-p "ref: refs/heads/" head)
+              (substring head (length "ref: refs/heads/"))
+            'detached))))))
 
 (defun rsr/agent-sessions--at-label (path folder branch)
   "The `@' label for the worktree at PATH named FOLDER, last seen on BRANCH.

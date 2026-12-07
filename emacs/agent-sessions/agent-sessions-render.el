@@ -704,37 +704,38 @@ folder (sessions in no folder) gets no heading and is skipped when empty."
 When WORKING-P is non-nil, limit to workspaces in the working view.
 When LIVE-ONLY is non-nil, omit not-running (`:lost') entries.
 Each item is a plist (:entry ENTRY :workspace WS :folder FOLDER :unread N)."
-  (let ((rsr/agent-sessions--unread-table (rsr/agent-attachments--unread-table))
-        (raw (rsr/agent-sessions--live-entries))
-        items)
-    (when live-only
-      (setq raw (seq-filter
-                 (lambda (e)
-                   (and (not (plist-get e :lost))
-                        (buffer-live-p (plist-get (plist-get e :session) :buffer))))
-                 raw)))
-    (dolist (node (rsr/agent-sessions--visible-nodes
-                   (rsr/agent-sessions--build-tree raw)
-                   working-p)
-                  (nreverse items))
-      (let* ((ws (plist-get node :workspace))
-             (ws-id (plist-get ws :id))
-             (entries (plist-get node :entries)))
-        (dolist (folder (cons (list :id nil) (plist-get node :folders)))
-          (let ((fid (plist-get folder :id)))
-            (dolist (entry (rsr/agent-sessions--ordered-folder-entries
-                            folder entries ws-id))
-              (let* ((key (rsr/agent-workspace--session-key
-                           (plist-get entry :session)))
-                     (unread (if key
-                                 (rsr/agent-sessions--unread-of
-                                  (rsr/agent-attachments--owner 'session key))
-                               0)))
-                (push (list :entry entry
-                            :workspace ws
-                            :folder (and fid (plist-get folder :name))
-                            :unread unread)
-                      items)))))))))
+  (rsr/agent-sessions--with-file-memo
+    (let ((rsr/agent-sessions--unread-table (rsr/agent-attachments--unread-table))
+          (raw (rsr/agent-sessions--live-entries))
+          items)
+      (when live-only
+        (setq raw (seq-filter
+                   (lambda (e)
+                     (and (not (plist-get e :lost))
+                          (buffer-live-p (plist-get (plist-get e :session) :buffer))))
+                   raw)))
+      (dolist (node (rsr/agent-sessions--visible-nodes
+                     (rsr/agent-sessions--build-tree raw)
+                     working-p)
+                    (nreverse items))
+        (let* ((ws (plist-get node :workspace))
+               (ws-id (plist-get ws :id))
+               (entries (plist-get node :entries)))
+          (dolist (folder (cons (list :id nil) (plist-get node :folders)))
+            (let ((fid (plist-get folder :id)))
+              (dolist (entry (rsr/agent-sessions--ordered-folder-entries
+                              folder entries ws-id))
+                (let* ((key (rsr/agent-workspace--session-key
+                             (plist-get entry :session)))
+                       (unread (if key
+                                   (rsr/agent-sessions--unread-of
+                                    (rsr/agent-attachments--owner 'session key))
+                                 0)))
+                  (push (list :entry entry
+                              :workspace ws
+                              :folder (and fid (plist-get folder :name))
+                              :unread unread)
+                        items))))))))))
 
 (defun rsr/agent-sessions--working-view-entries ()
   "Return working-view session items in dashboard order.
@@ -743,92 +744,93 @@ Each item is a plist (:entry ENTRY :workspace WS :folder FOLDER :unread N)."
 
 (defun rsr/agent-sessions--refresh ()
   (interactive)
-  (rsr/agent-sessions--load-folders)
-  (let* ((inhibit-read-only t)
-         (win (get-buffer-window (current-buffer)))
-         (saved-point (if win (window-point win) (point)))
-         (section (save-excursion
-                    (goto-char saved-point)
-                    (magit-current-section)))
-         ;; Remember the section at point by its stable identity, not by
-         ;; absolute position: erase-buffer + rebuild (and sorting) shift and
-         ;; reorder everything, so a char offset is meaningless.
-         (ident (and section (magit-section-ident section)))
-         ;; Keep point's position within that section as well.  Restoring only
-         ;; IDENT puts point at the section's first column on every hook-driven
-         ;; refresh, undoing ordinary horizontal motion such as `C-f'/`C-b'.
-         (line-offset
-          (and section
-               (save-excursion
-                 (goto-char saved-point)
-                 (count-lines (oref section start) (line-beginning-position)))))
-         (column (save-excursion
+  (rsr/agent-sessions--with-file-memo
+    (rsr/agent-sessions--load-folders)
+    (let* ((inhibit-read-only t)
+           (win (get-buffer-window (current-buffer)))
+           (saved-point (if win (window-point win) (point)))
+           (section (save-excursion
+                      (goto-char saved-point)
+                      (magit-current-section)))
+           ;; Remember the section at point by its stable identity, not by
+           ;; absolute position: erase-buffer + rebuild (and sorting) shift and
+           ;; reorder everything, so a char offset is meaningless.
+           (ident (and section (magit-section-ident section)))
+           ;; Keep point's position within that section as well.  Restoring only
+           ;; IDENT puts point at the section's first column on every hook-driven
+           ;; refresh, undoing ordinary horizontal motion such as `C-f'/`C-b'.
+           (line-offset
+            (and section
+                 (save-excursion
                    (goto-char saved-point)
-                   (current-column)))
-         (wstart (and win (window-start win))))
-    (erase-buffer)
-    (setq rsr/agent-sessions--row-status nil
-          rsr/agent-sessions--row-buffers nil)
-    (magit-insert-section (rsr/agent-sessions-root)
-      (let* ((rsr/agent-sessions--unread-table (rsr/agent-attachments--unread-table))
-             (entries (rsr/agent-sessions--live-entries))
-             (nodes (rsr/agent-sessions--build-tree entries))
-             (working-p (eq rsr/agent-sessions--view-filter 'working))
-             (visible (rsr/agent-sessions--visible-nodes nodes working-p)))
-        (cond
-         ((null nodes)
-          (insert "No active sessions.\n"))
-         ((null visible)
-          (insert "No workspace in the working view; W on a workspace adds it\n"))
-         (t
-          (dolist (node visible)
-            (rsr/agent-sessions--insert-workspace node))))
-        ;; A terminal with no member row in a live workspace is not drawn
-        ;; (rendering never writes a member); say so rather than hide it.
-        (unless working-p
-          (let ((placed (mapcar (lambda (e) (plist-get e :id))
-                                (mapcan (lambda (node) (copy-sequence (plist-get node :entries)))
-                                        nodes))))
-            (when-let ((strays (seq-remove (lambda (e) (member (plist-get e :id) placed))
-                                           entries)))
-              (insert (propertize
-                       (format "no workspace: %s\n"
-                               (mapconcat (lambda (e) (or (plist-get e :title) "terminal"))
-                                          strays ", "))
-                       'font-lock-face 'warning)))))))
-    (setq rsr/agent-sessions--row-status (nreverse rsr/agent-sessions--row-status))
-    ;; Freshly inserted sections carry the visibility magit cached for them
-    ;; (e.g. a note folded with TAB) in their `hidden' slot, but nothing has
-    ;; applied it to the new text yet; this pass does, exactly as
-    ;; `magit-refresh-buffer' does after its own inserters run.  Rebind the
-    ;; cache off so re-showing doesn't record the state it is restoring.
-    (let ((magit-section-cache-visibility nil))
-      (magit-section-show magit-root-section))
-    ;; The Shift+TAB cycle caches its visibility choices, as does a manual
-    ;; TAB on one session.  Reapplying the global level here would overwrite
-    ;; that per-session choice on every hook-driven refresh.
-    (when rsr/agent-sessions--overview-level
-      (setq rsr/agent-sessions--overview-level
-            (min rsr/agent-sessions--overview-level
-                 (rsr/agent-sessions--overview-max-level))))
-    (let ((target (and ident (magit-get-section ident))))
-      (if (not target)
-          (goto-char (point-min))
-        (let ((start (oref target start))
-              (end (oref target end)))
-          (goto-char start)
-          (forward-line line-offset)
-          ;; The section may have become shorter during the refresh.  In that
-          ;; case use its last line instead of wandering into the next section.
-          (when (>= (point) end)
-            (goto-char (max start (1- end)))
-            (beginning-of-line))
-          (move-to-column column))))
-    (when win
-      (set-window-point win (point))
-      (when wstart
-        (set-window-start win (min wstart (point-max)) t)))
-    (rsr/agent-sessions--mark-on-screen (current-buffer))))
+                   (count-lines (oref section start) (line-beginning-position)))))
+           (column (save-excursion
+                     (goto-char saved-point)
+                     (current-column)))
+           (wstart (and win (window-start win))))
+      (erase-buffer)
+      (setq rsr/agent-sessions--row-status nil
+            rsr/agent-sessions--row-buffers nil)
+      (magit-insert-section (rsr/agent-sessions-root)
+        (let* ((rsr/agent-sessions--unread-table (rsr/agent-attachments--unread-table))
+               (entries (rsr/agent-sessions--live-entries))
+               (nodes (rsr/agent-sessions--build-tree entries))
+               (working-p (eq rsr/agent-sessions--view-filter 'working))
+               (visible (rsr/agent-sessions--visible-nodes nodes working-p)))
+          (cond
+           ((null nodes)
+            (insert "No active sessions.\n"))
+           ((null visible)
+            (insert "No workspace in the working view; W on a workspace adds it\n"))
+           (t
+            (dolist (node visible)
+              (rsr/agent-sessions--insert-workspace node))))
+          ;; A terminal with no member row in a live workspace is not drawn
+          ;; (rendering never writes a member); say so rather than hide it.
+          (unless working-p
+            (let ((placed (mapcar (lambda (e) (plist-get e :id))
+                                  (mapcan (lambda (node) (copy-sequence (plist-get node :entries)))
+                                          nodes))))
+              (when-let ((strays (seq-remove (lambda (e) (member (plist-get e :id) placed))
+                                             entries)))
+                (insert (propertize
+                         (format "no workspace: %s\n"
+                                 (mapconcat (lambda (e) (or (plist-get e :title) "terminal"))
+                                            strays ", "))
+                         'font-lock-face 'warning)))))))
+      (setq rsr/agent-sessions--row-status (nreverse rsr/agent-sessions--row-status))
+      ;; Freshly inserted sections carry the visibility magit cached for them
+      ;; (e.g. a note folded with TAB) in their `hidden' slot, but nothing has
+      ;; applied it to the new text yet; this pass does, exactly as
+      ;; `magit-refresh-buffer' does after its own inserters run.  Rebind the
+      ;; cache off so re-showing doesn't record the state it is restoring.
+      (let ((magit-section-cache-visibility nil))
+        (magit-section-show magit-root-section))
+      ;; The Shift+TAB cycle caches its visibility choices, as does a manual
+      ;; TAB on one session.  Reapplying the global level here would overwrite
+      ;; that per-session choice on every hook-driven refresh.
+      (when rsr/agent-sessions--overview-level
+        (setq rsr/agent-sessions--overview-level
+              (min rsr/agent-sessions--overview-level
+                   (rsr/agent-sessions--overview-max-level))))
+      (let ((target (and ident (magit-get-section ident))))
+        (if (not target)
+            (goto-char (point-min))
+          (let ((start (oref target start))
+                (end (oref target end)))
+            (goto-char start)
+            (forward-line line-offset)
+            ;; The section may have become shorter during the refresh.  In that
+            ;; case use its last line instead of wandering into the next section.
+            (when (>= (point) end)
+              (goto-char (max start (1- end)))
+              (beginning-of-line))
+            (move-to-column column))))
+      (when win
+        (set-window-point win (point))
+        (when wstart
+          (set-window-start win (min wstart (point-max)) t)))
+      (rsr/agent-sessions--mark-on-screen (current-buffer)))))
 
 (defun rsr/agent-sessions--overview-depth (section parent-depth)
   "Return SECTION's hierarchy depth, inheriting it for auxiliary sections."
