@@ -625,6 +625,187 @@ it groups by its keel group."
             (should (string-match-p "Tasks (2) +✉2" (buffer-string))))
         (mapc #'kill-buffer (list buf dashboard))))))
 
+(ert-deftest rsr/agent-sessions-tree-cached-members-match-sql ()
+  "Cached member summaries, folder unread counts, and renders match SQL."
+  (rsr/agent-sessions-test--with-temp-db
+    (let* ((w1 (rsr/agent-workspace--create "Alpha"))
+           (w2 (rsr/agent-workspace--create "Beta"))
+           (f1a (rsr/agent-sessions--folder-create "Frontend" w1))
+           (f1b (rsr/agent-sessions--folder-create "Empty" w1))
+           (f2a (rsr/agent-sessions--folder-create "Backend" w2))
+           (buf1 (generate-new-buffer " *eq-1*"))
+           (buf2 (generate-new-buffer " *eq-2*"))
+           (buf3 (generate-new-buffer " *eq-3*"))
+           (dash-full (generate-new-buffer " *eq-full*"))
+           (dash-work (generate-new-buffer " *eq-work*"))
+           (rsr/agent-sessions-icons nil))
+      (unwind-protect
+          (progn
+            (rsr/agent-workspace--set-current w1)
+            (rsr/agent-workspace--working-view-set w1 t)
+            (rsr/agent-workspace--member-set "sid-1" w1 (plist-get f1a :id))
+            (rsr/agent-workspace--member-set "sid-unfiled" w1)
+            (rsr/agent-workspace--member-set "sid-extra" w1 (plist-get f1a :id))
+            (rsr/agent-workspace--member-set "keel:o-lost" w2 (plist-get f2a :id))
+            (rsr/agent-workspace--member-set "sid-3" w2)
+            (rsr/agent-attachments--attach
+             (rsr/agent-attachments--owner 'workspace w1) 'file "file:/tmp/eq-w1" "W1" 'inbox)
+            (rsr/agent-attachments--attach
+             (rsr/agent-attachments--owner 'folder (plist-get f1a :id))
+             'file "file:/tmp/eq-f1a" "F1a" 'inbox)
+            (rsr/agent-attachments--attach
+             (rsr/agent-attachments--owner 'folder (plist-get f1b :id))
+             'file "file:/tmp/eq-f1b" "F1b" 'inbox)
+            (rsr/agent-attachments--attach
+             (rsr/agent-attachments--owner 'session "sid-1")
+             'file "file:/tmp/eq-s1" "S1" 'inbox)
+            (rsr/agent-attachments--attach
+             (rsr/agent-attachments--owner 'session "sid-extra")
+             'file "file:/tmp/eq-se" "SE" 'inbox)
+            (rsr/agent-attachments--attach
+             (rsr/agent-attachments--owner 'session "keel:o-lost")
+             'file "file:/tmp/eq-kl" "KL" 'inbox)
+            (let* ((entries
+                    (list (list :id "t1" :title "One"
+                                :session (list :buffer buf1 :agent-session-id "sid-1"
+                                               :agent-type "claude" :status 'needs-attention))
+                          (list :id "t2" :title "Two"
+                                :session (list :buffer buf2 :agent-session-id "sid-unfiled"
+                                               :agent-type "codex" :status 'stopped))
+                          (list :id "o-lost" :lost t :title "Lost"
+                                :session (list :buffer nil :status 'not-running
+                                               :lost t :owner-id "o-lost"))
+                          (list :id "t3" :title "Three"
+                                :session (list :buffer buf3 :agent-session-id "sid-3"
+                                               :agent-type "claude" :status 'stopped))))
+                   (by-ws (rsr/agent-sessions--entries-by-workspace entries))
+                   (rsr/agent-sessions--unread-table (rsr/agent-attachments--unread-table))
+                   (working-ids (rsr/agent-workspace--working-view))
+                   (cached-summaries nil)
+                   (sql-summaries nil)
+                   (cached-folders nil)
+                   (sql-folders nil)
+                   (cached-full nil)
+                   (sql-full nil)
+                   (cached-work nil)
+                   (sql-work nil))
+              (setq cached-summaries
+                    (mapcar (lambda (ws)
+                              (let ((id (plist-get ws :id)))
+                                (rsr/agent-sessions--workspace-summary
+                                 id (rsr/agent-sessions--folders-for-workspace id)
+                                 (gethash id by-ws) working-ids)))
+                            (rsr/agent-workspace--live))
+                    cached-folders
+                    (list (rsr/agent-sessions--folder-unread-count f1a w1)
+                          (rsr/agent-sessions--folder-unread-count f1b w1)
+                          (rsr/agent-sessions--folder-unread-count f2a w2)))
+              (cl-letf (((symbol-function 'rsr/agent-sessions--live-entries)
+                         (lambda () entries)))
+                (with-current-buffer dash-full
+                  (rsr/agent-sessions-mode)
+                  (rsr/agent-sessions--refresh)
+                  (setq cached-full (buffer-string)))
+                (with-current-buffer dash-work
+                  (rsr/agent-sessions-mode)
+                  (setq-local rsr/agent-sessions--view-filter 'working)
+                  (rsr/agent-sessions--refresh)
+                  (setq cached-work (buffer-string))))
+              (cl-letf (((symbol-function 'rsr/agent-sessions--workspace-members-cached)
+                         #'rsr/agent-workspace--members)
+                        ((symbol-function 'rsr/agent-sessions--live-entries)
+                         (lambda () entries)))
+                (setq sql-summaries
+                      (mapcar (lambda (ws)
+                                (let ((id (plist-get ws :id)))
+                                  (rsr/agent-sessions--workspace-summary
+                                   id (rsr/agent-sessions--folders-for-workspace id)
+                                   (gethash id by-ws) working-ids)))
+                              (rsr/agent-workspace--live))
+                      sql-folders
+                      (list (rsr/agent-sessions--folder-unread-count f1a w1)
+                            (rsr/agent-sessions--folder-unread-count f1b w1)
+                            (rsr/agent-sessions--folder-unread-count f2a w2)))
+                (with-current-buffer dash-full
+                  (rsr/agent-sessions--refresh)
+                  (setq sql-full (buffer-string)))
+                (with-current-buffer dash-work
+                  (rsr/agent-sessions--refresh)
+                  (setq sql-work (buffer-string))))
+              (should (equal cached-summaries sql-summaries))
+              (should (equal cached-folders sql-folders))
+              (should (equal cached-full sql-full))
+              (should (equal cached-work sql-work))
+              (should (equal '(3 1 1) cached-folders))
+              ;; `--live' returns most recently created/used first: Beta (w2), Alpha (w1).
+              (should (= 2 (plist-get (nth 0 cached-summaries) :member-count)))
+              (should (= 1 (plist-get (nth 0 cached-summaries) :unread)))
+              (should (= 3 (plist-get (nth 1 cached-summaries) :member-count)))
+              (should (= 5 (plist-get (nth 1 cached-summaries) :unread)))))
+        (mapc #'kill-buffer (list buf1 buf2 buf3 dash-full dash-work))))))
+
+(ert-deftest rsr/agent-sessions-tree-refresh-makes-no-members-or-per-group-queries ()
+  "A warm redraw makes zero `members' queries and only 3 fixed queries total."
+  (rsr/agent-sessions-test--with-temp-db
+    (let* ((w1 (rsr/agent-workspace--create "One"))
+           (w2 (rsr/agent-workspace--create "Two"))
+           (w3 (rsr/agent-workspace--create "Three"))
+           (f1 (plist-get (rsr/agent-sessions--folder-create "F1" w1) :id))
+           (f2 (plist-get (rsr/agent-sessions--folder-create "F2" w2) :id))
+           (f3 (plist-get (rsr/agent-sessions--folder-create "F3" w3) :id))
+           (buf (generate-new-buffer " *nq-term*"))
+           (dash (generate-new-buffer " *nq-dash*"))
+           (rsr/agent-sessions-icons nil)
+           (select (symbol-function 'sqlite-select))
+           entries)
+      (rsr/agent-workspace--working-view-set w1 t)
+      (rsr/agent-workspace--working-view-set w2 t)
+      (dolist (spec `((,w1 ,f1 "s1") (,w2 ,f2 "s2") (,w3 ,f3 "s3")))
+        (rsr/agent-workspace--member-set (nth 2 spec) (nth 0 spec) (nth 1 spec))
+        (push (list :id (nth 2 spec) :title (nth 2 spec)
+                    :session (list :buffer buf :agent-session-id (nth 2 spec)
+                                   :agent-type "claude" :status 'stopped))
+              entries))
+      (unwind-protect
+          (with-current-buffer dash
+            (rsr/agent-sessions-mode)
+            ;; Warm the load-once caches (`--load-folders', notes, order, states).
+            (cl-letf (((symbol-function 'rsr/agent-sessions--live-entries)
+                       (lambda () entries)))
+              (rsr/agent-sessions--refresh))
+            (dolist (filter '(nil working))
+              (setq-local rsr/agent-sessions--view-filter filter)
+              (let (queries)
+                (cl-letf (((symbol-function 'rsr/agent-sessions--live-entries)
+                           (lambda () entries))
+                          ((symbol-function 'sqlite-select)
+                           (lambda (db query &rest args)
+                             (push query queries)
+                             (apply select db query args))))
+                  (rsr/agent-sessions--refresh))
+                (should (= 3 (length queries)))
+                (should (= 0 (cl-count-if (lambda (q) (string-match-p "\\bmembers\\b" q))
+                                          queries)))
+                (should (= 0 (cl-count-if (lambda (q) (string-match-p "\\bfolders\\b" q))
+                                          queries)))
+                (should (= 1 (cl-count-if (lambda (q) (string-match-p "\\bworkspaces\\b" q))
+                                          queries)))
+                (should (= 1 (cl-count-if (lambda (q) (string-match-p "\\bworking_view\\b" q))
+                                          queries)))
+                (should (= 1 (cl-count-if (lambda (q) (string-match-p "\\battachments\\b" q))
+                                          queries)))))
+            (let (summary-queries)
+              (cl-letf (((symbol-function 'rsr/agent-sessions--live-entries)
+                         (lambda () entries))
+                        ((symbol-function 'sqlite-select)
+                         (lambda (db query &rest args)
+                           (push query summary-queries)
+                           (apply select db query args))))
+                (rsr/agent-sessions--workspace-summaries (rsr/agent-workspace--live)))
+              (should (= 0 (cl-count-if (lambda (q) (string-match-p "\\bmembers\\b" q))
+                                        summary-queries)))))
+        (mapc #'kill-buffer (list buf dash))))))
+
 (ert-deftest rsr/agent-sessions-tree-says-when-a-terminal-has-no-workspace ()
   "A live terminal with no member row is named in the buffer, and no row is written."
   (rsr/agent-sessions-test--with-temp-db
