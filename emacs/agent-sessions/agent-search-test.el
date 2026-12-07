@@ -1895,6 +1895,57 @@
 (defvar vertico-buffer-display-action)
 (defvar vertico-posframe-mode)
 (defvar vertico-posframe-size-function)
+(defvar vertico-posframe-show-minibuffer-rules)
+
+(ert-deftest rsr/agent-search-preview-preserves-posframe-minibuffer-scroll ()
+  (skip-unless (require 'vertico-posframe nil t))
+  (skip-unless (require 'consult nil t))
+  (rsr/agent-search-test--tree
+    (make-directory "repo")
+    (rsr/agent-attachments--attach ws 'plan "file:repo/" "Repo")
+    (dolist (file '("alpha" "alpine"))
+      (write-region file nil (concat "repo/" file))
+      (rsr/agent-attachments--attach ws 'file (concat "file:repo/" file) file))
+    (let ((vertico-posframe-mode t)
+          (vertico-posframe-show-minibuffer-rules '("^eval-*"))
+          (rsr/agent-sessions-picker-preview t)
+          (consult-preview-key 'any)
+          (restore (symbol-function 'set-window-configuration))
+          (pixels 0) (restores 0) readings)
+      ;; A TTY window has no pixel scroll. Model that part of the GUI window
+      ;; API only: Posframe still hides the window, and real Consult previews
+      ;; restore a real window configuration (which sets vscroll back to 0).
+      (cl-letf (((symbol-function 'posframe-workable-p) (lambda () t))
+                ((symbol-function 'posframe-show) #'ignore)
+                ((symbol-function 'posframe-hide) #'ignore)
+                ((symbol-function 'posframe-funcall) #'ignore)
+                ((symbol-function 'window-vscroll)
+                 (lambda (_ &optional pixelwise) (if pixelwise pixels (/ pixels 16))))
+                ((symbol-function 'set-window-vscroll)
+                 (lambda (_ value &optional pixelwise) (setq pixels (if pixelwise value (* value 16)))))
+                ((symbol-function 'set-window-configuration)
+                 (lambda (&rest args)
+                   (when (active-minibuffer-window) (cl-incf restores))
+                   (setq pixels 0)
+                   (apply restore args))))
+        (dolist (reader '(plain search file workspace))
+          (setq readings nil restores 0 pixels 0)
+          (rsr/agent-search-test--run-prompt
+           (pcase reader
+             ('plain (lambda () (completing-read "Plain: " '("alpha" "alpine"))))
+             ('search (lambda () (rsr/agent-search--read "A › @file ")))
+             ('file (lambda () (rsr/agent-search--read "A › @plan Repo")))
+             ('workspace (lambda () (call-interactively #'rsr/agent-workspace-switch))))
+           `(("<f6>" . ,(lambda () (interactive)
+                          (push (cons (minibuffer-prompt) (window-vscroll (active-minibuffer-window)))
+                                readings))))
+           (pcase reader
+             ('file "<f5> C-c f a <f6> l <f6> C-n <f6> C-g C-g")
+             ('workspace "<f5> <f6> M-. C-n M-. <f6> C-g")
+             (_ "<f5> a <f6> l <f6> C-n <f6> C-g")))
+          (unless (eq reader 'plain) (should (> restores 0)))
+          (let ((prompt (pcase reader ('plain "Plain: ") ('file "repo › find file: ") (_ "Search: "))))
+            (should (equal readings (make-list (if (eq reader 'workspace) 2 3) (cons prompt 100))))))))))
 
 (defun rsr/agent-search-test--many-files (&optional search)
   "Read many candidates in a file prompt, or ordinary prompt if not SEARCH."

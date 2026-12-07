@@ -53,9 +53,16 @@ and restores pre-prompt windows, parameters, point and buffer lists on return."
                       frame t 'nomini)
     (cl-labels ((reset (configuration)
                   (when (and configuration (frame-live-p frame))
-                    (let ((buffer-list-update-hook nil))
-                      ;; Don't replace the minibuffer's buffer while it's in use.
-                      (set-window-configuration configuration t t))
+                    (let* ((buffer-list-update-hook nil)
+                           (mini (active-minibuffer-window))
+                           (vscroll (and mini (window-vscroll mini t))))
+                      ;; Don't replace the active minibuffer's buffer. Consult
+                      ;; previews run after Vertico-posframe hides it; restoring
+                      ;; the earlier layout must not restore its old vscroll.
+                      (set-window-configuration configuration t t)
+                      (when (and mini (eq mini (active-minibuffer-window))
+                                 (/= vscroll (window-vscroll mini t)))
+                        (set-window-vscroll mini vscroll t)))
                     (dolist (entry parameters)
                       (let ((window (car entry)) (saved (cdr entry)))
                         (when (window-valid-p window)
