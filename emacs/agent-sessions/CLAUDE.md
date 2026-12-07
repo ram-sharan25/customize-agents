@@ -368,12 +368,24 @@ uses only keys that never change: buffer creation time, then buffer name as a
 deterministic final tie-break (hash iteration order must never leak into the
 layout), so a row never moves on its own.
 Repos and worktrees are alphabetical.
-A row reads status glyph, title, agent (`claude`, `pi`), then the workflow
-state last, so it reads "claude is planning" and a row with no state spends no
-blank column before its title. The title drops the `✳`/spinner glyph Claude
-puts in front of it, which the status glyph already conveys. The `@` worktree label
-sits on the heading above, the folder's or, for rows in no folder, the
-repo's; a row repeats it, after its title, only when its own differs.
+A row reads status glyph, title, (for a plain terminal, its abbreviated cwd),
+agent (`claude`, `pi`, or the terminal backend), then the workflow state last,
+so it reads "claude is planning" and a row with no state spends no blank column
+before its title. The body after the status glyph is built from
+`rsr/agent-sessions-row-parts`, an ordered list of functions returning a string
+or nil, so parts can be reordered or extended without touching `--insert-session`.
+The title drops the `✳`/spinner glyph Claude puts in front of it, which the
+status glyph already conveys. The `@` worktree label sits on the heading above,
+the folder's or, for rows in no folder, the repo's; a row repeats it, after its
+title, only when its own differs.
+
+A plain terminal's cwd changes silently on `cd` (keel sends no event):
+`default-directory` on a keel pane and `keel_terminals.cwd` only catch up on
+the minute `--sync` (or `--record-cwds`), while `rsr/agent-keel--pane-cwd`
+calls `rsr/agent-keel-list` per pane. To stay current without a socket call per
+row, `--terminal-cwd` reads `rsr/agent-keel-list` once per redraw through
+`rsr/agent-sessions--memoize` (only when a plain keel pane is rendered) and
+falls back to the buffer's `default-directory`.
 
 **Manual order overrides the automatic one per group, and only per group.**
 `M-n`/`M-p` move the repo, worktree, folder, or row at point within its siblings and
