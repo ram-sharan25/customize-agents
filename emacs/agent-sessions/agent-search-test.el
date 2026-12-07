@@ -1152,7 +1152,7 @@
                              (funcall state 'return nil))
                            (signal 'quit nil))))
                 (should (eq 'quit (condition-case nil (rsr/agent-search "all › @workspace ") (quit 'quit)))))
-              (should (compare-window-configurations before (current-window-configuration)))
+              (should (window-configuration-equal-p before (current-window-configuration)))
               (should (eql w rsr/agent-workspace-current))))
         (delete-file att-file)
         (kill-buffer shown)
