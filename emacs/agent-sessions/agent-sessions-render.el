@@ -539,6 +539,15 @@ Workspaces are in manual order, else most recently used first (`used_at')."
 (defvar rsr/agent-sessions--unread-table nil
   "During a render, owner cons to unread inbox count, read in one query; else nil.")
 
+(defvar rsr/agent-sessions--working-view-ids 'unread
+  "Working-view workspace ids read once per render, or `unread' outside one.")
+
+(defun rsr/agent-sessions--working-view-ids ()
+  "Return working-view workspace ids, from the render's snapshot when bound."
+  (if (eq rsr/agent-sessions--working-view-ids 'unread)
+      (rsr/agent-workspace--working-view)
+    rsr/agent-sessions--working-view-ids))
+
 (defun rsr/agent-sessions--unread-of (owner)
   "Return the unread inbox count of OWNER, from the render's table when it has one."
   (if rsr/agent-sessions--unread-table
@@ -565,7 +574,7 @@ Workspaces are in manual order, else most recently used first (`used_at')."
 
 (defun rsr/agent-sessions--workspace-summary (id folders entries working-ids)
   "Compute workspace ID's markers and member count for dashboard and pickers."
-  (let ((members (rsr/agent-workspace--members id)))
+  (let ((members (rsr/agent-sessions--workspace-members-cached id)))
     (list :current (eql id rsr/agent-workspace-current)
           :in-view (memq id working-ids)
           :attention (seq-some (lambda (e)
@@ -606,7 +615,7 @@ Workspaces are in manual order, else most recently used first (`used_at')."
          (entries (plist-get node :entries))
          (folders (plist-get node :folders))
          (summary (rsr/agent-sessions--workspace-summary id folders entries
-                                                         (rsr/agent-workspace--working-view)))
+                                                         (rsr/agent-sessions--working-view-ids)))
          (markers (rsr/agent-sessions--workspace-markers summary 'font-lock-face)))
     (magit-insert-section (rsr/agent-session-workspace (list :id id :name name))
       (magit-insert-heading
@@ -643,7 +652,7 @@ Workspaces are in manual order, else most recently used first (`used_at')."
   "Return the unread inbox count of FOLDER's own items and its members'."
   (+ (rsr/agent-sessions--unread-of
       (rsr/agent-attachments--owner 'folder (plist-get folder :id)))
-     (cl-loop for m in (rsr/agent-workspace--members workspace-id)
+     (cl-loop for m in (rsr/agent-sessions--workspace-members-cached workspace-id)
               when (eql (plist-get folder :id) (plist-get m :folder-id))
               sum (rsr/agent-sessions--unread-of
                    (rsr/agent-attachments--owner 'session (plist-get m :key))))))
@@ -693,7 +702,7 @@ folder (sessions in no folder) gets no heading and is skipped when empty."
   "Return NODES visible under WORKING-P (filtering to working-view workspaces)."
   (if (not working-p)
       nodes
-    (let ((working-ids (rsr/agent-workspace--working-view)))
+    (let ((working-ids (rsr/agent-sessions--working-view-ids)))
       (seq-filter (lambda (node)
                     (memq (plist-get (plist-get node :workspace) :id)
                           working-ids))
@@ -773,6 +782,7 @@ Each item is a plist (:entry ENTRY :workspace WS :folder FOLDER :unread N)."
             rsr/agent-sessions--row-buffers nil)
       (magit-insert-section (rsr/agent-sessions-root)
         (let* ((rsr/agent-sessions--unread-table (rsr/agent-attachments--unread-table))
+               (rsr/agent-sessions--working-view-ids (rsr/agent-workspace--working-view))
                (entries (rsr/agent-sessions--live-entries))
                (nodes (rsr/agent-sessions--build-tree entries))
                (working-p (eq rsr/agent-sessions--view-filter 'working))
