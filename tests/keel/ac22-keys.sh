@@ -117,13 +117,15 @@ ev '(progn (delete-other-windows) t)' >/dev/null; [ "$(ev '(length (window-list)
 # The rows are the live workspaces by name, never terminals or repositories.
 search_pick() {
   ev_with "(progn (switch-to-buffer \"@B@\")
-   (let (seen init)
+   (let (seen init extra)
      (cl-letf* ((load-feature (symbol-function (quote require)))
                 (choose (lambda (coll initial)
                           (let* ((all (all-completions initial coll))
                                  (pick (and (not (string-empty-p \"@P@\"))
                                             (seq-find (lambda (c) (string-prefix-p \"@P@\" (substring-no-properties c))) all))))
                             (setq init initial seen (mapcar (function substring-no-properties) all))
+                            (when (not (string-empty-p \"@T@\"))
+                              (setq extra (mapcar (function substring-no-properties) (all-completions (concat initial \"@T@\") coll))))
                             (concat initial (or pick \"@P@\")))))
                 ((symbol-function (quote require))
                  (lambda (f &rest a) (unless (eq f (quote consult)) (apply load-feature f a))))
@@ -131,7 +133,7 @@ search_pick() {
                  (lambda (_p coll _pred _req initial &rest _)
                    (funcall choose coll initial))))
        (call-interactively (key-binding (kbd \"C-b s\"))))
-     (format \"%S\" (list init seen))))" B "$b1" P "$1"
+     (format \"%S\" (list init (or extra seen)))))" B "$b1" P "$1" T "${2:-}"
 }
 cws() { ev 'rsr/agent-workspace-current'; }
 ws_beta=$(ev '(plist-get (rsr/agent-workspace--by-name "beta") :id)')
@@ -148,6 +150,13 @@ echo "AC22: RET on a workspace row switched to it"
 search_pick "" >/dev/null
 [ "$(cws)" = "$ws_alpha" ] || fail AC22 "an empty RET did not go to the previous workspace (current $(cws), alpha $ws_alpha)"
 echo "AC22: an empty RET went back to the previous workspace"
+# the Create row is a candidate of the table once "gamma" is typed, and not for
+# an exact live name such as beta (the table, inside the open search)
+tg=$(search_pick "" gamma)
+echo "$tg" | grep -qF 'Create workspace “gamma”' || fail AC22 "typing gamma did not offer the Create workspace “gamma” candidate: $tg"
+tb=$(search_pick "" beta)
+echo "$tb" | grep -q 'Create workspace' && fail AC22 "typing the exact name beta offered a Create row: $tb"
+echo "AC22: typing gamma offers Create workspace “gamma”; the exact name beta offers none"
 before=$(keel_ids | wc -l | tr -d ' ')
 cands=$(search_pick "Create workspace “gamma”")
 echo "$cands" | grep -q 'gamma' && echo "$cands" | grep -q 'Create' && fail AC22 "an empty query already offered a Create row: $cands"
