@@ -487,6 +487,139 @@ events that followed left it there for the rest of the turn."
         (rsr/agent-sessions--insert-session entry 1 t)
         (should (string-match-p "\\[x1\\] \\[nested\\]" (buffer-string)))))))
 
+(ert-deftest rsr/agent-sessions-row-part-path-plain-vs-agent ()
+  "Plain rows show abbreviated cwd in detail face; agent rows do not."
+  (let* ((home (expand-file-name "~/"))
+         (short-dir (expand-file-name "work/app" home))
+         (long-dir (expand-file-name "Stillness/Development/customize-agents/terminal-path" home))
+         (plain-buf (generate-new-buffer " *plain-path-test*"))
+         (agent-buf (generate-new-buffer " *agent-path-test*")))
+    (unwind-protect
+        (progn
+          (with-current-buffer plain-buf (setq default-directory (file-name-as-directory short-dir)))
+          (with-current-buffer agent-buf (setq default-directory (file-name-as-directory short-dir)))
+          (cl-letf (((symbol-function 'rsr/agent-sessions--icon) (lambda (_) ""))
+                    ((symbol-function 'rsr/agent-sessions--session-state) #'ignore)
+                    ((symbol-function 'rsr/agent-orchestration--row-badge) (lambda (_) ""))
+                    ((symbol-function 'rsr/agent-sessions--insert-note) #'ignore)
+                    ((symbol-function 'rsr/agent-keel-pane-p) (lambda (_) nil)))
+            ;; Short home-relative path on plain row.
+            (let ((out (with-temp-buffer
+                         (rsr/agent-sessions-mode)
+                         (let ((inhibit-read-only t)
+                               (rsr/agent-sessions--row-status nil)
+                               (rsr/agent-sessions--row-buffers nil))
+                           (rsr/agent-sessions--insert-session
+                            (list :id "p1" :title "zsh"
+                                  :session (list :buffer plain-buf
+                                                 :agent-type 'keel
+                                                 :synthetic-terminal t
+                                                 :status 'idle))))
+                         (buffer-string))))
+              (should (string-match-p "  ~/work/app  keel" out))
+              (let ((pos (string-match "~/work/app" out)))
+                (should (equal (get-text-property pos 'font-lock-face out)
+                               '(rsr/agent-session-detail default)))))
+            ;; Long path is shortened sensibly with `~/…/'.
+            (with-current-buffer plain-buf (setq default-directory (file-name-as-directory long-dir)))
+            (let ((out (with-temp-buffer
+                         (rsr/agent-sessions-mode)
+                         (let ((inhibit-read-only t)
+                               (rsr/agent-sessions--row-status nil)
+                               (rsr/agent-sessions--row-buffers nil))
+                           (rsr/agent-sessions--insert-session
+                            (list :id "p1" :title "zsh"
+                                  :session (list :buffer plain-buf
+                                                 :agent-type 'keel
+                                                 :synthetic-terminal t
+                                                 :status 'idle))))
+                         (buffer-string))))
+              (should (string-match-p "  ~/…/customize-agents/terminal-path  keel" out)))
+            ;; Agent row omits the path part.
+            (let ((out (with-temp-buffer
+                         (rsr/agent-sessions-mode)
+                         (let ((inhibit-read-only t)
+                               (rsr/agent-sessions--row-status nil)
+                               (rsr/agent-sessions--row-buffers nil))
+                           (rsr/agent-sessions--insert-session
+                            (list :id "a1" :title "Work"
+                                  :session (list :buffer agent-buf
+                                                 :agent-type "claude"
+                                                 :status 'running))))
+                         (buffer-string))))
+              (should-not (string-match-p "~/work/app" out)))))
+      (kill-buffer plain-buf)
+      (kill-buffer agent-buf))))
+
+(ert-deftest rsr/agent-sessions-row-part-path-tracks-cd ()
+  "A `cd' in a plain terminal updates the row on the next redraw with one list call."
+  (let* ((home (expand-file-name "~/"))
+         (dir1 (expand-file-name "proj-a" home))
+         (dir2 (expand-file-name "proj-b" home))
+         (keel-dir1 (expand-file-name "keel-a" home))
+         (keel-dir2 (expand-file-name "keel-b" home))
+         (kbuf1 (generate-new-buffer " *keel-cd-1*"))
+         (kbuf2 (generate-new-buffer " *keel-cd-2*"))
+         (nbuf (generate-new-buffer " *nonkeel-cd*"))
+         (keel-cwds (list (cons "k1" keel-dir1) (cons "k2" keel-dir1)))
+         (list-calls 0))
+    (unwind-protect
+        (progn
+          (with-current-buffer kbuf1
+            (setq-local rsr/agent-keel--id "k1")
+            (setq default-directory (file-name-as-directory keel-dir1)))
+          (with-current-buffer kbuf2
+            (setq-local rsr/agent-keel--id "k2")
+            (setq default-directory (file-name-as-directory keel-dir1)))
+          (with-current-buffer nbuf
+            (setq default-directory (file-name-as-directory dir1)))
+          (cl-letf (((symbol-function 'rsr/agent-sessions--icon) (lambda (_) ""))
+                    ((symbol-function 'rsr/agent-sessions--session-state) #'ignore)
+                    ((symbol-function 'rsr/agent-orchestration--row-badge) (lambda (_) ""))
+                    ((symbol-function 'rsr/agent-sessions--insert-note) #'ignore)
+                    ((symbol-function 'rsr/agent-keel-pane-p)
+                     (lambda (b) (memq b (list kbuf1 kbuf2))))
+                    ((symbol-function 'rsr/agent-keel-list)
+                     (lambda ()
+                       (cl-incf list-calls)
+                       (mapcar (lambda (pair)
+                                 `((id . ,(car pair)) (cwd . ,(cdr pair))))
+                               keel-cwds))))
+            (let ((render-all
+                   (lambda ()
+                     (rsr/agent-sessions--with-file-memo
+                       (with-temp-buffer
+                         (rsr/agent-sessions-mode)
+                         (let ((inhibit-read-only t)
+                               (rsr/agent-sessions--row-status nil)
+                               (rsr/agent-sessions--row-buffers nil))
+                           (dolist (pair (list (cons "r1" kbuf1)
+                                               (cons "r2" kbuf2)
+                                               (cons "r3" nbuf)))
+                             (rsr/agent-sessions--insert-session
+                              (list :id (car pair) :title "zsh"
+                                    :session (list :buffer (cdr pair)
+                                                   :agent-type 'keel
+                                                   :synthetic-terminal t
+                                                   :status 'idle)))))
+                         (buffer-string))))))
+              (let ((first (funcall render-all)))
+                (should (= list-calls 1))
+                (should (string-match-p "~/keel-a" first))
+                (should (string-match-p "~/proj-a" first)))
+              ;; Simulate `cd' in kbuf1 (keel) and nbuf (default-directory).
+              (setcdr (assoc "k1" keel-cwds) keel-dir2)
+              (with-current-buffer nbuf
+                (setq default-directory (file-name-as-directory dir2)))
+              (let ((second (funcall render-all)))
+                (should (= list-calls 2))
+                (should (string-match-p "~/keel-b" second))
+                (should (string-match-p "~/proj-b" second))))))
+      (let ((kill-buffer-query-functions nil))
+        (kill-buffer kbuf1)
+        (kill-buffer kbuf2)
+        (kill-buffer nbuf)))))
+
 (ert-deftest rsr/agent-sessions-state-follows-the-row ()
   "A stage goes last, so a row without one has no gap before its title."
   (should (equal (substring-no-properties

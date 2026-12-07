@@ -269,6 +269,63 @@ The `@' column already names the branch unless it is set to show folders."
                            (plist-get entry :session)))))
     (rsr/agent-sessions--detail (format "  (%s)" branch))))
 
+(defun rsr/agent-sessions--short-path (dir &optional max-len)
+  "Abbreviate DIR (`~/' for home) and shorten long paths with `…'.
+Keeps the root (`~' or `/') and as many trailing components as fit within
+MAX-LEN (default 36), always keeping at least the last component."
+  (let* ((limit (or max-len 36))
+         (abbr (directory-file-name (abbreviate-file-name dir))))
+    (if (<= (length abbr) limit)
+        abbr
+      (let* ((home-rel (string-prefix-p "~/" abbr))
+             (abs (string-prefix-p "/" abbr))
+             (prefix (cond (home-rel "~") (abs "") (t nil)))
+             (parts (split-string abbr "/" t))
+             (tail-parts (if home-rel (cdr parts) parts)))
+        (if (or (null prefix) (<= (length tail-parts) 1))
+            abbr
+          (let ((acc (car (last tail-parts)))
+                (rest (nreverse (butlast tail-parts)))
+                (done nil))
+            (while (and rest (not done))
+              (let ((candidate (concat (car rest) "/" acc)))
+                (if (<= (+ (length prefix) 3 (length candidate)) limit)
+                    (progn
+                      (setq acc candidate)
+                      (setq rest (cdr rest)))
+                  (setq done t))))
+            (concat prefix "/…/" acc)))))))
+
+(defun rsr/agent-sessions--keel-cwds ()
+  "Hash table of keel owner id to cwd from one `list' call, memoized per redraw."
+  (rsr/agent-sessions--memoize 'keel-cwds nil
+    (let ((table (make-hash-table :test #'equal)))
+      (dolist (tm (rsr/agent-keel-list))
+        (when-let* ((id (alist-get 'id tm))
+                    (cwd (alist-get 'cwd tm)))
+          (puthash id cwd table)))
+      table)))
+
+(defun rsr/agent-sessions--terminal-cwd (buf)
+  "Current directory of plain terminal BUF, or nil.
+For keel panes, reads from the owner's `list' reply once per redraw via
+`rsr/agent-sessions--memoize', falling back to BUF's `default-directory'."
+  (when (buffer-live-p buf)
+    (or (and (rsr/agent-keel-pane-p buf)
+             (when-let* ((id (buffer-local-value 'rsr/agent-keel--id buf)))
+               (gethash id (rsr/agent-sessions--keel-cwds))))
+        (buffer-local-value 'default-directory buf))))
+
+(defun rsr/agent-sessions--row-part-path (entry _ctx)
+  "Abbreviated current directory for a plain terminal ENTRY, or nil."
+  (let* ((session (plist-get entry :session))
+         (buf (plist-get session :buffer)))
+    (when (and (plist-get session :synthetic-terminal)
+               (buffer-live-p buf))
+      (when-let* ((dir (rsr/agent-sessions--terminal-cwd buf)))
+        (rsr/agent-sessions--detail
+         (concat "  " (rsr/agent-sessions--short-path dir)))))))
+
 (defun rsr/agent-sessions--row-part-agent (entry _ctx)
   "The agent icon and name for ENTRY.
 The agent goes last: the title is what tells rows apart."
@@ -284,6 +341,7 @@ The agent goes last: the title is what tells rows apart."
     rsr/agent-sessions--row-part-at-label
     rsr/agent-sessions--row-part-branched-from
     rsr/agent-sessions--row-part-branch
+    rsr/agent-sessions--row-part-path
     rsr/agent-sessions--row-part-agent)
   "Ordered list of functions that build the body of a dashboard session row.
 Each function is called with (ENTRY CONTEXT), where ENTRY is the session
