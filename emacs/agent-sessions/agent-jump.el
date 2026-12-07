@@ -3,9 +3,9 @@
 ;; The keys: `rsr/agent-jump-map' (C-c s) and `rsr/agent-jump-all-map' (C-c S).
 ;; Lowercase finds a kind of thing, uppercase attaches one of that kind, `l'
 ;; attaches the thing at point, `s' switches workspace.  Every command is a thin
-;; caller of the attachments core (`agent-attachments.el') and the workspace
-;; model (`agent-workspace.el'); nothing here stores, recognises or opens
-;; anything itself, and nothing runs a process but what opening a thing does.
+;; caller of workspace search (`agent-search.el'), the attachments core
+;; (`agent-attachments.el') or the workspace model (`agent-workspace.el');
+;; nothing here stores, recognises or opens anything itself.
 ;; The keys are the user's to bind: this file binds none globally.
 
 ;;; Code:
@@ -14,6 +14,8 @@
 (require 'seq)
 (require 'subr-x)
 (require 'agent-sessions)
+;; During a hot reload, only the old checkout may be on `load-path'.
+(require 'agent-search (expand-file-name "agent-search" rsr/agent-sessions--dir))
 
 (declare-function rsr/agent-attachments-history "agent-attachments" (name))
 
@@ -30,8 +32,10 @@ With no workspace alive the keys say so and offer to create one."
                (or (rsr/agent-attachments--current-owner) (user-error "No workspace"))))))
 
 (defun rsr/agent-jump--find (kind owner)
-  "Find an attachment of KIND at OWNER or below it."
-  (rsr/agent-attachments-list owner kind))
+  "Find at OWNER and below, with KIND prefilled when non-nil.
+A sole attachment of KIND opens directly; inbox items do not count."
+  (rsr/agent-search owner (and kind (list kind))
+                    :open-sole (and kind (not (eq kind 'inbox)) t)))
 
 (defun rsr/agent-jump--reach (owner key)
   "How to find what was attached to OWNER with the find KEY, from where point is.
@@ -61,8 +65,9 @@ KIND is the kind of key pressed: it names the find key in the message."
 ;;;; The keys
 
 (defvar-keymap rsr/agent-jump-map
-  :doc "The workspace jump: lowercase finds a kind at the level at point (with \\[universal-argument],
-at the workspace), uppercase attaches one here, `l' attaches this, `s' switches workspace."
+  :doc "Workspace jump: lowercase finds at the level at point, uppercase attaches.
+With \\[universal-argument], find from the current workspace.
+`l' attaches the thing at point and `s' switches workspace."
   :prefix 'rsr/agent-jump-map)
 
 (defvar-keymap rsr/agent-jump-all-map
@@ -86,14 +91,14 @@ at the workspace), uppercase attaches one here, `l' attaches this, `s' switches 
         (interactive "P")
         (rsr/agent-jump--find name (rsr/agent-jump--owner all)))
       (format "Find a %s at the level at point and below.
-One match opens, several show a picker, and none offers to attach one.
+One attachment opens directly; otherwise, open the search filtered to this kind.
 With a prefix argument, look at the whole current workspace, as `C-c S %s'." label key))
     (defalias find-all
       (lambda ()
         (interactive)
         (rsr/agent-jump--find name (rsr/agent-jump--owner t)))
       (format "Find a %s anywhere in the current workspace.
-One match opens, several show a picker, and none offers to attach one." label))
+One attachment opens directly; otherwise, open the search filtered to this kind." label))
     (keymap-set rsr/agent-jump-map key find)
     (keymap-set rsr/agent-jump-all-map key find-all)
     ;; Uppercase attaches; `T' is a new shell, so terminals are attached with `A'.
@@ -112,24 +117,29 @@ With a prefix argument, ask which workspace, folder or agent first." label
         (keymap-set rsr/agent-jump-map (upcase key) attach)))))
 
 (defun rsr/agent-jump-list (&optional all)
-  "Pick from everything attached at the level at point and below, grouped by kind.
+  "Search at the level at point and below.
 With a prefix argument, start at the current workspace."
   (interactive "P")
-  (rsr/agent-attachments-list (rsr/agent-jump--owner all)))
+  (rsr/agent-jump--find nil (rsr/agent-jump--owner all)))
 
 (defun rsr/agent-jump-inbox (&optional all)
-  "Pick from inbox items only, at the level at point and below.
+  "Search inbox items at the level at point and below.
 With a prefix argument, start at the current workspace."
   (interactive "P")
-  (rsr/agent-attachments-list (rsr/agent-jump--owner all) nil 'inbox))
+  (rsr/agent-jump--find 'inbox (rsr/agent-jump--owner all)))
 
 (defun rsr/agent-jump-list-all ()
-  "Pick from everything attached in the current workspace, grouped by kind."
+  "Search at the current workspace."
   (interactive)
-  (rsr/agent-attachments-list (rsr/agent-jump--owner t)))
+  (rsr/agent-jump-list t))
+
+(defun rsr/agent-jump-inbox-all ()
+  "Search inbox items in the current workspace."
+  (interactive)
+  (rsr/agent-jump-inbox t))
 
 (defalias 'rsr/agent-jump-edit #'rsr/agent-jump-list
-  "Pick an attachment and use Embark to remove, relabel, re-kind or move it.")
+  "Search for an attachment and use Embark to remove, relabel, re-kind or move it.")
 
 (defun rsr/agent-jump-attach (&optional _arg)
   "Attach the thing at point to a workspace, folder or agent you pick.
@@ -207,6 +217,8 @@ Start it at this checkout's root, or this directory outside a checkout."
 (keymap-set rsr/agent-jump-map "v" #'rsr/agent-jump-working-view)
 (keymap-set rsr/agent-jump-map "T" #'rsr/agent-jump-new-terminal)
 (keymap-set rsr/agent-jump-all-map "SPC" #'rsr/agent-jump-list-all)
+(keymap-set rsr/agent-jump-all-map "e" #'rsr/agent-jump-list-all)
+(keymap-set rsr/agent-jump-all-map "b" #'rsr/agent-jump-inbox-all)
 
 (provide 'agent-jump)
 ;;; agent-jump.el ends here

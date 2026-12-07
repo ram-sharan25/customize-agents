@@ -1,0 +1,513 @@
+;;; agent-search.el --- Search workspace attachments in one minibuffer -*- lexical-binding: t; -*-
+
+(require 'agent-sessions)
+(require 'cl-lib)
+(require 'seq)
+(require 'subr-x)
+
+(defcustom rsr/agent-attachments-fuzzy t
+  "Add flex matching to the user's styles inside workspace search."
+  :type 'boolean :group 'rsr/agent-sessions)
+
+(defface rsr/agent-search-level '((t :inherit rsr/agent-session-workspace :foreground "DeepSkyBlue"))
+  "A settled workspace, folder, agent or shell in the search line.")
+(defface rsr/agent-search-chip '((t :inherit warning :foreground "DarkGoldenrod2"))
+  "A settled filter in the search line.")
+
+(defconst rsr/agent-search--filter-keys
+  (append (mapcar (lambda (k) (cons (plist-get k :kind) (plist-get k :key)))
+                  rsr/agent-attachments-kinds)
+          '((inbox . "b") (unread . "u") (here . "."))))
+
+(defun rsr/agent-search--filter (word)
+  "Resolve WORD without its @, giving one-letter keys precedence."
+  (car (if (= (length word) 1) (rassoc word rsr/agent-search--filter-keys)
+         (assq (intern-soft word) rsr/agent-search--filter-keys))))
+
+(cl-defstruct (rsr/agent-search--input (:conc-name rsr/agent-search--))
+  path filters field base pieces)
+
+(defun rsr/agent-search--parse (line)
+  "Split LINE into a path, canonical filters and the remaining field.
+PIECES are (TYPE START END), offsets used by the structural editor."
+  (save-match-data
+    (let ((pos 0) path filters pieces filter)
+      (while (and (string-match "\\([^@›\n][^›\n]*?\\) › " line pos)
+                  (= pos (match-beginning 0)))
+        (push (match-string 1 line) path)
+        (push (list 'level pos (setq pos (match-end 0))) pieces))
+      (while (and (string-match "@\\([[:alpha:].]+\\) " line pos)
+                  (= pos (match-beginning 0))
+                  (setq filter (rsr/agent-search--filter (match-string 1 line))))
+        (push filter filters)
+        (push (list 'chip pos (setq pos (match-end 0))) pieces))
+      (setq path (nreverse path))
+      (make-rsr/agent-search--input
+       :path (if (equal (car path) "all") (cdr path) path)
+       :filters (nreverse filters) :field (substring line pos) :base pos
+       :pieces (nreverse pieces)))))
+
+(defun rsr/agent-search--format (path filters field)
+  (concat (mapconcat (lambda (name) (concat name " › ")) (or path '("all")) "")
+          (mapconcat (lambda (f) (format "@%s " f)) filters "") field))
+
+;; Paths and scope caches belong to one invocation, including Consult calls
+;; made in the original window rather than the active minibuffer.
+(cl-defstruct (rsr/agent-search--tree (:conc-name rsr/agent-search--tree-))
+  (paths (make-hash-table :test #'equal)) (owners (make-hash-table :test #'equal))
+  (children (make-hash-table :test #'equal)) (below (make-hash-table :test #'equal))
+  (types (make-hash-table :test #'equal)) (scopes (make-hash-table :test #'equal)))
+(defvar rsr/agent-search--tree nil)
+
+(defun rsr/agent-search--build-tree ()
+  "Snapshot live levels, disambiguating like-named siblings once."
+  (rsr/agent-sessions--with-file-memo
+    (let* ((tree (make-rsr/agent-search--tree)) (kids (rsr/agent-search--tree-children tree))
+           (below (rsr/agent-search--tree-below tree))
+           (roots (mapcar (lambda (w) (rsr/agent-attachments--owner 'workspace (plist-get w :id)))
+                          (rsr/agent-workspace--live))))
+      (puthash nil roots kids)
+      (dolist (root roots)
+        (let ((owners (rsr/agent-attachments--below root)))
+          (puthash root owners below)
+          (dolist (o (cdr owners)) (push o (gethash (rsr/agent-attachments--up o) kids)))))
+      (cl-labels ((walk (parent prefix)
+                    (let* ((children (if parent (puthash parent (nreverse (gethash parent kids)) kids)
+                                       (gethash nil kids)))
+                           (choices
+                            (cl-loop for child in children
+                                     for (type . title) = (rsr/agent-attachments--owner-label child)
+                                     ;; Reserve the grammar's separator and root name.
+                                     for name = (replace-regexp-in-string "[›\n]" " " title)
+                                     do (puthash child type (rsr/agent-search--tree-types tree))
+                                     collect (cons (cond ((and (null parent) (equal name "all")) "all (workspace)")
+                                                         ((string-prefix-p "@" name) (format "'%s'" name))
+                                                         (t name)) child))))
+                      (dolist (pair (cdr (rsr/agent-sessions--picker-index choices #'identity)))
+                        (let ((path (append prefix (list (car pair)))) (o (cdr pair)))
+                          (puthash path o (rsr/agent-search--tree-owners tree))
+                          (puthash o path (rsr/agent-search--tree-paths tree))
+                          (unless (gethash o below) (puthash o (cons o (copy-sequence (gethash o kids))) below))
+                          (walk o path))))))
+        (walk nil nil))
+      tree)))
+
+(defun rsr/agent-search--line (owner &optional filters)
+  "Build the starting search line for OWNER and FILTERS (kind/flag symbols)."
+  (let ((tree (or rsr/agent-search--tree (rsr/agent-search--build-tree))))
+    (rsr/agent-search--format
+     (and owner (or (gethash owner (rsr/agent-search--tree-paths tree))
+                    (user-error "Not a live search level: %S" owner))) filters "")))
+
+(cl-defstruct (rsr/agent-search--scope (:conc-name rsr/agent-search--scope-))
+  owner candidates index)
+
+(defun rsr/agent-search--build-scope (owner)
+  "Collect and index one level. At all, deduplicate derived rows per workspace."
+  (rsr/agent-sessions--with-file-memo
+    (let* ((tree rsr/agent-search--tree) (paths (rsr/agent-search--tree-paths tree))
+           (children (gethash owner (rsr/agent-search--tree-children tree)))
+           (rows (cl-loop for root in (if owner (list owner) children)
+                          append (rsr/agent-attachments--collect
+                                  (gethash root (rsr/agent-search--tree-below tree)))))
+           (counts (make-hash-table :test #'equal)) choices)
+      (dolist (row rows)
+        (let ((path (gethash (rsr/agent-attachments--row-owner row) paths)))
+          (while path (cl-incf (gethash path counts 0)) (setq path (butlast path)))))
+      (dolist (child children)
+        (let* ((path (gethash child paths)) (name (car (last path)))
+               (type (gethash child (rsr/agent-search--tree-types tree)))
+               (entry (and (eq (car child) 'session) (rsr/agent-attachments--session-entry (cdr child))))
+               (jump (and entry (rsr/agent-attachments--session-thing
+                                 (plist-get entry :session) (plist-get entry :title))))
+               (value (list :level child :path path :jump jump :type type :count (gethash path counts 0))))
+          (push (cons (concat name (propertize (concat " " type " " (string-join path " ")
+                                                        (when jump (concat " " (plist-get jump :target))))
+                                               'invisible t)) value) choices)))
+      (dolist (group rsr/agent-attachments--picker-groups)
+        (dolist (row (seq-sort #'rsr/agent-attachments--picker-before-p
+                               (seq-filter (lambda (r) (eq (rsr/agent-attachments--group-kind r)
+                                                           (plist-get group :kind))) rows)))
+          (let* ((path (gethash (rsr/agent-attachments--row-owner row) paths))
+                 (hidden (format " %s %s %s" (plist-get row :target) (plist-get row :kind)
+                                 (string-join path " ")))
+                 (label (concat (rsr/agent-attachments--candidate-title row)
+                                (propertize hidden 'invisible t))))
+            (push (cons label row) choices))))
+      (pcase-let ((`(,index . ,entries) (rsr/agent-sessions--picker-index (nreverse choices) #'downcase)))
+        (dolist (entry entries)
+          (let ((s (car entry)) (v (cdr entry)))
+            (put-text-property 0 (length s) 'rsr/agent-search-value v s)
+            (when (plist-get v :target) (put-text-property 0 (length s) 'rsr/agent-attachment-row v s))))
+        (make-rsr/agent-search--scope :owner owner :index index :candidates (mapcar #'car entries))))))
+
+(defun rsr/agent-search--scope (path)
+  "The cached scope for PATH, or nil for an invalid edited breadcrumb."
+  (let* ((tree rsr/agent-search--tree) (cache (rsr/agent-search--tree-scopes tree))
+         (owner (gethash path (rsr/agent-search--tree-owners tree))))
+    (when (or owner (not path))
+      (or (gethash owner cache) (puthash owner (rsr/agent-search--build-scope owner) cache)))))
+
+(defun rsr/agent-search--cached-scope (path)
+  "Read PATH's prepared scope. Completion and lookup never collect rows."
+  (let ((owner (gethash path (rsr/agent-search--tree-owners rsr/agent-search--tree))))
+    (when (or owner (not path)) (gethash owner (rsr/agent-search--tree-scopes rsr/agent-search--tree)))))
+
+(defun rsr/agent-search--matches (row filters owner)
+  (let ((kinds (seq-remove (lambda (f) (memq f '(here unread inbox))) filters)))
+    (and (or (null kinds) (memq (plist-get row :kind) kinds))
+         (or (not (memq 'here filters)) (equal owner (rsr/agent-attachments--row-owner row)))
+         (or (not (memq 'inbox filters)) (rsr/agent-attachments--inbox-p row))
+         (or (not (memq 'unread filters)) (rsr/agent-attachments--unread-p row)))))
+
+(defconst rsr/agent-search--chips
+  (mapcar (pcase-lambda (`(,filter . ,key))
+            (propertize (concat "@" (symbol-name filter) (propertize (concat " @" key) 'invisible t))
+                        'rsr/agent-search-value (list :chip filter))) rsr/agent-search--filter-keys))
+
+(defun rsr/agent-search--value (s) (and (not (string-empty-p s)) (get-text-property 0 'rsr/agent-search-value s)))
+
+(defun rsr/agent-search--source (input field)
+  (if (string-prefix-p "@" field)
+      (if-let ((key (and (= (length field) 2) (rsr/agent-search--filter (substring field 1)))))
+          (seq-filter (lambda (s) (eq key (plist-get (rsr/agent-search--value s) :chip))) rsr/agent-search--chips)
+        rsr/agent-search--chips)
+    (when-let ((scope (rsr/agent-search--cached-scope (rsr/agent-search--path input))))
+      (let ((filters (rsr/agent-search--filters input)))
+        (if (not filters) (rsr/agent-search--scope-candidates scope)
+          (seq-filter (lambda (s)
+                        (let ((v (rsr/agent-search--value s)))
+                          (or (plist-get v :level)
+                              (rsr/agent-search--matches v filters (rsr/agent-search--scope-owner scope)))))
+                      (rsr/agent-search--scope-candidates scope)))))))
+
+(defvar-local rsr/agent-search--active nil)
+
+(defun rsr/agent-search--table (string pred action)
+  "Synchronous programmed completion for a settled prefix plus one field."
+  (pcase action
+    ('metadata '(metadata (category . agent-attachment) (group-function . rsr/agent-search--group)
+                          (affixation-function . rsr/agent-search--affix-all)
+                          (display-sort-function . identity) (cycle-sort-function . identity)))
+    (`(boundaries . ,suffix)
+     `(boundaries ,(rsr/agent-search--base (rsr/agent-search--parse string)) . ,(length suffix)))
+    ('lambda (and (rsr/agent-search--resolve string string pred) t))
+    (_ (let* ((input (rsr/agent-search--parse string)) (field (rsr/agent-search--field input))
+              (prefix (substring string 0 (rsr/agent-search--base input)))
+              ;; Orderless sends just PREFIX; its matcher filters the results.
+              (actual (if (and (eq action t) rsr/agent-search--active (string-empty-p field))
+                          (string-remove-prefix prefix (minibuffer-contents-no-properties)) field))
+              (source (rsr/agent-search--source input actual))
+              (result (complete-with-action action source
+                                            (if (and (memq action '(nil t)) (= (length field) 2)
+                                                     (string-prefix-p "@" field)
+                                                     (rsr/agent-search--filter (substring field 1))) "" field)
+                                            pred)))
+         (if (and (null action) (stringp result)) (concat prefix result) result)))))
+
+(defun rsr/agent-search--resolve (candidate line &optional pred)
+  "Resolve prefixed CANDIDATE against LINE's scoped index, respecting PRED."
+  (let ((parsed (rsr/agent-search--parse line)))
+    ;; In plain completion the original query is not supplied. A label can
+    ;; itself contain ` › ' or start with a filter word, so try successively
+    ;; shorter settled prefixes against the same scoped index.
+    (cl-loop for end in (append (mapcar (lambda (p) (nth 2 p)) (reverse (rsr/agent-search--pieces parsed))) '(0))
+             for prefix = (substring line 0 end) when (string-prefix-p prefix candidate)
+             thereis (let* ((field (substring candidate end)) (i (rsr/agent-search--parse prefix))
+                            (scope (rsr/agent-search--cached-scope (rsr/agent-search--path i)))
+                            (entry (and scope (gethash (downcase field) (rsr/agent-search--scope-index scope))))
+                            (chip (car (member field rsr/agent-search--chips)))
+                            (v (or (cdr entry) (and chip (rsr/agent-search--value chip)))))
+                       (and v (or (not pred) (funcall pred (or (car entry) chip)))
+                            (or (plist-get v :chip) (plist-get v :level)
+                                (rsr/agent-search--matches v (rsr/agent-search--filters i)
+                                                           (rsr/agent-search--scope-owner scope))) v)))))
+
+(defun rsr/agent-search--lookup (candidate &optional _ input &rest _ignored)
+  "Resolve a property-free Consult selection, or reset the preview."
+  (or (rsr/agent-search--resolve candidate (or input candidate)) 'no-row))
+
+(defun rsr/agent-search--group (s transform)
+  (if transform s
+    (let ((v (rsr/agent-search--value s)))
+      (cond ((plist-get v :level) "Go to") ((plist-get v :chip) "Filters")
+            (t (rsr/agent-attachments--group-title (rsr/agent-attachments--group-kind v)))))))
+
+(defvar rsr/agent-search--affixes nil)
+(defun rsr/agent-search--affix (s)
+  (let* ((v (rsr/agent-search--value s))
+         (affix (or (gethash v rsr/agent-search--affixes)
+                    (puthash v (cond ((plist-get v :level)
+                                      (list "→ " (propertize (format "  %s · %d" (plist-get v :type)
+                                                                      (plist-get v :count)) 'face 'shadow)))
+                                     ((plist-get v :chip) '("" ""))
+                                     (t (cdr (rsr/agent-attachments--affix s v))))
+                             rsr/agent-search--affixes))))
+    (cons s affix)))
+
+(defun rsr/agent-search--affix-all (strings) (mapcar #'rsr/agent-search--affix strings))
+
+;;;; Editing the search line
+
+(declare-function consult--read "consult" (table &rest options))
+(declare-function vertico--update "vertico" (&optional interruptible))
+(declare-function vertico-exit "vertico" (&optional arg))
+(defvar vertico--input)
+(defvar vertico--index)
+(defvar vertico--candidates)
+(defvar vertico--total)
+(defvar vertico-count-format)
+(defvar orderless-matching-styles)
+(defvar embark-candidate-collectors)
+(defvar embark-transformer-alist)
+(defvar rsr/agent-search--attach nil)
+
+(defun rsr/agent-search--input () (rsr/agent-search--parse (minibuffer-contents-no-properties)))
+
+(defun rsr/agent-search--replace (path filters field)
+  (combine-after-change-calls
+    (delete-minibuffer-contents)
+    (insert (rsr/agent-search--format path filters field))))
+
+(defun rsr/agent-search--delete (word)
+  (let* ((input (rsr/agent-search--input)) (base (minibuffer-prompt-end))
+         (pos (- (point) base)) (pieces (rsr/agent-search--pieces input))
+         (piece (seq-find (pcase-lambda (`(,_ ,start ,end))
+                            (if word (< start pos (1+ end)) (= end pos))) pieces)))
+    (cond (piece
+           ;; Removing an ancestor also removes the now-orphaned descendants.
+           ;; It never deletes the following chips or search text.
+           (let ((end (if (eq (car piece) 'level)
+                          (nth 2 (car (last (seq-take-while (lambda (p) (eq (car p) 'level)) pieces))))
+                        (nth 2 piece))))
+             (delete-region (+ base (nth 1 piece)) (+ base end))
+             (when (and (eq (car piece) 'level) (= (point) base)) (insert "all › "))))
+          ((zerop pos) nil)
+          (word (let ((end (point)) (limit (+ base (rsr/agent-search--base input))))
+                  (skip-chars-backward " \t" limit)
+                  (skip-chars-backward "^ \t" limit)
+                  (delete-region (point) end)))
+          (t (delete-char -1)))))
+
+(defun rsr/agent-search--del () (interactive) (rsr/agent-search--delete nil))
+(defun rsr/agent-search--m-del () (interactive) (rsr/agent-search--delete t))
+
+(defun rsr/agent-search--up ()
+  (interactive)
+  (let ((i (rsr/agent-search--input)))
+    (unless (rsr/agent-search--path i) (user-error "Already at all workspaces"))
+    (rsr/agent-search--replace (butlast (rsr/agent-search--path i)) (rsr/agent-search--filters i)
+                               (rsr/agent-search--field i))))
+
+(defun rsr/agent-search--toggle (filter)
+  "Toggle FILTER, or clear all chips when nil. Keep the current search."
+  (let* ((i (rsr/agent-search--input)) (chips (rsr/agent-search--filters i)))
+    (rsr/agent-search--replace (rsr/agent-search--path i)
+                               (cond ((null filter) nil) ((memq filter chips) (remq filter chips))
+                                     (t (append chips (list filter)))) (rsr/agent-search--field i))))
+
+(defun rsr/agent-search--enter (v)
+  "Settle the selected level or chip V in its grammatical position."
+  (let* ((i (rsr/agent-search--input)) (chips (rsr/agent-search--filters i)))
+    (rsr/agent-search--replace (or (plist-get v :path) (rsr/agent-search--path i))
+                               (if-let ((chip (plist-get v :chip))) (append (remq chip chips) (list chip)) chips)
+                               "")))
+
+(defun rsr/agent-search--completions (line table)
+  ;; Drop Emacs's dotted base-size tail without modifying a shared list.
+  (cl-loop for tail = (completion-all-completions line table nil (length line)) then (cdr tail)
+           while (consp tail) collect (car tail)))
+
+(defun rsr/agent-search--selected ()
+  (if (bound-and-true-p vertico--input)
+      (progn (vertico--update) (rsr/agent-search--value
+                                (or (nth (max 0 vertico--index) vertico--candidates) "")))
+    (let ((matches (rsr/agent-search--completions (minibuffer-contents-no-properties) #'rsr/agent-search--table)))
+      (and (not (cdr matches)) (car matches) (rsr/agent-search--value (car matches))))))
+
+(defun rsr/agent-search--tab ()
+  (interactive)
+  (let ((v (rsr/agent-search--selected)))
+    (cond ((or (plist-get v :level) (plist-get v :chip)) (rsr/agent-search--enter v))
+          ;; Leave attachment queries intact; raw completion inserts hidden text.
+          ((and (not v) (not (bound-and-true-p vertico--input))) (minibuffer-complete)))))
+
+(defun rsr/agent-search--slash ()
+  (interactive)
+  (let* ((i (rsr/agent-search--input)) (field (rsr/agent-search--field i))
+         (v (if (string-empty-p field) (rsr/agent-search--selected)
+              (let* ((scope (rsr/agent-search--scope (rsr/agent-search--path i)))
+                     (levels (cl-loop for s in (and scope (rsr/agent-search--scope-candidates scope))
+                                      for v = (rsr/agent-search--value s) when (plist-get v :level)
+                                      collect (cons (car (last (plist-get v :path))) v))))
+                (cdr (or (assoc field levels)
+                         (let ((matches (rsr/agent-search--completions field (mapcar #'car levels))))
+                           (and (not (cdr matches)) (assoc (car matches) levels)))))))))
+    (if (plist-get v :level) (rsr/agent-search--enter v) (insert "/"))))
+
+(defun rsr/agent-search--ret ()
+  (interactive)
+  (let ((v (rsr/agent-search--selected)))
+    (cond ((or (eq (car (plist-get v :level)) 'folder) (plist-get v :chip)) (rsr/agent-search--enter v))
+          ((bound-and-true-p vertico--input) (vertico-exit))
+          (t (minibuffer-complete-and-exit)))))
+
+(defun rsr/agent-search--attach ()
+  (interactive)
+  (setq rsr/agent-search--attach
+        (or (gethash (rsr/agent-search--path (rsr/agent-search--input))
+                     (rsr/agent-search--tree-owners rsr/agent-search--tree))
+            (user-error "Choose a workspace, folder or session first")))
+  (exit-minibuffer))
+
+(defvar-keymap rsr/agent-search--map
+  "DEL" #'rsr/agent-search--del "<backspace>" #'rsr/agent-search--del
+  "M-DEL" #'rsr/agent-search--m-del "M-<backspace>" #'rsr/agent-search--m-del
+  "TAB" #'rsr/agent-search--tab "<tab>" #'rsr/agent-search--tab
+  "/" #'rsr/agent-search--slash "RET" #'rsr/agent-search--ret
+  "C-c ^" #'rsr/agent-search--up "C-c +" #'rsr/agent-search--attach
+  "C-c ." (lambda () (interactive) (rsr/agent-search--toggle 'here))
+  "C-c DEL" (lambda () (interactive) (rsr/agent-search--toggle nil)))
+(dolist (k rsr/agent-attachments-kinds)
+  (let ((kind (plist-get k :kind)))
+    (keymap-set rsr/agent-search--map (concat "C-c k " (plist-get k :key))
+                (lambda () (interactive) (rsr/agent-search--toggle kind)))))
+
+;;;; Reader and actions
+
+(defun rsr/agent-search--embark (category candidate)
+  ;; The single target includes the base; the bulk collector omits it.
+  (let* ((pos (text-property-not-all 0 (length candidate) 'rsr/agent-attachment-row nil candidate))
+         (row (or (and pos (get-text-property pos 'rsr/agent-attachment-row candidate))
+                  (when rsr/agent-search--active
+                    (let ((v (rsr/agent-search--lookup candidate nil (minibuffer-contents-no-properties))))
+                      (and (consp v) (plist-get v :target) v))))))
+    (if row (cons category (propertize candidate 'rsr/agent-attachment-row row))
+      (cons 'agent-search-navigation candidate))))
+
+(defun rsr/agent-search--embark-collector (collectors)
+  "Keep navigation and filter choices out of attachment batch actions."
+  (let* ((embark-candidate-collectors collectors)
+         (result (run-hook-with-args-until-success 'embark-candidate-collectors)))
+    (if (not (eq (car result) 'agent-attachment)) result
+      (cons (car result)
+            (seq-filter (lambda (item)
+                          (let ((s (if (consp item) (car item) item)))
+                            (and (stringp s) (eq 'agent-attachment (car (rsr/agent-search--embark (car result) s))))))
+                        (cdr result))))))
+
+(defun rsr/agent-search--paint (&rest _)
+  (let ((base (minibuffer-prompt-end)) (input (rsr/agent-search--input)))
+    ;; Scope transitions (including pasted breadcrumbs), not matchers or
+    ;; previews, are the only time we need to visit the store.
+    (rsr/agent-search--scope (rsr/agent-search--path input))
+    (remove-overlays base (point-max) 'rsr/agent-search-face t)
+    (pcase-dolist (`(,kind ,start ,end) (rsr/agent-search--pieces input))
+      (let ((ov (make-overlay (+ base start) (+ base end))))
+        (overlay-put ov 'rsr/agent-search-face t)
+        (overlay-put ov 'face (if (eq kind 'level) 'rsr/agent-search-level 'rsr/agent-search-chip))))))
+
+(defvar-local rsr/agent-search--count-overlay nil)
+(defun rsr/agent-search--count ()
+  (let* ((i (rsr/agent-search--input)) (scope (rsr/agent-search--scope (rsr/agent-search--path i)))
+         (total (if (string-prefix-p "@" (rsr/agent-search--field i)) (length rsr/agent-search--chips)
+                  (if scope (length (rsr/agent-search--scope-candidates scope)) 0)))
+         (matches (if (bound-and-true-p vertico--input) (progn (vertico--update) vertico--total)
+                    (length (rsr/agent-search--completions (minibuffer-contents-no-properties)
+                                                           #'rsr/agent-search--table)))))
+    (overlay-put rsr/agent-search--count-overlay 'before-string (format "%d/%d " matches total))))
+
+(defun rsr/agent-search--styles ()
+  (when rsr/agent-attachments-fuzzy
+    (if (memq 'orderless (completion--styles '(metadata (category . agent-attachment))))
+        (progn (require 'orderless)
+               (unless (memq 'orderless-flex orderless-matching-styles)
+                 (setq-local orderless-matching-styles (append orderless-matching-styles '(orderless-flex)))))
+      (unless (memq 'flex completion-styles)
+        (setq-local completion-styles (append completion-styles '(flex)))))))
+
+(defun rsr/agent-search--setup ()
+  (setq-local rsr/agent-search--active t completion-ignore-case t vertico-count-format nil)
+  (rsr/agent-search--styles)
+  (use-local-map (make-composed-keymap rsr/agent-search--map (current-local-map)))
+  (when (require 'embark nil t)
+    (setq-local embark-transformer-alist
+                (cons '(agent-attachment . rsr/agent-search--embark) embark-transformer-alist)
+                embark-candidate-collectors
+                (list (apply-partially #'rsr/agent-search--embark-collector embark-candidate-collectors))))
+  (add-hook 'after-change-functions #'rsr/agent-search--paint nil t)
+  (rsr/agent-search--paint)
+  (setq-local rsr/agent-search--count-overlay (make-overlay (point-min) (point-min)))
+  (add-hook 'post-command-hook #'rsr/agent-search--count 95 t)
+  (add-hook 'minibuffer-exit-hook
+            (lambda () (delete-overlay rsr/agent-search--count-overlay)
+              (remove-overlays (point-min) (point-max) 'rsr/agent-search-face t)) nil t))
+
+(defun rsr/agent-search--preview-state ()
+  (let ((state (rsr/agent-sessions--preview-state #'rsr/agent-attachments--preview)))
+    (lambda (action value)
+      ;; `no-row' is non-nil to Consult (so it resets a previous preview).
+      (funcall state action (and (listp value) (or (plist-get value :jump)
+                                                   (and (plist-get value :target) value)))))))
+
+(defun rsr/agent-search--read (line)
+  (rsr/agent-search--scope (rsr/agent-search--path (rsr/agent-search--parse line)))
+  (minibuffer-with-setup-hook (:append #'rsr/agent-search--setup)
+    (if (require 'consult nil t)
+        (consult--read #'rsr/agent-search--table :prompt "Search: " :category 'agent-attachment
+                       :initial line :lookup #'rsr/agent-search--lookup :require-match t :sort nil
+                       :annotate #'rsr/agent-search--affix :group #'rsr/agent-search--group
+                       :state (and rsr/agent-sessions-picker-preview (rsr/agent-search--preview-state)))
+      (rsr/agent-search--lookup (completing-read "Search: " #'rsr/agent-search--table nil t line)))))
+
+(defun rsr/agent-search--snapshot (&optional start filters open-sole)
+  "Build the initial search snapshot for START, FILTERS, and OPEN-SOLE."
+  (rsr/agent-sessions--with-file-memo
+    (let* ((rsr/agent-attachments--entries (rsr/agent-sessions--live-entries))
+           (rsr/agent-search--tree (rsr/agent-search--build-tree))
+           (line-given (stringp start))
+           (owner (if line-given nil (or start (rsr/agent-attachments--level))))
+           (line (if line-given start (rsr/agent-search--line owner filters)))
+           (scope (rsr/agent-search--scope (rsr/agent-search--path (rsr/agent-search--parse line))))
+           (sole (when (and open-sole filters (not (memq 'inbox filters)) scope)
+                   (let ((matches (cl-loop for s in (rsr/agent-search--scope-candidates scope)
+                                           for v = (rsr/agent-search--value s)
+                                           when (and (plist-get v :target)
+                                                     (not (eq (plist-get v :category) 'inbox))
+                                                     (rsr/agent-search--matches v filters owner))
+                                           collect v)))
+                     (and matches (not (cdr matches)) (car matches))))))
+      (list :entries rsr/agent-attachments--entries
+            :tree rsr/agent-search--tree
+            :line line
+            :sole sole))))
+
+;;;###autoload
+(cl-defun rsr/agent-search (&optional start filters &key open-sole)
+  "Search attachments at START (an owner or line string), with FILTERS.
+Interactively, start at the level at point.  With OPEN-SOLE non-nil, a sole
+attachment matching FILTERS at START and below opens directly; inbox items do
+not count.  TAB enters a child level or settles a filter; RET opens."
+  (interactive)
+  (let* ((snap (rsr/agent-search--snapshot start filters open-sole))
+         (rsr/agent-attachments--entries (plist-get snap :entries))
+         (rsr/agent-search--tree (plist-get snap :tree))
+         (rsr/agent-search--affixes (make-hash-table :test #'equal))
+         (rsr/agent-search--attach nil)
+         (rsr/agent-sessions--previewing rsr/agent-sessions--previewing)
+         (line (plist-get snap :line))
+         (sole (plist-get snap :sole)))
+    (if sole
+        (rsr/agent-attachments-visit sole)
+      (let* ((v (rsr/agent-search--read line))
+             (chosen (and (consp v) (plist-get v :level))))
+        (cond (rsr/agent-search--attach (rsr/agent-attachments-attach-here rsr/agent-search--attach))
+              ((not (consp v)) nil)
+              ((eq (car chosen) 'workspace)
+               (rsr/agent-workspace--switch-to (rsr/agent-attachments--owner-id chosen)))
+              ((eq (car chosen) 'session)
+               (rsr/agent-attachments-visit (or (plist-get v :jump) (user-error "No terminal to open"))))
+              ((plist-get v :target) (rsr/agent-attachments-visit v)))))))
+
+(provide 'agent-search)
+;;; agent-search.el ends here

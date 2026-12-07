@@ -18,9 +18,9 @@ A session row reads: status glyph, title, agent (=claude=, =pi=, …), then the 
 | =✖=   | the agent reported an error                                        |
 | =◌=   | not running: its terminal ended with keel (after a reboot); =R= restarts it |
 
-The row whose terminal is on screen carries a =▸= marker.  An error (=✖=) row is also highlighted and sorted above those needing you; looking at it does not clear it.  Unread attachments carry a leading =●=.
+The row whose terminal is on screen carries a =▸= marker.  An error (=✖=) row is also highlighted; looking at it does not clear it.  Unread attachments carry a leading =●=.
 
-A row needing you is highlighted and, by default, sorted to the top of its group. Only agents in the working view trigger a desktop notification (=rsr/agent-session-notify-on-attention=); agents outside it still show as needing attention in the full dashboard. Mail between agents is unaffected. Looking at the terminal clears its highlight.
+A row needing you is highlighted. Only agents in the working view trigger a desktop notification (=rsr/agent-session-notify-on-attention=); agents outside it still show as needing attention in the full dashboard. Mail between agents is unaffected. Looking at the terminal clears its highlight.
 
 * Start an agent or a shell
 
@@ -63,11 +63,9 @@ From =rsr/agent-sessions-mode-map= (=agent-sessions.el=) and the keys =agent-wor
 | =R=           | Not-running row: restart it.  Workspace or folder heading: restart every not-running row under it, 2 s apart.  Elsewhere: pick an ended session to resume (=C-c C-r= in the list narrows to one repository). |
 | =n=, =p=      | Next, previous row.                                                                          |
 | =N=, =P=      | Next, previous row that needs you.                                                           |
-| =M-n=, =M-p=  | Move the item at point down or up within its group; the order is saved.  Off while =s= is on. |
+| =M-n=, =M-p=  | Move the item at point down or up within its group; the order is saved.                    |
 | =C-c C-o=     | Forget the manual order of this group (=C-u=: of every group).                               |
-| =s=           | Toggle sorting by recent activity (rows then move as agents work).                           |
-| =S=           | Toggle lifting rows that need you to the top of their group.                                |
-| =S-TAB=       | Show one more level: workspaces, folders, sessions, then back.                |
+| =S-TAB=       | Show one more level: workspaces, folders, sessions, then back.                               |
 | =g=           | Refresh, re-reading git worktrees and branches from disk.                                    |
 | =c=           | The workflow menu with "as child" on: open a stage as a child of the row's session, in its plan (asks which plan when it has several). |
 | =y=           | Bring an inbox item at point into an agent's session as a read prompt and attachment; on a folder or workspace, asks which live agent should read it. |
@@ -89,13 +87,15 @@ Inherited from =magit-section-mode=: =TAB= folds the section at point, =C-TAB= /
 
 Outside the dashboard: =C-c i k= (=rsr/agent-sessions-kill-agent=) kills the current agent when called in a terminal or on a dashboard row, or opens a live-agent picker across all workspaces when called elsewhere (confirming once with =Kill <title>?=); =C-c i l= shows the agent you viewed before this one (again to go back); =C-c i r= sends the selected region, with a remark you type, to an agent; =C-c C-l= in a terminal inserts an Org link (composed by Org, pasted without Enter); first store one with =M-x org-store-link= (=C-c l=) on a dashboard row or in a terminal buffer.
 
-* The attachments picker
+* The attachment search
 
-=C-c s SPC= picks from everything attached at this level and below. Inbox comes first, then Worktrees, Agents, Terminals, Plans, Codebases, Issues, Pull requests, Notes, Agenda, Files, and Other. A workspace's home checkout and linked worktrees show as =(repository)=, and agents and shells that belong to the level as =(member)=. These derived rows cannot be edited. Missing targets are marked =(missing)= and new inbox items show =unread=.
+=C-c s SPC= or =C-c s e= starts at your level. The line is the level path, then =@= filters, then search words: =my-workspace › tests › @plan review= finds matching plans in the =tests= folder and below. Type =@= for filter choices; =TAB= completes one (for example, =@p= to =@plan=). Several kinds match any of those kinds. =@inbox= and =@unread= restrict the matches further; =@here= searches only this level.
 
-The prompt shows your location, for example =my-workspace › tests › my-agent ›=. =RET= opens the candidate and =C-g= cancels. =C-c ^= goes up one owner level and updates the path; =C-c += attaches something here. Each group puts unread items first, then the most recently opened.
+Use =TAB= or =/= on a /Go to/ row to go down a level; you can also type part of its name, then complete with =TAB= or enter a unique match with =/=. =C-c ^= goes up, past a workspace to =all ›=. =DEL= just after a level or filter removes it, and =M-DEL= removes the preceding level, filter or word. =C-c .= toggles =@here=, =C-c k= followed by a kind letter toggles that filter, and =C-c DEL= clears filters. =C-c += attaches something at this level, even when nothing matches.
 
-With Consult, scrolling previews a local file or directory in another window, or shows a live pane behind the picker. Previewing never starts a terminal or marks an inbox item read. A kind letter followed by =SPC= narrows the picker (for example =p SPC= for plans, =b SPC= for Inbox); =DEL= on empty input widens. See [[file:WORKSPACES.org::*Optional Vertico popup][Optional Vertico popup]] to show these prompts in a centred popup.
+=RET= switches to the selected workspace, enters a folder, jumps to an agent or shell, or opens the selected attachment. =C-g= cancels. After /Go to/ come Inbox and the attachment kinds, unread first and then most recently opened within each group. A workspace's home checkout and linked worktrees show as =(repository)=, and agents and shells that belong to the level as =(member)=. These derived rows cannot be edited. Missing targets are marked =(missing)= and new inbox items show =unread=.
+
+With Consult, scrolling previews a local file or directory in another window, or shows a live pane behind the search. Previewing never starts a terminal or marks an inbox item read. See [[file:WORKSPACES.org::*Optional Vertico popup][Optional Vertico popup]] to show these prompts in a centred popup.
 
 With Embark, press =C-.= (or your binding for =embark-act=) on a candidate:
 
@@ -197,9 +197,9 @@ The whole model, the lifecycle and the upgrade are in [[file:WORKSPACES.org][WOR
 | Key                     | Does                                                                                   |
 |-------------------------+----------------------------------------------------------------------------------------|
 | =s= (=C-c s s=)         | Switch workspace; a new name creates one.  =C-b s= does the same inside a pane.         |
-| =p c w a t g n i r f o= | Find that kind at the level at point and below: one opens, several show a picker, none offers to attach one.  =C-u= looks at the whole current workspace. |
-| =SPC=, =e=              | Pick from everything at the level and below; use Embark to edit. |
-| =b=                     | Pick from the inbox only.                                                        |
+| =p c w a t g n i r f o= | Find that kind here and below. One attachment opens directly (inbox items don't count); otherwise the search starts with its filter, e.g. =@plan=. |
+| =SPC=, =e=              | Search here and below, starting with just the level path. Use Embark to edit attachment rows. |
+| =b=                     | Search with =@inbox= filled in. |
 | =P C W A G N I R F O=   | Attach one of that kind here, picked as the kind needs: task folders for a plan, repositories for a codebase, the owner's linked worktrees, live agents and shells (=A=), TODO headings, notes, a typed URL, any file, any link.  =C-u= asks which workspace, folder or agent first. |
 | =l=                     | Attach the thing at point (a file, a heading, an agent, a URL) to an owner you choose; the level at point is preselected. |
 | =m=                     | Move the agent or shell at point, with what is attached to it, to another workspace or folder. |
@@ -208,7 +208,7 @@ The whole model, the lifecycle and the upgrade are in [[file:WORKSPACES.org][WOR
 | =v=                     | Pick an agent or terminal by workspace and folder, with provider/terminal icons (=C-u C-c s v= opens the sidebar; =M-.= previews a live pane on demand). |
 | =T=                     | A new shell at the checkout's root, in the workspace and folder at point.              |
 
-=C-c S= is the find letters (and =SPC=) at the current workspace.  After an attach the message names the key that opens it ("=C-c s p= opens it"; "=C-u C-c s p=" when you attached above the level you are at, since a find looks down from there).  The kinds: plan (=p=), codebase (=c=), worktree (=w=), agent (=a=), terminal (=t=), agenda (=g=, a TODO heading or an Area project file), note (=n=), issue (=i=, a Linear URL), pull request (=r=, a GitHub URL), file (=f=), other (=o=).  With no workspace alive, every key offers to create one.  See [[*The attachments picker][The attachments picker]] for actions.
+=C-u= before a find key, or =C-c S= followed by the same key, starts at the current workspace. After an attach the message names the key that opens it ("=C-c s p= opens it"; "=C-u C-c s p= opens it" when the owner is elsewhere in the current workspace). If neither scope reaches it, the message says it is in another workspace. The kinds: plan (=p=), codebase (=c=), worktree (=w=), agent (=a=), terminal (=t=), agenda (=g=, a TODO heading or an Area project file), note (=n=), issue (=i=, a Linear URL), pull request (=r=, a GitHub URL), file (=f=), other (=o=).  With no workspace alive, a find key offers to create one. See [[*The attachment search][The attachment search]] for actions.
 
 * Emacs restart, reboot, and =R=
 
@@ -278,7 +278,7 @@ Run by an agent (or you) inside a dashboard terminal:
 | =emacs-share attach KIND TARGET [LABEL] --to ID=   | the same as an unread inbox item of session ID (a terminal id or agent id); a file has its versions kept. |
 | =emacs-share file PLAN.md "plan for review"=       | an unread inbox item of the session, counted as =✉N= on its row; =C-c s b= lists it and =RET= opens it and marks it read.  Sharing the same path again marks it unread again without moving it.  Always inbox, with or without =--to=: this is the hand-over verb. |
 | =emacs-share file --to ID FILE "why"=              | the same, in another session's inbox                                |
-| =emacs-share link pr URL [LABEL]=, =link linear URL= | an =issue= or =pr= attachment of the session; add =--to ID= to send it as an unread inbox item; =RET= in the attachments picker opens it |
+| =emacs-share link pr URL [LABEL]=, =link linear URL= | an =issue= or =pr= attachment of the session; add =--to ID= to send it as an unread inbox item; =RET= in the attachment search opens it |
 | =emacs-share state IMPLEMENTING=, =state --clear=  | the row's workflow state changes (a state not in the =t= list is refused) |
 | =emacs-share folder plans DIR=, =folder code DIR=  | a =plan= attachment, or a =codebase=, =worktree= (at a checkout's root) or =file= attachment; attaching a plan makes it the session's plan, and the older ones stay attached |
 | =emacs-share history=                              | prints what earlier workspaces of this workspace's name held, oldest first: =ENDED=, owner, kind, label and target separated by tabs, and a =folder NAME= line per folder; =No history= when there is none |

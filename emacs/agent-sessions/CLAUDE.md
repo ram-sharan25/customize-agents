@@ -58,6 +58,8 @@ code says *what* it does; this file records *why*, so the intent survives edits.
   (see "Shared files") and `emacs-agent` (see "Orchestration"). On every session
   terminal's PATH.
 - `agent-workflow.el` — the planning workflow's keys (see "Workflow keys").
+- `agent-search.el` — `M-x rsr/agent-search`: one editable breadcrumb, filter
+  chips and search field over the live attachment levels. It binds no entry keys.
 - `bin/agent-launch` — the core launcher (see "Workflow keys").
 - `../../skills/orca/` (the repo's top-level `skills/`) — the `/orca` skill an
   agent loads to learn orchestration, and the two guides `emacs-agent guide`
@@ -133,7 +135,7 @@ A live row still comes only from a live buffer, and a buffer whose terminal is
 gone makes no live row. A not-running row is the one other kind: it comes from
 `keel_terminals`, read into memory (`rsr/agent-keel--lost`) at startup and when
 the sync sees the owner restarted,
-never by the render path querying the database. Its glyph `◌` and its face say it is not running, and `RET` opens
+never by the render path querying `keel_terminals` per row. Its glyph `◌` and its face say it is not running, and `RET` opens
 nothing. `R` on a not-running row restarts it through
 `rsr/agent-keel--restore-job`; on a folder heading or a workspace heading it
 restarts every not-running row under it, two seconds apart; elsewhere it is the
@@ -148,9 +150,23 @@ pending cancels it, and `C-x k` on a dead pane keeps its row.
 One store, not three files, because the log forced the issue: it is
 append-heavy, queried by recency, and unbounded, so the old rewrite-the-file
 approach didn't fit it — and once a database existed, a second and third
-persistence format was pure cost. Notes and order are still read through their
-hash tables; **the render path must never query the database.** Load once,
-write on change.
+persistence format was pure cost. Notes, workflow states, manual order, folders, and workspace membership are
+read through their in-memory tables (loaded once, updated or invalidated on
+write); **the render path must never run per-row or per-group database queries
+or spawn subprocesses.** A warm redraw runs four fixed queries once per redraw —
+`PRAGMA data_version` (via `rsr/agent-sessions--sync-db-caches`),
+`rsr/agent-workspace--live` (live workspaces),
+`rsr/agent-workspace--working-view` (working-view workspace ids), and
+`rsr/agent-attachments--unread-table` (grouped unread inbox counts) — because
+multiple Emacs instances share the SQLite file. Reading those three tables
+fresh per redraw reflects writes another Emacs made; `PRAGMA data_version` is
+bumped by SQLite only when another connection commits, so comparing it against
+the value last seen on the current handle drops any load-once caches
+(`rsr/agent-sessions--folders-invalidate`, notes, manual order, workflow states,
+and `rsr/agent-attachments--changed`) that another Emacs's commits could make
+stale. A load-once cache dropped by a write or a `data_version` bump reloads on
+the next redraw; while another Emacs is active (writing session log events or
+its minute heartbeat), the redraw after its commit reloads every load-once cache.
 
 Two consequences of persisting things keyed by identity: a note keyed on a
 session id outlives the session that had it (nothing prunes it — a stale row
@@ -277,7 +293,7 @@ sits waiting must not re-announce on every subsequent event. If you add states,
 preserve "edge-triggered, not level-triggered."
 
 **The manual unread mark (`u`) rides on the buffer, not on the status.** It
-makes a row *look* like needs-attention (face, marker, sort bucket, `N`/`P`)
+makes a row *look* like needs-attention (face, marker, `N`/`P`)
 without ever being written into the registry, for three reasons: a plain
 terminal that no hook has fired for has no registry entry to write to; hook
 status computation falls back to the *previous* status for informational
@@ -338,32 +354,26 @@ once the process is gone.
 The corollary, learned the hard way: **a row's status is whatever was
 rendered, so nothing may re-derive it from the registry.** `N`/`P` did exactly
 that (`gethash` on `rsr/agent-sessions`) and so navigated past every row `u` had
-marked, while the face, marker and sort bucket — all fed by `--live-entries`,
+marked, while the face and marker — both fed by `--live-entries`,
 which applies the overlay — agreed the row needed attention. The render now
 records `(line-pos . status)` into `rsr/agent-sessions--row-status` as it draws,
 and navigation reads that. Any future consumer of "what state is this row in"
 belongs on that list, not on a second lookup.
 
 **Row order must not depend on anything that changes while a session runs.**
-The dashboard re-renders on *every* hook event, so ordering by `:updated-at`
-made two concurrently busy sessions swap places several times a second — the
-row you were aiming at moved out from under point. The default order therefore
+The dashboard re-renders frequently as sessions report hook events, so ordering
+by activity time would make two concurrently busy sessions swap places repeatedly —
+the row you were aiming at would move out from under point. Row order therefore
 uses only keys that never change: buffer creation time, then buffer name as a
 deterministic final tie-break (hash iteration order must never leak into the
-layout), so a row never moves on its own. `S`
-(`rsr/agent-sessions-sort-by-attention`) puts a coarse attention bucket
-(error → needs-attention → running → rest) in front of those for anyone who
-wants waiting rows lifted to the top; a row then moves when its status
-changes. That was the default until the user asked for rows that stay put.
+layout), so a row never moves on its own.
 Repos and worktrees are alphabetical.
 A row reads status glyph, title, agent (`claude`, `pi`), then the workflow
 state last, so it reads "claude is planning" and a row with no state spends no
 blank column before its title. The title drops the `✳`/spinner glyph Claude
 puts in front of it, which the status glyph already conveys. The `@` worktree label
 sits on the heading above, the folder's or, for rows in no folder, the
-repo's; a row repeats it, after its title, only when its own differs. Recency sort
-survives behind `s`
-for when you want it; don't make it the default again.
+repo's; a row repeats it, after its title, only when its own differs.
 
 **Manual order overrides the automatic one per group, and only per group.**
 `M-n`/`M-p` move the repo, worktree, folder, or row at point within its siblings and
@@ -379,8 +389,6 @@ pane's buffer name in every group, so the row comes back where it was placed.
 Reordering acts on the flat
 per-repo list that `--insert-entries` then nests, so moving a *fork* row
 past a sibling of its parent's group may not visibly move it — the nesting wins.
-Manual order is disabled while `s` (recency) is active; those two orderings
-would fight, and recency should stay a temporary lens.
 
 **Folders belong to workspaces.** The dashboard tree is workspace → folder → session. Sessions in no folder are listed directly under the workspace, before its folders
 and with no heading: a "No folder" heading was noise, alone under every workspace
@@ -494,6 +502,62 @@ repo-info / transcript-uuid caches. The tension is freshness vs. speed: the
 internal refresh trusts the caches; only `g` re-reads git from disk. Keep new
 per-refresh work off the git path.
 
+Within a single call, `rsr/agent-sessions--with-file-memo` also memoizes
+`--canonical-path`, `--head-branch`, and `--recorded-repo-name` in
+`rsr/agent-sessions--file-memo`, dynamically `let`-bound per call (for
+`--refresh`, `--refresh-all`, `--picker-entries`, and search snapshot/scope
+builds) so nothing persists across calls, reloads, or tests. This is only sound
+because nothing inside a binder waits for process output, sleeps, or runs user
+hooks or timers that could create or rename directories; nested binders share
+the outer table, so never wrap a long or waiting operation in `with-file-memo`.
+
+**Hook events coalesce redraws, not side effects.** `rsr/agent-hook-notify`
+still updates status, attention notifications, mail delivery, keel state, and
+the session log synchronously on each hook, and throttles redraws from the first
+pending event with one wall-clock `run-at-time` timer
+(`rsr/agent-sessions--schedule-hook-refresh`, delay
+`rsr/agent-sessions-hook-refresh-delay`, default 0.05 s) rather than calling
+`rsr/agent-sessions--refresh-if-visible` synchronously. A wall-clock timer is
+used rather than an idle timer so typing or continuous events cannot starve
+redraws. Events arriving while a timer is live in `timer-list` (checked via
+`rsr/agent-sessions--hook-refresh-pending-p` rather than `timerp` alone, so an
+externally cancelled timer does not freeze later redraws) share it; a burst
+longer than the delay yields more than one redraw, at most once per delay.
+Interactive commands and keys still redraw synchronously via
+`--refresh-if-visible` and `--refresh-all` (keeping `--goto-terminal-row` and
+test callers unchanged), cancelling any pending hook timer; `--refresh-if-visible`
+also catches and `message`s errors per dashboard buffer so one failure does not
+skip the other. Module reloads cancel any live timer from the previous code and
+reschedule it (`rsr/agent-sessions--reload-hook-refresh`) so a pending redraw is
+not dropped. The timer passes `#'rsr/agent-sessions--flush-hook-refresh`
+directly, not a lambda over dynamic variables.
+
+**A dashboard no window shows is not drawn; it is marked dirty and drawn when
+shown.** `rsr/agent-sessions--refresh-if-visible` (the end of every hook redraw
+and of most commands) redraws only the dashboard buffers a window shows
+(`get-buffer-window` over all frames) and sets the buffer-local
+`rsr/agent-sessions--dirty` on the others; `--refresh-all` draws its own buffer
+and does the same for the other. `--refresh` clears the flag, so a buffer drawn
+by `--open-buffer` or `V` before it is displayed is not drawn again.
+`rsr/agent-sessions--redraw-dirty` is on `window-buffer-change-functions` and
+`window-configuration-change-hook` (`rsr/agent-session-setup`): per dashboard
+it reads one flag, and only a dirty one that has just got a window is drawn, so
+`switch-to-buffer`, `C-x b`, `winner-undo` and a restored configuration all show
+current rows without going through `--open-buffer`. Anything that reads a
+dashboard's rendered rows must be right for a hidden buffer: `--goto-row`
+(`N`/`P`) and `--goto-session-id` call `rsr/agent-sessions--ensure-fresh`
+first, which redraws a dirty current buffer (other readers of
+`--row-locations`, such as `k`, run only in the shown current buffer);
+`--goto-terminal-row` leaves a hidden dirty one's target in
+`rsr/agent-sessions--pending-goto`, which the draw that shows it applies; the
+on-screen mark (`--mark-on-screen-now`) covers the dashboards a window on any frame shows, as `--refresh-if-visible` does, and a
+hidden one gets it from its own draw or from the show that runs
+`--mark-on-screen-soon`; keel's pane order and `--group-at-point` read data
+(`--display-order`, `--build-tree`), and `emacs-agent` verbs read the registry,
+none a buffer. A new reader of `--row-status`, `--row-buffers` or section
+positions must `ensure-fresh` or read data. A test that counts or reads redraws
+puts the buffers in windows first (`rsr/agent-sessions-test--show`).
+
 **Back to the last agent: `C-c i l`, because `previous-buffer` can't see agents.**
 `previous-buffer` walks every buffer, shells and files included.
 `rsr/agent-sessions-visit-last-agent` goes by agent instead. Its record is the
@@ -554,7 +618,9 @@ never breaks a set: it closes a window, not a membership.
 
 A group is a label: the headings, the mode line, where a new shell starts, the
 reach of `C-b n` / `C-b p` (terminals of the workspace, in the dashboard's row
-order). It owns no window, and nothing is saved per group. `C-b s` is the
+order, computed from data by `rsr/agent-sessions--display-order`, never read
+from a buffer's text, so it is right with no dashboard or a hidden one; a pane
+with no row follows, oldest first). It owns no window, and nothing is saved per group. `C-b s` is the
 workspace switch, not a chooser of groups.
 
 `window-combination-limit` is forced to `t` in the splits and the puts. A set
@@ -774,7 +840,7 @@ nothing can resume a bare shell.
 
 So there are two structures, and they answer different questions. The hash table
 is the working copy, keyed the way mail is addressed, and it is what the render
-path reads — the render path must never query the database. The `mail` table is
+path reads — the render path runs no per-row or per-group database queries. The `mail` table is
 the record; `rsr/agent-orchestration--hydrate` copies unread rows into the working
 copy at the two moments a session's durable identity becomes known: a hook event
 (which is also how a session restored with `R` gets its mail back, attached to
@@ -941,8 +1007,8 @@ prints rather than done quietly.
 same `:branched-from` slot a `b`-branch uses, so the existing nesting renders it
 under its parent (same worktree) or tags it `↳ from …` (elsewhere), and its task
 becomes the row's title override. The only addition is the `✉N` badge, which
-reads the in-memory mailbox — the render path stays off the database, as the
-rule above requires.
+reads the in-memory mailbox — no per-row database query on the render path, as
+the rule above requires.
 
 **An exploration child is opened by Emacs.** The `explore-session` skill
 (`skills/explore-session/`) spins one tangent off into a new terminal through
@@ -1027,7 +1093,7 @@ design:
 `emacs-share file FILE ["why"]` lets an agent hand the user something to read;
 it lands as an unread inbox attachment of the session that receives it (the
 caller without `--to`), counted as `✉N` on its row and workspace and listed in
-the attachment picker (`C-c s b`), and stays unread until opened. It exists because a terminal is a bad inbox: "look at
+the attachment search (`C-c s b`), and stays unread until opened. It exists because a terminal is a bad inbox: "look at
 /tmp/plan.md" scrolls away, and is only seen at all if you are already in that
 buffer.
 
@@ -1253,14 +1319,15 @@ named at launch (`rsr/agent-workflow-open-child`'s TASK) is used as is, with
 no prompt, and decides both the child's `--task` and the folder its brief and
 `--dir` are in. Only a `plan` attachment that is a directory counts as a task
 folder. Code folders accumulate, one per repository of a
-multi-repository task. `C-c s c` asks which one when there are
-several; it never falls back to the session's directory, because a planning
-session's directory is the Plans folder and opening it in magit would be a
-guess.
+multi-repository task. `C-c s c` opens the attachment search filtered to
+`@codebase` when there are several (or none); it never falls back to the
+session's directory, because a planning session's directory is the Plans
+folder and opening it in magit would be a guess.
 
 **The user registers folders too, through the same write.** `C-c s c`/`C-c s p`
-with nothing attached offer to attach one instead of giving up, and `C-c s C`/
-`C-c s P` attach one even when there is one; both go through the same store
+with nothing attached open the attachment search filtered to `@codebase`/
+`@plan` (where `C-c +` attaches one), and `C-c s C`/`C-c s P` attach one
+directly even when there is one; both go through the same store
 (`rsr/agent-attachments--attach`, the function behind `emacs-share attach`), so
 the user and the agent share the owner's rows and the last writer wins, as
 with the state column. The level at point decides the owner: a session, a folder
@@ -1286,16 +1353,16 @@ ends the review.
 
 `agent-jump.el` holds the two keymaps and their commands: `rsr/agent-jump-map`
 (`C-c s`) and `rsr/agent-jump-all-map` (`C-c S`). It stores, recognises and
-opens nothing itself: every command is a few lines over `agent-attachments.el`
-(the store, the registry, the pickers, the list) and `agent-workspace.el`. The
+opens nothing itself: it calls `agent-search.el` for finding, `agent-attachments.el`
+for the store, kind pickers and openers, and `agent-workspace.el` for the workspace. The
 rule of the keys: **lowercase finds, uppercase attaches one of that kind here,
 `l` attaches the thing at point, `s` switches workspace.**
 
 | key | does |
 |---|---|
-| `p c w a t g n i r f o` | find that kind at the level at point and below: one opens, several show the picker, none offers to attach one. `C-u` looks at the whole current workspace. |
-| `SPC`, `e` | the attachment picker at the level; use Embark to edit |
-| `b` | the inbox picker |
+| `p c w a t g n i r f o` | find that kind at the level at point and below: one attachment opens directly (inbox items don't count); otherwise the line starts with `LEVEL › @kind ` |
+| `SPC`, `e` | search from `LEVEL › `; use Embark to edit |
+| `b` | search from `LEVEL › @inbox ` |
 | `P C W A G N I R F O` | attach one of that kind to the level at point, by its picker (`A` an agent or a shell; `C-u` asks the owner first) |
 | `l` | attach the thing at point; always asks the owner, the level at point preselected |
 | `s` | switch workspace; a new name creates one |
@@ -1305,10 +1372,10 @@ rule of the keys: **lowercase finds, uppercase attaches one of that kind here,
 | `v` | working-view picker of agents and terminals (`C-u` opens the working-view sidebar) |
 | `T` | a new shell, at the checkout's root, in the workspace and folder at point |
 
-`C-c S` is the find letters (and `SPC`) at the current workspace. A key press in
-a terminal finds only what is attached at that agent and below it: what its
-folder and workspace hold is one `C-c ^` up in the picker, or `C-u` away. With no
-workspace alive every key offers to create one. `C-b s` in a keel pane is the
+`C-u` before a find key, or `C-c S` followed by the same key, starts at the
+current workspace. A find in a terminal starts at that session: `C-c ^` in the
+box goes up to its parent, and `C-u` before the find starts at the workspace.
+With no workspace alive these keys offer to create one. `C-b s` in a keel pane is the
 same workspace switch, and `C-b f` the sessionizer: a live workspace by name
 (switch, its screen restored) or a known project (the repository's workspace,
 made with its name and a shell when there is none; a project outside git is
@@ -1317,11 +1384,11 @@ refused).
 **Attaching names the find key.** After `P` the message says "Attached plan to
 agent A1 in folder F in workspace W; C-c s p opens it", the key being the kind's
 own letter, and attaching what is already there says so instead of adding it
-again. A find looks down from the level at point, so when the owner chosen is
-above that level the message says "C-u C-c s p opens it", and when it is in
-another workspace it says so and names no key. (A find does not fall back to a
-level above, so a new repository workspace's first shell answers `C-c s c` with
-the offer to attach, not the home codebase one `C-u` away.)
+again. A find looks down from the level at point, so when the owner is elsewhere
+in the current workspace the message says "C-u C-c s p opens it". When neither
+scope reaches the owner, it says "it is in another workspace" and names no key.
+A new repository workspace's first shell answers `C-c s c` with `@codebase` at
+the shell level, not the home codebase one `C-u` away.
 
 **Moving the terminal in view follows it.** `rsr/agent-workspace-move` lands on the
 destination (`--land`, no screen restored) when the selected window shows the
@@ -1360,12 +1427,12 @@ spellings), the newest history stays the row's own, the one a new send adds
 to, and every other is kept in `attachment_snapshots` beside it, so no sent
 version becomes unreachable; a trigger drops them with the row.
 
-**The submission diff is an Embark action in the attachments picker.** Saved
+**The submission diff is an Embark action in the attachment search.** Saved
 versions exist so the user can ask "what changed between the last two times an
 agent sent me this file", without git and across uncommitted edits. That was
 the dashboard's `d`/`D` on a file row; when the dashboard stopped drawing file
-rows the diff moved to attachments. Use Embark `=` in either picker
-(`rsr/agent-attachments-submission-diff`). It acts on a stored inbox row of kind
+rows the diff moved to attachments. Use Embark `=` in the attachment search or
+history picker (`rsr/agent-attachments-submission-diff`). It acts on a stored inbox row of kind
 `file` and refuses anything else. Without a prefix it diffs the newest two
 versions of the item, histories merged (`--submitted-versions`, oldest first,
 each history ordered by when it was last saved); `C-u` asks for any version of
@@ -1448,9 +1515,9 @@ A restarted shell has a new owner too, so `--take-lost-place` also moves its
 note and workflow state from the old owner's key (or, older, its terminal
 id) to the new owner's.
 
-**The dashboard tree is workspaces, folders, rows.** `--build-tree` groups live and lost entries by their member's workspace id (`--workspace-assignments` loaded by `--load-folders`; rendering never writes a member), ordered manually or by workspace recency (`used_seq`). Workspace headings carry `● ` when current, ` [view]` when in the working view, ` !` when any row needs attention, and ` ✉N` for unread inbox rows across the workspace, its folders, and its members. Folder headings carry ` ✉N` for the folder's own unread items (the ones an agent's closing passes up) and its members', so `y` has a visible target. A render reads every unread inbox count in one grouped query (`rsr/agent-attachments--unread-table`, bound as `rsr/agent-sessions--unread-table`), not one per row. Empty folders are shown dimmed; session rows carry ` ✉N` for unread inbox items and no file/link subsections. A live terminal whose member row is missing from every live workspace is not drawn as a row; the full dashboard ends with a `no workspace: TITLE, …` line so the miss is visible (rendering still writes nothing).
+**The dashboard tree is workspaces, folders, rows.** `--build-tree` groups live and lost entries by their member's workspace id (`--workspace-assignments` loaded by `--load-folders`; rendering never writes a member), ordered manually or by workspace recency (`used_seq`). Workspace headings carry `● ` when current, ` [view]` when in the working view, ` !` when any row needs attention, and ` ✉N` for unread inbox rows across the workspace, its folders, and its members. Folder headings carry ` ✉N` for the folder's own unread items (the ones an agent's closing passes up) and its members', so `y` has a visible target. Workspace summaries and folder unread counts read membership from the same loaded member maps (`--workspace-members-cached` over `--workspace-assignments` and `--folder-assignments`, grouped once per redraw as `--members-by-workspace`), so one redraw reads membership from one place with zero `members` queries. A warm redraw runs only four fixed queries — `PRAGMA data_version` (which SQLite bumps when another connection commits, dropping stale load-once caches via `--sync-db-caches`), `rsr/agent-workspace--live`, `rsr/agent-workspace--working-view` (bound once per refresh as `rsr/agent-sessions--working-view-ids`), and `rsr/agent-attachments--unread-table` (bound as `rsr/agent-sessions--unread-table`) — never per-row or per-group queries; a load-once cache dropped by a write or a `data_version` bump reloads on the next redraw. Empty folders are shown dimmed; session rows carry ` ✉N` for unread inbox items and no file/link subsections. A live terminal whose member row is missing from every live workspace is not drawn as a row; the full dashboard ends with a `no workspace: TITLE, …` line so the miss is visible (rendering still writes nothing).
 
-**The working view shares the mode.** `rsr/agent-sessions-working-view` (`C-u C-c s v`) opens `*agent-sessions: working*` through `rsr/agent-sessions--open-buffer` with buffer-local `rsr/agent-sessions--view-filter` set to `'working`; `V` (`rsr/agent-sessions-toggle-dashboard-view`) toggles the sidebar between `*Agent Sessions*` and `*agent-sessions: working*` through `--open-buffer`, preserving `magit-section-ident` point when present. `rsr/agent-sessions-working-view-pick` (`C-c s v`, in `agent-sessions-commands.el`) presents `--working-view-entries` (in `agent-sessions-render.el`, sharing `--visible-nodes` and `--ordered-folder-entries` with `--refresh`) in one `rsr/agent-sessions--pick` call (`agent-working-view`), grouped by workspace and folder, with dashboard icons/faces and status, attention, and unread markers, plus on-demand (`M-.`) pane preview, jumping via `rsr/agent-sessions--show-terminal` (`SINGLE`). `rsr/agent-sessions--refresh` filters `--build-tree`'s workspace nodes via `--visible-nodes` against `rsr/agent-workspace--working-view` and inserts `"No workspace in the working view; W on a workspace adds it\n"` when none match (and "No active sessions." when no live workspace exists at all). `M-n`/`M-p` on a workspace heading there swap only among the workspaces the buffer draws (`--group-at-point` filters its key list by the working view; `--merge-order` keeps the hidden ones' slots), so a move is always visible. `rsr/agent-sessions--refresh-if-visible` refreshes both `*Agent Sessions*` and `*agent-sessions: working*`. The on-screen mark (`--mark-on-screen-soon`/`-now`) and the point `+` leaves on the new row (`--goto-terminal-row`) cover both buffers (`rsr/agent-sessions--dashboard-buffers`); the keel pane order for a split set still follows the full dashboard's rows. A command that changes what both show (titles, state, notes, sort, order, folders) ends in `rsr/agent-sessions--refresh-all`: this buffer, then the other one.
+**The working view shares the mode.** `rsr/agent-sessions-working-view` (`C-u C-c s v`) opens `*agent-sessions: working*` through `rsr/agent-sessions--open-buffer` with buffer-local `rsr/agent-sessions--view-filter` set to `'working`; `V` (`rsr/agent-sessions-toggle-dashboard-view`) toggles the sidebar between `*Agent Sessions*` and `*agent-sessions: working*` through `--open-buffer`, preserving `magit-section-ident` point when present. `rsr/agent-sessions-working-view-pick` (`C-c s v`, in `agent-sessions-commands.el`) presents `--working-view-entries` (in `agent-sessions-render.el`, sharing `--visible-nodes` and `--ordered-folder-entries` with `--refresh`) in one `rsr/agent-sessions--pick` call (`agent-working-view`), grouped by workspace and folder, with dashboard icons/faces and status, attention, and unread markers, plus on-demand (`M-.`) pane preview, jumping via `rsr/agent-sessions--show-terminal` (`SINGLE`). `rsr/agent-sessions--refresh` filters `--build-tree`'s workspace nodes via `--visible-nodes` against `rsr/agent-workspace--working-view` and inserts `"No workspace in the working view; W on a workspace adds it\n"` when none match (and "No active sessions." when no live workspace exists at all). `M-n`/`M-p` on a workspace heading there swap only among the workspaces the buffer draws (`--group-at-point` filters its key list by the working view; `--merge-order` keeps the hidden ones' slots), so a move is always visible. `rsr/agent-sessions--refresh-if-visible` refreshes whichever of `*Agent Sessions*` and `*agent-sessions: working*` a window shows and marks the other dirty (see "A dashboard no window shows is not drawn"). The on-screen mark (`--mark-on-screen-soon`/`-now`) and the point `+` leaves on the new row (`--goto-terminal-row`) cover both buffers (`rsr/agent-sessions--dashboard-buffers`); the keel pane order follows the full dashboard's order from data (`--display-order`), not its text. A command that changes what both show (titles, state, notes, order, folders) ends in `rsr/agent-sessions--refresh-all`: this buffer, then the other one if shown, else dirty.
 
 **Alerts are gated by the working view, mail is not.** The attention path asks
 `rsr/agent-workspace--alerts-p` about the workspace of the agent whose status
@@ -1469,8 +1536,13 @@ entry points go through `rsr/agent-sessions-share-attach` (and
 function that saves a sent file's versions. Historical records without a terminal
 can still reach the repository adapter (`rsr/agent-workspace--ensure-member`,
 `--for-home`); starting a live terminal uses the placement rules above.
-The caches the dashboard draws from are dropped by every write to the store
-(`rsr/agent-attachments--changed`), so the render path still never queries.
+The caches the dashboard draws from are updated or dropped on every local write
+(`rsr/agent-attachments--changed`, `--folders-invalidate`, and member
+write-throughs) and dropped when `PRAGMA data_version` changes after another
+Emacs commits, so the render path runs no per-row or per-group queries (a warm
+redraw runs only the four fixed per-redraw reads: `PRAGMA data_version`, live
+workspaces, the working view, and grouped unread counts; a dropped load-once
+cache reloads on the next redraw).
 
 **The changeover from schema 3 runs once, on the user's live file, so it is
 careful.** It runs only after a copy, taken with `VACUUM INTO` on the open
@@ -1608,17 +1680,27 @@ Every list and find goes through it; `k`, `l`, `K` and `m` on a derived row
 refuse, and opening one stamps nothing; a member row opens as an attachment of
 its agent or shell does, showing just that terminal.
 
-**Choosing an existing row uses standard completion.** `rsr/agent-attachments-list`
-collects the level and its descendants once. A kind find skips the inbox and
-opens a sole match directly, offers to attach when empty, or reads a match.
-`SPC` / `e` and `b` always read. `--select-row` groups Inbox first, then kinds
-in registry order. Each group sorts stably by unread, then existing
-`attachments.visited_at` (stamped only by a real open); no schema addition was
-needed. `C-c ^` and `C-c +` are local to the breadcrumb prompt, even with no
-candidates. A kind or inbox find ends the breadcrumb with its group title. Optional Embark
-actions receive the row via a candidate property, not by parsing a label.
-`k`, `m`, and `l` are Embark multi-target actions; all editing is validated
-and written in a single SQLite transaction with one refresh. Remove confirms
+**Workspace search uses standard completion.** `rsr/agent-search` puts the
+level path, `@` filters, then search text on one line. For example,
+`W › F › @plan report` matches `report` against plans in that folder and below,
+including hidden target and owner text. Multiple kinds match any of those kinds;
+`@inbox`, `@unread` and `@here` restrict them further. The user's styles get
+fuzzy matching in this prompt when `rsr/agent-attachments-fuzzy` is on.
+
+`TAB` completes a level or filter, and `TAB` or `/` enters a child level (type
+`/` after a uniquely matching level name). `DEL` just after a level or filter
+removes it; `M-DEL` removes the preceding piece or search word. `C-c ^` goes
+up, past the workspace to `all ›`; `C-c .` toggles `@here`; `C-c k LETTER`
+toggles a kind; `C-c DEL` clears filters; `C-c +` attaches at the settled
+level even with no matching rows. `RET` enters a folder, switches to a
+workspace, jumps to an agent or shell, or opens the selected attachment.
+
+Child levels are under Go to, then Inbox and the kinds in registry order. Each
+attachment group sorts by unread, then most recently opened. Search keeps the
+`agent-attachment` completion category; Embark actions receive the row via a
+candidate property, not by parsing a label. `k`, `m`, and `l` are Embark
+multi-target actions; all editing is validated and written in a single SQLite
+transaction with one refresh. Remove confirms
 once; move and relabel only ask for their shared destination or label (apart
 from Embark's own optional confirmation). Derived rows are skipped in a batch.
 
@@ -1639,19 +1721,19 @@ narrows via `w` (unfiled), `f` (filed), `s` (agents), and `t` (terminals), then
 its original formatting and height. Workspace rows share marker formatting with the
 dashboard; unread choices preserve `used_seq` order and the current workspace
 is last. Empty input chooses the first switch candidate without pinning a
-default. Live/history attachments, the working-view picker, and both workspace
-pickers can opt into
-Vertico-posframe; `agent-attachment-choice` is separate for the ordinary
-minibuffer prompts to choose what or where to attach. The repo does not manage
-the popup.
+default. Workspace search, attachment history, the working-view picker, and
+both workspace pickers can opt into Vertico-posframe. `agent-attachment-choice`
+is separate for the ordinary minibuffer prompts to choose what or where to
+attach. The repo does not manage the popup.
 
 **Previews are not visits.** `rsr/agent-sessions--pick` takes one optional
 `:preview (MODE . FN)` argument, where `MODE` is `auto` (Consult's default
-preview key, used by attachment and history pickers) or `on-demand` (`M-.`,
-used by workspace switch, the sessionizer, and the working-view picker), and `FN` displays the looked-up
-value using `rsr/agent-sessions--preview-file` for temporary file buffers.
+preview key, used by attachment history) or `on-demand` (`M-.`, used by
+workspace switch, the sessionizer, and the working-view picker). `FN` displays
+the looked-up value using `rsr/agent-sessions--preview-file` for temporary file
+buffers. Workspace search uses the same preview state and previews on move.
 `rsr/agent-sessions-picker-preview` (boolean, default `t`) toggles preview
-globally; when `nil` or when Consult is not loaded, `:preview` does nothing.
+globally; when `nil` or when Consult is not loaded, there is no preview.
 Consult state shows existing panes or temporary local file buffers, and
 workspace preview reads its saved state at most once per prompt without calling
 switch, arrival, or save code. While a preview is on screen,
@@ -1664,8 +1746,9 @@ abort. While a preview is displayed, `rsr/agent-keel--resize` also ignores the
 preview geometry so it cannot send a PTY resize to a live agent.
 
 **History is a separate completion category.** `rsr/agent-attachments-history`
-uses `agent-attachment-history`: rows of ended workspaces with the selected
-name, with newest ended workspace breaking unread and visit-time ties. Embark `a` reattaches a row to
+uses `--select-row` with `agent-attachment-history`: rows of ended workspaces
+with the selected name, with newest ended workspace breaking unread and
+visit-time ties. Embark `a` reattaches a row to
 the current workspace without removing the history row. `C-c D` asks before
 clearing the ended workspaces of that name, their folders and rows. The history
 picker omits actions that edit live attachments. `emacs-share history` is still

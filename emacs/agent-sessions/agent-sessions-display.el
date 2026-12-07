@@ -266,6 +266,7 @@ one.  Return nil when point is not on a session row or no other row exists."
 (defun rsr/agent-sessions--goto-session-id (id)
   "Move point to the dashboard row for session ID and return non-nil.
 Return nil without moving point when ID is no longer displayed."
+  (rsr/agent-sessions--ensure-fresh)
   (let ((row (seq-find (lambda (candidate) (equal (cdr candidate) id))
                        (rsr/agent-sessions--row-locations))))
     (when row
@@ -302,6 +303,7 @@ fresh lookup: only the render path knows the displayed status."
   "Move point to the next/previous row (DIRECTION is `next' or `prev').
 When PREDICATE is non-nil, only rows whose status satisfies it are considered.
 Hidden session rows remain candidates."
+  (rsr/agent-sessions--ensure-fresh)
   (let* ((cur (line-beginning-position))
          (positions (mapcar #'car
                             (if predicate
@@ -324,32 +326,6 @@ Hidden session rows remain candidates."
   "Move to the previous session row."
   (interactive)
   (rsr/agent-sessions--goto-row 'prev nil))
-
-(defun rsr/agent-sessions-toggle-sort ()
-  "Toggle the dashboard between activity order and the stable order.
-Activity order reorders on every hook event, so concurrently busy sessions
-trade places constantly; the stable order is the default for that reason."
-  (interactive)
-  (setq rsr/agent-sessions-sort-by-activity
-        (not rsr/agent-sessions-sort-by-activity))
-  (rsr/agent-sessions--refresh-all)
-  (message "Sorting by %s"
-           (if rsr/agent-sessions-sort-by-activity
-               "most recent activity"
-             (if rsr/agent-sessions-sort-by-attention
-                 "attention, then session age"
-               "session age"))))
-
-(defun rsr/agent-sessions-toggle-attention-sort ()
-  "Toggle whether rows that need attention move to the top of their group.
-Off, rows stay in creation order whatever their status."
-  (interactive)
-  (setq rsr/agent-sessions-sort-by-attention
-        (not rsr/agent-sessions-sort-by-attention))
-  (rsr/agent-sessions--refresh-all)
-  (message (if rsr/agent-sessions-sort-by-attention
-               "Rows needing attention move to the top"
-             "Rows keep a fixed order")))
 
 (defun rsr/agent-sessions-next-attention ()
   "Move to the next session that needs attention."
@@ -455,13 +431,11 @@ already at the end it is being moved towards."
 
 (defun rsr/agent-sessions--move (delta)
   "Move the repo, folder, worktree, or session at point within its group."
-  (if rsr/agent-sessions-sort-by-activity
-      (message "Manual order is ignored while sorting by activity (press `s').")
-      (pcase (rsr/agent-sessions--group-at-point)
-        (`(,scope ,keys ,key)
-         (when (rsr/agent-sessions--persist-move scope keys key delta)
-           (rsr/agent-sessions--refresh-all)))
-        (_ (message "Nothing to reorder at point.")))))
+  (pcase (rsr/agent-sessions--group-at-point)
+    (`(,scope ,keys ,key)
+     (when (rsr/agent-sessions--persist-move scope keys key delta)
+       (rsr/agent-sessions--refresh-all)))
+    (_ (message "Nothing to reorder at point."))))
 
 (defun rsr/agent-sessions-move-down ()
   "Move the repo, folder, worktree, or session down within its group.
@@ -469,8 +443,7 @@ Only the enclosing group is affected: a session moves among sessions of its
 worktree or folder, and a folder or worktree moves within its repo.
 The chosen order is written to `rsr/agent-sessions-db-file', so it survives
 both the session and Emacs itself; a session is remembered by its buffer name,
-so renaming one forgets its place.  Unavailable while sorting by activity
-\(`s'), which reorders by recency on every event.  `C-c C-o' clears it again."
+so renaming one forgets its place.  `C-c C-o' clears it again."
   (interactive)
   (rsr/agent-sessions--move 1))
 

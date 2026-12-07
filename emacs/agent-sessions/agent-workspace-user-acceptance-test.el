@@ -35,6 +35,8 @@
           (rsr/agent-workspace--state-workspace nil)
           (rsr/agent-workspace--arrival-selection nil)
           (rsr/agent-workspace--screen-timer nil)
+          (rsr/agent-sessions--hook-refresh-timer nil)
+          (rsr/agent-sessions-hook-refresh-delay 60)
           (rsr/agent-sessions--folders-loaded-p nil)
           (rsr/agent-sessions--folders nil)
           (rsr/agent-sessions--folder-assignments nil)
@@ -42,6 +44,7 @@
           (rsr/agent-sessions--order nil)
           (rsr/agent-sessions-icons nil))
      (unwind-protect (progn ,@body)
+       (rsr/agent-sessions--cancel-hook-refresh)
        (when rsr/agent-workspace--screen-timer
          (cancel-timer rsr/agent-workspace--screen-timer))
        (when (sqlitep rsr/agent-sessions--db) (sqlite-close rsr/agent-sessions--db))
@@ -54,7 +57,7 @@
 (defun rsr/agent-acceptance-test--ws (id) (rsr/agent-attachments--owner 'workspace id))
 
 (defun rsr/agent-acceptance-test--terminal (id)
-  "A live buffer registered under terminal ID, with a session plist for agent ID's sid."
+  "Create a live buffer registered under terminal ID."
   (let ((buf (generate-new-buffer (format " *audit-%s*" id))))
     (puthash id buf rsr/agent-session-id->buffer)
     (with-current-buffer buf (setq-local rsr/agent-session-id id))
@@ -178,6 +181,7 @@ file of a repository attached to both changes nothing."
 when it is the last, does."
   (rsr/agent-keel-test--with-ghostel
     (rsr/agent-keel-test--with-fake-owner
+      (ignore server) ; The fixture finds its process by name at teardown.
       (cl-letf (((symbol-function 'process-attributes) #'ignore))
         (rsr/agent-keel-test--with-dashboard
           (let* ((repo (rsr/agent-keel-test--repo dir))
@@ -235,10 +239,10 @@ when it is the last, does."
               (should (equal '("The plan") (labels-under f)))
               (should (equal '("The plan") (labels-under ws)))
               (should-not (labels-under a2))
-              (let ((picker (rsr/agent-attachments-test--inspect-picker (rsr/agent-attachments-list a2))))
-                (should-not (member "The plan" (plist-get picker :candidates))))
-              (let ((picker (rsr/agent-attachments-test--inspect-picker (rsr/agent-attachments-list f))))
-                (should (member "The plan" (plist-get picker :candidates))))))
+              (let ((picker (rsr/agent-attachments-test--search-at a2)))
+                (should-not (member "The plan" (rsr/agent-attachments-test--labels picker))))
+              (let ((picker (rsr/agent-attachments-test--search-at f)))
+                (should (member "The plan" (rsr/agent-attachments-test--labels picker))))))
         (remhash "t1" rsr/agent-sessions)
         (remhash "t1" rsr/agent-session-id->buffer)
         (kill-buffer buf)))))
@@ -354,7 +358,7 @@ entry; relabelling one leaves the other."
       (rsr/agent-workspace--member-set "sid1" w folder)
       (rsr/agent-workspace--set-current w)
       (cl-flet ((snap (id) (rsr/agent-attachments--row id))
-                (picker () (rsr/agent-attachments-test--inspect-picker (rsr/agent-attachments-list ws))))
+                (picker () (rsr/agent-attachments-test--search-at ws)))
         (let ((one0 (snap one)) (three0 (snap three)))
           (let ((picker (picker)))
             (cl-letf (((symbol-function 'read-string) (lambda (&rest _) "Relabelled")))
@@ -398,9 +402,10 @@ attachments while in W, V's while in V, and never asks which."
               (dolist (case `((,w "W plan" "V plan") (,v "V plan" "W plan")))
                 (pcase-let ((`(,workspace ,shown ,hidden) case))
                   (rsr/agent-workspace--set-current workspace)
-                  (let ((picker (rsr/agent-attachments-test--inspect-picker (rsr/agent-jump-list))))
-                    (should (member shown (plist-get picker :candidates)))
-                    (should-not (member hidden (plist-get picker :candidates))))))))
+                  (let* ((picker (rsr/agent-attachments-test--inspect-search #'rsr/agent-jump-list))
+                         (labels (rsr/agent-attachments-test--labels picker)))
+                    (should (member shown labels))
+                    (should-not (member hidden labels)))))))
         (kill-buffer file)))))
 
 (ert-deftest rsr/agent-acceptance-list-a-deleted-worktree-stays-listed-as-missing ()
@@ -414,8 +419,7 @@ attachments while in W, V's while in V, and never asks which."
                           :id)))
       (rsr/agent-workspace--set-current w)
       (cl-flet ((picker-text () (rsr/agent-attachments-test--picker-text
-                                 (rsr/agent-attachments-test--inspect-picker
-                                   (rsr/agent-attachments-list (rsr/agent-acceptance-test--ws w))))))
+                                 (rsr/agent-attachments-test--search-at (rsr/agent-acceptance-test--ws w)))))
         (should-not (string-match-p "(missing)" (picker-text)))
         (rsr/agent-workspace-test--git main "worktree" "remove" "--force" wt)
         (should-not (file-exists-p wt))
@@ -487,7 +491,7 @@ attachments while in W, V's while in V, and never asks which."
                                       "t2" "file" source "Findings" "sid-child" "t1")))
             (should (eql v rsr/agent-workspace-current))
             (should (= 1 (rsr/agent-attachments--unread-count a1)))
-            (let ((picker (rsr/agent-attachments-test--inspect-picker (rsr/agent-attachments-list a1))))
+            (let ((picker (rsr/agent-attachments-test--search-at a1)))
               (should (string-match-p "Findings.*unread" (rsr/agent-attachments-test--picker-text picker))))
             ;; A1's row carries a mark; no file is drawn on it.
             (let ((dash (generate-new-buffer " *audit-dash*")))
@@ -558,6 +562,8 @@ ones, F's too, and one can be attached again."
                   (rsr/agent-workspace--member-set "keel:w1" w)
                   (rsr/agent-sessions-list)
                   (rsr/agent-sessions-working-view)
+                  (rsr/agent-sessions-test--show (get-buffer rsr/agent-sessions-buffer-name)
+                                                (get-buffer "*agent-sessions: working*"))
                   (should (string-match-p "^\\(● \\)?repo" (rsr/agent-acceptance-test--text rsr/agent-sessions-buffer-name)))
                   ;; The last rows of W go.
                   (dolist (m (rsr/agent-workspace--members w))
@@ -667,6 +673,8 @@ a workspace changes only what is shown."
                     ((symbol-function 'message) #'ignore))
             (rsr/agent-sessions-list)
             (rsr/agent-sessions-working-view)
+            (rsr/agent-sessions-test--show (get-buffer rsr/agent-sessions-buffer-name)
+                                                (get-buffer "*agent-sessions: working*"))
             (let ((work (get-buffer "*agent-sessions: working*"))
                   (full (get-buffer rsr/agent-sessions-buffer-name))
                   (n 0))

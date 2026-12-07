@@ -7,12 +7,15 @@
 (require 'agent-sessions-shared)
 (require 'agent-sessions-restore)
 
+(defvar rsr/agent-sessions-hook-refresh-delay)
+
 (defmacro rsr/agent-workspace-test--with-db (&rest body)
   "Run BODY with a fresh on-disk database, removed afterwards."
   (declare (indent 0))
   `(let* ((dir (make-temp-file "agent-workspace-" t))
           (rsr/agent-sessions-db-file (expand-file-name "test.db" dir))
           (rsr/agent-sessions--db nil)
+          (rsr/agent-sessions--db-data-version nil)
           (rsr/agent-sessions--db-failed nil)
           (rsr/agent-workspace-current nil)
           (rsr/agent-workspace--current-name nil)
@@ -21,8 +24,11 @@
           (rsr/agent-workspace--state-frame nil)
           (rsr/agent-workspace--state-workspace nil)
           (rsr/agent-workspace--arrival-selection nil)
-          (rsr/agent-workspace--screen-timer nil))
+          (rsr/agent-workspace--screen-timer nil)
+          (rsr/agent-sessions--hook-refresh-timer nil)
+          (rsr/agent-sessions-hook-refresh-delay 60))
      (unwind-protect (progn ,@body)
+       (rsr/agent-sessions--cancel-hook-refresh)
        (when rsr/agent-workspace--screen-timer
          (cancel-timer rsr/agent-workspace--screen-timer))
        (when (sqlitep rsr/agent-sessions--db)
@@ -91,6 +97,83 @@
       (rsr/agent-workspace--member-remove "new")
       (should-not (rsr/agent-workspace--member "new"))
       (should (= 0 (rsr/agent-workspace--member-count b))))))
+
+(ert-deftest rsr/agent-workspace-member-writers-keep-cache-in-sync ()
+  "Every writer of `members' keeps `--workspace-members-cached' equal to SQL."
+  (rsr/agent-workspace-test--with-db
+    (let* ((rsr/agent-sessions--folders-loaded-p nil)
+           (rsr/agent-sessions--folders nil)
+           (rsr/agent-sessions--folder-assignments nil)
+           (rsr/agent-sessions--workspace-assignments nil)
+           (a (rsr/agent-workspace--create "Alpha"))
+           (b (rsr/agent-workspace--create "Beta"))
+           (fa (rsr/agent-sessions--folder-create "FA" a))
+           (fb (rsr/agent-sessions--folder-create "FB" b))
+           (sort-members (lambda (rows)
+                           (sort (copy-sequence rows)
+                                 (lambda (x y)
+                                   (string< (plist-get x :key)
+                                            (plist-get y :key))))))
+           (assert-sync
+            (lambda ()
+              (dolist (ws (list a b))
+                (should (equal (funcall sort-members (rsr/agent-workspace--members ws))
+                               (funcall sort-members
+                                        (rsr/agent-sessions--workspace-members-cached ws))))))))
+      ;; Load the cache before any writes so we test live write-through/invalidation.
+      (rsr/agent-sessions--load-folders)
+      (funcall assert-sync)
+      ;; --member-set: add, change folder, move across workspaces.
+      (rsr/agent-workspace--member-set "m1" a (plist-get fa :id))
+      (rsr/agent-workspace--member-set "m2" a (plist-get fa :id))
+      (funcall assert-sync)
+      (rsr/agent-workspace--member-set "m2" a nil)
+      (funcall assert-sync)
+      (rsr/agent-workspace--member-set "m2" b (plist-get fb :id))
+      (funcall assert-sync)
+      ;; --folder-delete: clears folder_id in both DB and loaded map.
+      (rsr/agent-sessions--folder-delete fa)
+      (funcall assert-sync)
+      (should-not (plist-get (car (rsr/agent-sessions--workspace-members-cached a)) :folder-id))
+      ;; --folder-delete also handles nil assignment map safely, invalidating
+      ;; the cache so `assert-sync' reloads fresh from SQLite.
+      (let ((rsr/agent-sessions--folder-assignments nil))
+        (rsr/agent-sessions--folder-delete fb))
+      (should-not rsr/agent-sessions--folders-loaded-p)
+      (funcall assert-sync)
+      ;; --load-folders guards on both assignment maps being hash tables.
+      (let ((rsr/agent-sessions--folder-assignments nil))
+        (should rsr/agent-sessions--folders-loaded-p)
+        (rsr/agent-sessions--load-folders)
+        (should (hash-table-p rsr/agent-sessions--folder-assignments)))
+      ;; --member-remove
+      (rsr/agent-workspace--member-remove "m1")
+      (funcall assert-sync)
+      ;; --member-rekey onto fresh key, then onto existing key.
+      (rsr/agent-workspace--member-set "m1" a)
+      (rsr/agent-workspace--member-rekey "m1" "m1-new")
+      (funcall assert-sync)
+      (rsr/agent-workspace--member-rekey "m1-new" "m2")
+      (funcall assert-sync)
+      ;; --member-ended: removing one member keeps workspace; last ends it.
+      (let ((c (rsr/agent-workspace--create "Gamma")))
+        (rsr/agent-workspace--member-set "c1" c)
+        (rsr/agent-workspace--member-set "c2" c)
+        (rsr/agent-workspace--member-ended "c1" "C1")
+        (should (equal (list (list :key "c2" :workspace-id c :folder-id nil))
+                       (rsr/agent-sessions--workspace-members-cached c)))
+        (rsr/agent-workspace--member-ended "c2" "C2")
+        (should-not (rsr/agent-sessions--workspace-members-cached c)))
+      ;; rsr/agent-workspace-move + --end-in-db.
+      (rsr/agent-workspace--member-set "m3" b)
+      (let ((d (rsr/agent-workspace--create "Delta")))
+        (rsr/agent-workspace-move "m3" d)
+        (should (equal (list (list :key "m3" :workspace-id d :folder-id nil))
+                       (rsr/agent-sessions--workspace-members-cached d)))
+        (funcall assert-sync)
+        (with-sqlite-transaction (rsr/agent-sessions--db)
+          (rsr/agent-workspace--end-in-db (rsr/agent-sessions--db) d))
+        (should-not (rsr/agent-sessions--workspace-members-cached d))))))
 
 (ert-deftest rsr/agent-workspace-store-session-key ()
   (with-temp-buffer
@@ -1353,13 +1436,20 @@ The fixture's own handle is closed before BODY, as a previous Emacs leaves it."
 
 (ert-deftest rsr/agent-workspace-changeover-converts-a-v3-database ()
   (rsr/agent-workspace-test--with-v3 nil
-    (let* ((db (rsr/agent-sessions--db))
+    (let* ((rsr/agent-sessions--folders-loaded-p t)
+           (rsr/agent-sessions--folder-assignments (make-hash-table))
+           (rsr/agent-sessions--workspace-assignments (make-hash-table))
+           (db (rsr/agent-sessions--db))
            (root (rsr/agent-workspace-test--place "@ROOT@" places))
            (plans (concat "file:" (rsr/agent-workspace-test--place "@PLANS@" places)))
            (file (rsr/agent-workspace-test--place "@FILE@" places))
            (live (rsr/agent-workspace--live))
            (w (plist-get (car live) :id))
            (ws (number-to-string w)))
+      ;; Changeover drops stale pre-v4 caches, including --workspace-assignments.
+      (should-not rsr/agent-sessions--folders-loaded-p)
+      (should-not rsr/agent-sessions--folder-assignments)
+      (should-not rsr/agent-sessions--workspace-assignments)
       ;; One live workspace, named after the repository folder, at its home.
       (should (equal '("repo") (mapcar (lambda (p) (plist-get p :name)) live)))
       (should (equal root (plist-get (car live) :home)))

@@ -7,6 +7,15 @@
   (list :id (concat "test-" subject) :from "sender" :from-label "sender"
         :type type :subject subject :body "" :files "" :report "" :read nil))
 
+;; Dashboards no window shows are not drawn (they are marked dirty), so a test
+;; that counts or reads redraws puts the buffers in windows first.
+(defun rsr/agent-sessions-test--show (&rest buffers)
+  "Show BUFFERS side by side in the only windows of the selected frame."
+  (delete-other-windows)
+  (switch-to-buffer (car buffers))
+  (dolist (buf (cdr buffers))
+    (set-window-buffer (split-window-right) buf)))
+
 (defmacro rsr/agent-sessions-test--with-temp-db (&rest body)
   "Run BODY with an isolated agent-sessions database."
   (declare (indent 0) (debug t))
@@ -16,6 +25,7 @@
           (rsr/agent-sessions-db-file db-file)
           (rsr/agent-sessions-file-snapshot-directory snapshot-directory)
           (rsr/agent-sessions--db nil)
+          (rsr/agent-sessions--db-data-version nil)
           (rsr/agent-sessions--db-failed nil)
           (rsr/agent-sessions--shared-files nil)
           (rsr/agent-sessions--shared-paths nil)
@@ -27,9 +37,12 @@
           (rsr/agent-sessions--workspace-assignments nil)
           (rsr/agent-sessions--order nil)
           (rsr/agent-workspace-current nil)
-          (rsr/agent-workspace--current-name nil))
+          (rsr/agent-workspace--current-name nil)
+          (rsr/agent-sessions--hook-refresh-timer nil)
+          (rsr/agent-sessions-hook-refresh-delay 60))
      (unwind-protect
          (progn ,@body)
+       (rsr/agent-sessions--cancel-hook-refresh)
        (when (sqlitep rsr/agent-sessions--db)
          (sqlite-close rsr/agent-sessions--db))
        (dolist (path (list db-file (concat db-file "-wal")
@@ -86,6 +99,8 @@
                      ((symbol-function 'rsr/agent-orchestration--hydrate) #'ignore)
                      ((symbol-function 'rsr/agent-orchestration-deliver) #'ignore)
                      ((symbol-function 'rsr/agent-sessions--refresh-if-visible)
+                      #'ignore)
+                     ((symbol-function 'rsr/agent-sessions--schedule-hook-refresh)
                       #'ignore))
              ;; The inherited daemon id no longer names any live terminal.
              (rsr/agent-hook-notify "stale-terminal" "codex" payload-file))
@@ -142,6 +157,8 @@ terminal's registry entry afterwards."
                       ((symbol-function 'rsr/agent-orchestration--hydrate) #'ignore)
                       ((symbol-function 'rsr/agent-orchestration-deliver) #'ignore)
                       ((symbol-function 'rsr/agent-sessions--refresh-if-visible)
+                       #'ignore)
+                      ((symbol-function 'rsr/agent-sessions--schedule-hook-refresh)
                        #'ignore))
               (rsr/agent-hook-notify "term" "claude" payload-file))
             (gethash "term" rsr/agent-sessions))
@@ -196,6 +213,8 @@ After the event named SEEN-AFTER, the user looks at the terminal."
                       ((symbol-function 'rsr/agent-orchestration--hydrate) #'ignore)
                       ((symbol-function 'rsr/agent-orchestration-deliver) #'ignore)
                       ((symbol-function 'rsr/agent-sessions--refresh-if-visible)
+                       #'ignore)
+                      ((symbol-function 'rsr/agent-sessions--schedule-hook-refresh)
                        #'ignore))
               (dolist (event events)
                 (let ((payload-file (make-temp-file "agent-hook-payload-")))
@@ -375,13 +394,15 @@ events that followed left it there for the rest of the turn."
                      (face-attribute 'rsr/agent-session-state-implementing
                                      :foreground))))
 
-(ert-deftest rsr/agent-sessions-attention-sort-can-be-turned-off ()
-  "With attention sorting off, a waiting row keeps its place."
+(ert-deftest rsr/agent-sessions-sort-entries-uses-creation-order ()
+  "Rows keep creation order regardless of status, with buffer name as tie-break."
   (let* ((older (generate-new-buffer " *sort-a*"))
          (newer (generate-new-buffer " *sort-b*"))
-         (entries (list (list :id "a" :session (list :buffer older :status 'stopped))
-                        (list :id "b" :session (list :buffer newer
-                                                     :status 'needs-attention))))
+         (tied  (generate-new-buffer " *sort-a0*"))
+         (entries (list (list :id "b" :session (list :buffer newer
+                                                     :status 'needs-attention))
+                        (list :id "a" :session (list :buffer older :status 'stopped))
+                        (list :id "t" :session (list :buffer tied :status 'error))))
          (ids (lambda (es) (mapcar (lambda (e) (plist-get e :id)) es))))
     (unwind-protect
         (progn
@@ -389,14 +410,13 @@ events that followed left it there for the rest of the turn."
             (setq-local rsr/agent-session--created-at '(0 1)))
           (with-current-buffer newer
             (setq-local rsr/agent-session--created-at '(0 2)))
-          (let ((rsr/agent-sessions-sort-by-attention t))
-            (should (equal (funcall ids (rsr/agent-sessions--sort-entries entries))
-                           '("b" "a"))))
-          (let ((rsr/agent-sessions-sort-by-attention nil))
-            (should (equal (funcall ids (rsr/agent-sessions--sort-entries entries))
-                           '("a" "b")))))
+          (with-current-buffer tied
+            (setq-local rsr/agent-session--created-at '(0 1)))
+          (should (equal (funcall ids (rsr/agent-sessions--sort-entries entries))
+                         '("a" "t" "b"))))
       (kill-buffer older)
-      (kill-buffer newer))))
+      (kill-buffer newer)
+      (kill-buffer tied))))
 
 (ert-deftest rsr/agent-sessions-non-git-child-takes-its-parents-repo ()
   "A keel child outside git is placed in its live parent's repo, so it can
@@ -615,6 +635,268 @@ it groups by its keel group."
             (should (string-match-p "CountWS +✉4" (buffer-string)))
             (should (string-match-p "Tasks (2) +✉2" (buffer-string))))
         (mapc #'kill-buffer (list buf dashboard))))))
+
+(ert-deftest rsr/agent-sessions-tree-cached-members-match-sql ()
+  "Cached member summaries, folder unread counts, and renders match SQL."
+  (rsr/agent-sessions-test--with-temp-db
+    (let* ((w1 (rsr/agent-workspace--create "Alpha"))
+           (w2 (rsr/agent-workspace--create "Beta"))
+           (f1a (rsr/agent-sessions--folder-create "Frontend" w1))
+           (f1b (rsr/agent-sessions--folder-create "Empty" w1))
+           (f2a (rsr/agent-sessions--folder-create "Backend" w2))
+           (buf1 (generate-new-buffer " *eq-1*"))
+           (buf2 (generate-new-buffer " *eq-2*"))
+           (buf3 (generate-new-buffer " *eq-3*"))
+           (dash-full (generate-new-buffer " *eq-full*"))
+           (dash-work (generate-new-buffer " *eq-work*"))
+           (rsr/agent-sessions-icons nil))
+      (unwind-protect
+          (progn
+            (rsr/agent-workspace--set-current w1)
+            (rsr/agent-workspace--working-view-set w1 t)
+            (rsr/agent-workspace--member-set "sid-1" w1 (plist-get f1a :id))
+            (rsr/agent-workspace--member-set "sid-unfiled" w1)
+            (rsr/agent-workspace--member-set "sid-extra" w1 (plist-get f1a :id))
+            (rsr/agent-workspace--member-set "keel:o-lost" w2 (plist-get f2a :id))
+            (rsr/agent-workspace--member-set "sid-3" w2)
+            (rsr/agent-attachments--attach
+             (rsr/agent-attachments--owner 'workspace w1) 'file "file:/tmp/eq-w1" "W1" 'inbox)
+            (rsr/agent-attachments--attach
+             (rsr/agent-attachments--owner 'folder (plist-get f1a :id))
+             'file "file:/tmp/eq-f1a" "F1a" 'inbox)
+            (rsr/agent-attachments--attach
+             (rsr/agent-attachments--owner 'folder (plist-get f1b :id))
+             'file "file:/tmp/eq-f1b" "F1b" 'inbox)
+            (rsr/agent-attachments--attach
+             (rsr/agent-attachments--owner 'session "sid-1")
+             'file "file:/tmp/eq-s1" "S1" 'inbox)
+            (rsr/agent-attachments--attach
+             (rsr/agent-attachments--owner 'session "sid-extra")
+             'file "file:/tmp/eq-se" "SE" 'inbox)
+            (rsr/agent-attachments--attach
+             (rsr/agent-attachments--owner 'session "keel:o-lost")
+             'file "file:/tmp/eq-kl" "KL" 'inbox)
+            (let* ((entries
+                    (list (list :id "t1" :title "One"
+                                :session (list :buffer buf1 :agent-session-id "sid-1"
+                                               :agent-type "claude" :status 'needs-attention))
+                          (list :id "t2" :title "Two"
+                                :session (list :buffer buf2 :agent-session-id "sid-unfiled"
+                                               :agent-type "codex" :status 'stopped))
+                          (list :id "o-lost" :lost t :title "Lost"
+                                :session (list :buffer nil :status 'not-running
+                                               :lost t :owner-id "o-lost"))
+                          (list :id "t3" :title "Three"
+                                :session (list :buffer buf3 :agent-session-id "sid-3"
+                                               :agent-type "claude" :status 'stopped))))
+                   (by-ws (rsr/agent-sessions--entries-by-workspace entries))
+                   (rsr/agent-sessions--unread-table (rsr/agent-attachments--unread-table))
+                   (working-ids (rsr/agent-workspace--working-view))
+                   (cached-summaries nil)
+                   (sql-summaries nil)
+                   (cached-folders nil)
+                   (sql-folders nil)
+                   (cached-full nil)
+                   (sql-full nil)
+                   (cached-work nil)
+                   (sql-work nil))
+              (setq cached-summaries
+                    (mapcar (lambda (ws)
+                              (let ((id (plist-get ws :id)))
+                                (rsr/agent-sessions--workspace-summary
+                                 id (rsr/agent-sessions--folders-for-workspace id)
+                                 (gethash id by-ws) working-ids)))
+                            (rsr/agent-workspace--live))
+                    cached-folders
+                    (list (rsr/agent-sessions--folder-unread-count f1a w1)
+                          (rsr/agent-sessions--folder-unread-count f1b w1)
+                          (rsr/agent-sessions--folder-unread-count f2a w2)))
+              (cl-letf (((symbol-function 'rsr/agent-sessions--live-entries)
+                         (lambda () entries)))
+                (with-current-buffer dash-full
+                  (rsr/agent-sessions-mode)
+                  (rsr/agent-sessions--refresh)
+                  (setq cached-full (buffer-string)))
+                (with-current-buffer dash-work
+                  (rsr/agent-sessions-mode)
+                  (setq-local rsr/agent-sessions--view-filter 'working)
+                  (rsr/agent-sessions--refresh)
+                  (setq cached-work (buffer-string))))
+              (cl-letf (((symbol-function 'rsr/agent-sessions--workspace-members-cached)
+                         #'rsr/agent-workspace--members)
+                        ((symbol-function 'rsr/agent-sessions--live-entries)
+                         (lambda () entries)))
+                (setq sql-summaries
+                      (mapcar (lambda (ws)
+                                (let ((id (plist-get ws :id)))
+                                  (rsr/agent-sessions--workspace-summary
+                                   id (rsr/agent-sessions--folders-for-workspace id)
+                                   (gethash id by-ws) working-ids)))
+                              (rsr/agent-workspace--live))
+                      sql-folders
+                      (list (rsr/agent-sessions--folder-unread-count f1a w1)
+                            (rsr/agent-sessions--folder-unread-count f1b w1)
+                            (rsr/agent-sessions--folder-unread-count f2a w2)))
+                (with-current-buffer dash-full
+                  (rsr/agent-sessions--refresh)
+                  (setq sql-full (buffer-string)))
+                (with-current-buffer dash-work
+                  (rsr/agent-sessions--refresh)
+                  (setq sql-work (buffer-string))))
+              (should (equal cached-summaries sql-summaries))
+              (should (equal cached-folders sql-folders))
+              (should (equal cached-full sql-full))
+              (should (equal cached-work sql-work))
+              (should (equal '(3 1 1) cached-folders))
+              ;; `--live' returns most recently created/used first: Beta (w2), Alpha (w1).
+              (should (= 2 (plist-get (nth 0 cached-summaries) :member-count)))
+              (should (= 1 (plist-get (nth 0 cached-summaries) :unread)))
+              (should (= 3 (plist-get (nth 1 cached-summaries) :member-count)))
+              (should (= 5 (plist-get (nth 1 cached-summaries) :unread)))))
+        (mapc #'kill-buffer (list buf1 buf2 buf3 dash-full dash-work))))))
+
+(ert-deftest rsr/agent-sessions-tree-refresh-makes-no-members-or-per-group-queries ()
+  "A warm redraw makes zero `members' queries and only 4 fixed queries total."
+  (rsr/agent-sessions-test--with-temp-db
+    (let* ((w1 (rsr/agent-workspace--create "One"))
+           (w2 (rsr/agent-workspace--create "Two"))
+           (w3 (rsr/agent-workspace--create "Three"))
+           (f1 (plist-get (rsr/agent-sessions--folder-create "F1" w1) :id))
+           (f2 (plist-get (rsr/agent-sessions--folder-create "F2" w2) :id))
+           (f3 (plist-get (rsr/agent-sessions--folder-create "F3" w3) :id))
+           (buf (generate-new-buffer " *nq-term*"))
+           (dash (generate-new-buffer " *nq-dash*"))
+           (rsr/agent-sessions-icons nil)
+           (select (symbol-function 'sqlite-select))
+           entries)
+      (rsr/agent-workspace--working-view-set w1 t)
+      (rsr/agent-workspace--working-view-set w2 t)
+      (dolist (spec `((,w1 ,f1 "s1") (,w2 ,f2 "s2") (,w3 ,f3 "s3")))
+        (rsr/agent-workspace--member-set (nth 2 spec) (nth 0 spec) (nth 1 spec))
+        (push (list :id (nth 2 spec) :title (nth 2 spec)
+                    :session (list :buffer buf :agent-session-id (nth 2 spec)
+                                   :agent-type "claude" :status 'stopped))
+              entries))
+      (unwind-protect
+          (with-current-buffer dash
+            (rsr/agent-sessions-mode)
+            ;; Warm the load-once caches (`--load-folders', notes, order, states).
+            (cl-letf (((symbol-function 'rsr/agent-sessions--live-entries)
+                       (lambda () entries)))
+              (rsr/agent-sessions--refresh))
+            (dolist (filter '(nil working))
+              (setq-local rsr/agent-sessions--view-filter filter)
+              (let (queries)
+                (cl-letf (((symbol-function 'rsr/agent-sessions--live-entries)
+                           (lambda () entries))
+                          ((symbol-function 'sqlite-select)
+                           (lambda (db query &rest args)
+                             (push query queries)
+                             (apply select db query args))))
+                  (rsr/agent-sessions--refresh))
+                (should (= 4 (length queries)))
+                (should (= 1 (cl-count-if (lambda (q) (string-match-p "PRAGMA data_version" q))
+                                          queries)))
+                (should (= 0 (cl-count-if (lambda (q) (string-match-p "\\bmembers\\b" q))
+                                          queries)))
+                (should (= 0 (cl-count-if (lambda (q) (string-match-p "\\bfolders\\b" q))
+                                          queries)))
+                (should (= 1 (cl-count-if (lambda (q) (string-match-p "\\bworkspaces\\b" q))
+                                          queries)))
+                (should (= 1 (cl-count-if (lambda (q) (string-match-p "\\bworking_view\\b" q))
+                                          queries)))
+                (should (= 1 (cl-count-if (lambda (q) (string-match-p "\\battachments\\b" q))
+                                          queries)))))
+            (let (summary-queries)
+              (cl-letf (((symbol-function 'rsr/agent-sessions--live-entries)
+                         (lambda () entries))
+                        ((symbol-function 'sqlite-select)
+                         (lambda (db query &rest args)
+                           (push query summary-queries)
+                           (apply select db query args))))
+                (rsr/agent-sessions--workspace-summaries (rsr/agent-workspace--live)))
+              (should (= 0 (cl-count-if (lambda (q) (string-match-p "\\bmembers\\b" q))
+                                        summary-queries)))))
+        (mapc #'kill-buffer (list buf dash))))))
+
+(ert-deftest rsr/agent-sessions-tree-sees-other-connection-writes ()
+  "A redraw notices commits from another SQLite connection via `data_version',
+and reopening or reloading resets the per-handle version."
+  (rsr/agent-sessions-test--with-temp-db
+    (let* ((w1 (rsr/agent-workspace--create "Alpha"))
+           (w2 (rsr/agent-workspace--create "Beta"))
+           (f1 (plist-get (rsr/agent-sessions--folder-create "Tasks" w1) :id))
+           (buf1 (generate-new-buffer " *dv-1*"))
+           (buf2 (generate-new-buffer " *dv-2*"))
+           (dash (generate-new-buffer " *dv-dash*"))
+           (rsr/agent-sessions-icons nil)
+           (rsr/agent-sessions--notes nil)
+           (rsr/agent-sessions--states nil)
+           (entries (list (list :id "t1" :title "One"
+                                :session (list :buffer buf1 :agent-session-id "sid-1"
+                                               :agent-type "claude" :status 'stopped))
+                          (list :id "t2" :title "Two"
+                                :session (list :buffer buf2 :agent-session-id "sid-2"
+                                               :agent-type "claude" :status 'stopped)))))
+      (rsr/agent-workspace--member-set "sid-1" w1 f1)
+      (rsr/agent-attachments--attach
+       (rsr/agent-attachments--owner 'session "sid-1") 'file "file:/tmp/dv-1" "D1" 'inbox)
+      (let ((db2 (sqlite-open rsr/agent-sessions-db-file)))
+        (unwind-protect
+            (progn
+              (sqlite-execute db2 "PRAGMA busy_timeout=3000")
+              (with-current-buffer dash
+                (rsr/agent-sessions-mode)
+                (cl-letf (((symbol-function 'rsr/agent-sessions--live-entries)
+                           (lambda () entries)))
+                  ;; First redraw warms caches on handle 1.
+                  (rsr/agent-sessions--refresh)
+                  (should (string-match-p "Alpha ✉1" (buffer-string)))
+                  (should (string-match-p "Tasks (1) ✉1" (buffer-string)))
+                  (should (string-match-p "no workspace: Two" (buffer-string)))
+                  ;; Second connection commits a member write, inbox item, and note for sid-2.
+                  (with-sqlite-transaction db2
+                    (sqlite-execute db2 "INSERT INTO members VALUES (?, ?, ?, ?)"
+                                    (list "sid-2" w1 f1 "100"))
+                    (sqlite-execute db2
+                                    "INSERT INTO attachments
+                                       (owner_kind, owner_key, workspace_id, kind, target, label,
+                                        category, attached_at, updated_at)
+                                     VALUES ('session', 'sid-2', ?, 'file', 'file:/tmp/dv-2',
+                                             'D2', 'inbox', '100', '100')"
+                                    (list w1))
+                    (sqlite-execute db2 "INSERT INTO notes VALUES ('session', 'sid-2', 'From B', 100)"))
+                  ;; Next redraw of connection 1 detects the data_version change.
+                  (rsr/agent-sessions--refresh)
+                  (should (string-match-p "Alpha ✉2" (buffer-string)))
+                  (should (string-match-p "Tasks (2) ✉2" (buffer-string)))
+                  (should (string-match-p "From B" (buffer-string)))
+                  (should-not (string-match-p "no workspace:" (buffer-string)))
+                  ;; Reopening the handle starts fresh: close db1, write from db2, reopen.
+                  (sqlite-close rsr/agent-sessions--db)
+                  (setq rsr/agent-sessions--db nil)
+                  (with-sqlite-transaction db2
+                    (sqlite-execute db2 "UPDATE members SET workspace_id = ?, folder_id = NULL WHERE key = ?"
+                                    (list w2 "sid-2")))
+                  (rsr/agent-sessions--refresh)
+                  (should (string-match-p "Alpha ✉1" (buffer-string)))
+                  (should (string-match-p "Tasks (1) ✉1" (buffer-string)))
+                  (should (string-match-p "Beta ✉1" (buffer-string)))
+                  ;; Reloading drops caches and resets tracking for the open handle.
+                  (let ((seen-before rsr/agent-sessions--db-data-version))
+                    (rsr/agent-sessions--db-reload)
+                    (should-not rsr/agent-sessions--folders-loaded-p)
+                    (should-not rsr/agent-sessions--notes)
+                    (should-not rsr/agent-sessions--order)
+                    (should (eq (car seen-before) (car rsr/agent-sessions--db-data-version))))
+                  (with-sqlite-transaction db2
+                    (sqlite-execute db2 "UPDATE members SET workspace_id = ?, folder_id = ? WHERE key = ?"
+                                    (list w1 f1 "sid-2")))
+                  (rsr/agent-sessions--refresh)
+                  (should (string-match-p "Alpha ✉2" (buffer-string)))
+                  (should (string-match-p "Tasks (2) ✉2" (buffer-string))))))
+          (sqlite-close db2)
+          (mapc #'kill-buffer (list buf1 buf2 dash)))))))
 
 (ert-deftest rsr/agent-sessions-tree-says-when-a-terminal-has-no-workspace ()
   "A live terminal with no member row is named in the buffer, and no row is written."
@@ -2017,6 +2299,316 @@ Emacs 29 names the prompt builder `project--keymap-prompt'; 30 renamed it
                                                  (rsr/agent-sessions--icon 'workspace)))
                          :family)))))
 
+;;; The dashboard's order, from data
+
+(defmacro rsr/agent-sessions-test--with-ordered-dashboard (&rest body)
+  "Run BODY over two workspaces whose terminals have every ordering input.
+Binds `dashboard' (a rendered full dashboard in its own buffer, not shown),
+`ids' (the session ids in creation order, newest first in the buffer
+creation) and `entries'.  Workspace 1 has an older and a newer terminal, a
+folder holding one, and a terminal branched from the older; workspace 2 has
+one."
+  (declare (indent 0) (debug t))
+  `(rsr/agent-sessions-test--with-temp-db
+     (let* ((root1 (make-temp-file "order-repo1-" t))
+            (root2 (make-temp-file "order-repo2-" t))
+            (dashboard (generate-new-buffer " *order-dashboard*"))
+            (rsr/agent-sessions-buffer-name (buffer-name dashboard))
+            (rsr/agent-sessions-icons nil)
+            (rsr/agent-sessions--states nil)
+            (rsr/agent-sessions--notes nil)
+            (bufs nil)
+            (make (lambda (id root created &optional parent)
+                    (let ((buf (generate-new-buffer (format " *order-%s*" id))))
+                      (with-current-buffer buf
+                        (setq-local rsr/agent-session--created-at created))
+                      (push buf bufs)
+                      (list :id id :title id
+                            :session (list :buffer buf :agent-session-id id
+                                           :agent-type "claude" :status 'stopped
+                                           :repo "repo" :repo-root root
+                                           :worktree "repo" :worktree-name "repo"
+                                           :branch "main" :worktree-path root
+                                           :branched-from (and parent (cons parent "p")))))))
+            (entries nil))
+       (unwind-protect
+           (progn
+             (setq entries
+                   (list (funcall make "w1-new" root1 '(2 0 0 0))
+                         (funcall make "w1-old" root1 '(1 0 0 0))
+                         (funcall make "w1-fold" root1 '(3 0 0 0))
+                         (funcall make "w1-child" root1 '(4 0 0 0) "w1-old")
+                         (funcall make "w2-one" root2 '(5 0 0 0))))
+             (let* ((ws1 (rsr/agent-workspace--for-home root1))
+                    (ws2 (rsr/agent-workspace--for-home root2))
+                    (folder (rsr/agent-sessions--folder-create "F" ws1)))
+               (dolist (id '("w1-new" "w1-old" "w1-fold" "w1-child"))
+                 (rsr/agent-workspace--member-set id ws1))
+               (rsr/agent-workspace--member-set "w2-one" ws2)
+               (rsr/agent-sessions--folder-set
+                (plist-get (nth 2 entries) :session) (plist-get folder :id)))
+             (with-current-buffer dashboard (rsr/agent-sessions-mode))
+             (cl-letf (((symbol-function 'rsr/agent-sessions--live-entries)
+                        (lambda () (copy-sequence entries))))
+               ,@body))
+         (mapc #'kill-buffer (cons dashboard bufs))
+         (delete-directory root1 t)
+         (delete-directory root2 t)))))
+
+(defun rsr/agent-sessions-test--rendered-ids (dashboard)
+  "The session ids of DASHBOARD's rows, drawn again, in buffer order."
+  (with-current-buffer dashboard
+    (rsr/agent-sessions--refresh)
+    (mapcar #'cdr (rsr/agent-sessions--row-locations))))
+
+(ert-deftest rsr/agent-sessions-display-order-equals-the-rendered-rows ()
+  "The order read from data is the order the dashboard draws, in each rule."
+  (rsr/agent-sessions-test--with-ordered-dashboard
+    (let ((order (lambda () (mapcar (lambda (e) (plist-get e :id))
+                                    (rsr/agent-sessions--display-order)))))
+      ;; Creation time, a branch under its parent, the folder after the
+      ;; folderless rows.
+      (should (equal (funcall order) (rsr/agent-sessions-test--rendered-ids dashboard)))
+      (should (equal (funcall order)
+                     '("w2-one" "w1-old" "w1-child" "w1-new" "w1-fold")))
+      ;; A manual order in the workspace's own rows.
+      (let ((ws1 (rsr/agent-workspace--for-home root1)))
+        (puthash (rsr/agent-sessions--sessions-scope (format "%s" ws1) "")
+                 (list (buffer-name (plist-get (plist-get (nth 0 entries) :session) :buffer))
+                       (buffer-name (plist-get (plist-get (nth 1 entries) :session) :buffer)))
+                 (rsr/agent-sessions--order-table)))
+      (should (equal (funcall order) '("w2-one" "w1-new" "w1-old" "w1-child" "w1-fold")))
+      (should (equal (funcall order) (rsr/agent-sessions-test--rendered-ids dashboard)))
+      ;; A manual order of the workspaces.
+      (puthash rsr/agent-sessions--workspaces-scope
+               (list (rsr/agent-sessions--workspace-key
+                      (rsr/agent-workspace--get (rsr/agent-workspace--for-home root1))))
+               (rsr/agent-sessions--order-table))
+      (should (equal (funcall order) '("w1-new" "w1-old" "w1-child" "w1-fold" "w2-one")))
+      (should (equal (funcall order) (rsr/agent-sessions-test--rendered-ids dashboard))))))
+
+(ert-deftest rsr/agent-sessions-display-order-needs-no-dashboard-buffer ()
+  "With no dashboard buffer at all the order still comes out."
+  (rsr/agent-sessions-test--with-ordered-dashboard
+    (kill-buffer dashboard)
+    (should (equal (mapcar (lambda (e) (plist-get e :id))
+                           (rsr/agent-sessions--display-order))
+                   '("w2-one" "w1-old" "w1-child" "w1-new" "w1-fold")))))
+
+;;; Hidden dashboards are not drawn
+
+(defmacro rsr/agent-sessions-test--with-two-dashboards (&rest body)
+  "Run BODY with the full dashboard `dashboard' shown and `working' hidden.
+Both are drawn once.  `draws' collects the name of every buffer drawn after
+that, newest first; `other' is a scratch buffer to switch windows to."
+  (declare (indent 0) (debug t))
+  `(rsr/agent-sessions-test--with-ordered-dashboard
+     (let* ((working (generate-new-buffer " *order-working*"))
+            (other (generate-new-buffer " *order-other*"))
+            (rsr/agent-sessions-working-view-buffer-name (buffer-name working))
+            (draws nil)
+            (real (symbol-function 'rsr/agent-sessions--refresh)))
+       (unwind-protect
+           (save-window-excursion
+             (delete-other-windows)
+             (with-current-buffer working
+               (rsr/agent-sessions-mode)
+               (setq rsr/agent-sessions--view-filter 'working))
+             (switch-to-buffer dashboard)
+             (dolist (buf (list dashboard working))
+               (with-current-buffer buf (funcall real)))
+             (cl-letf (((symbol-function 'rsr/agent-sessions--refresh)
+                        (lambda () (push (buffer-name) draws) (funcall real))))
+               ,@body))
+         (kill-buffer working)
+         (kill-buffer other)))))
+
+(ert-deftest rsr/agent-sessions-hidden-dashboard-is-marked-dirty-not-drawn ()
+  "A redraw reaches the shown dashboard; the hidden one waits, marked dirty."
+  (rsr/agent-sessions-test--with-two-dashboards
+    (rsr/agent-sessions--refresh-if-visible)
+    (should (equal draws (list (buffer-name dashboard))))
+    (should-not (buffer-local-value 'rsr/agent-sessions--dirty dashboard))
+    (should (buffer-local-value 'rsr/agent-sessions--dirty working))
+    ;; Again: the visible one is drawn every time, the hidden one not at all.
+    (setq draws nil)
+    (rsr/agent-sessions--refresh-if-visible)
+    (rsr/agent-sessions--refresh-if-visible)
+    (should (equal draws (list (buffer-name dashboard) (buffer-name dashboard))))
+    ;; With both shown, both are drawn and neither is dirty.
+    (set-window-buffer (split-window-right) working)
+    (setq draws nil)
+    (rsr/agent-sessions--refresh-if-visible)
+    (should (equal (sort draws #'string<)
+                   (sort (list (buffer-name dashboard) (buffer-name working)) #'string<)))
+    (should-not (buffer-local-value 'rsr/agent-sessions--dirty working))))
+
+(ert-deftest rsr/agent-sessions-refresh-all-leaves-the-hidden-one-dirty ()
+  "A command ending in `--refresh-all' draws its buffer and queues the hidden one."
+  (rsr/agent-sessions-test--with-two-dashboards
+    (with-current-buffer dashboard (rsr/agent-sessions--refresh-all))
+    (should (equal draws (list (buffer-name dashboard))))
+    (should (buffer-local-value 'rsr/agent-sessions--dirty working))
+    ;; Showing it draws it first, once.
+    (setq draws nil)
+    (set-window-buffer (selected-window) working)
+    (rsr/agent-sessions--redraw-dirty)
+    (should (equal draws (list (buffer-name working))))
+    (rsr/agent-sessions--redraw-dirty)
+    (should (= 1 (length draws)))))
+
+(ert-deftest rsr/agent-sessions-dirty-dashboard-is-drawn-once-when-shown ()
+  "However a dirty dashboard comes into a window, it is drawn once, then left."
+  (dolist (path '(set-window-buffer switch-to-buffer winner restore-configuration
+                  open-buffer toggle-view))
+    (rsr/agent-sessions-test--with-two-dashboards
+      (let ((rsr/agent-sessions-display-side nil)
+            (wc nil))
+        (cl-letf (((symbol-function 'pop-to-buffer)
+                   (lambda (buf &rest _) (set-window-buffer (selected-window) buf)))
+                  ((symbol-function 'display-buffer-in-side-window) #'ignore))
+          (rsr/agent-sessions--refresh-if-visible)
+          (should (buffer-local-value 'rsr/agent-sessions--dirty working))
+          (setq draws nil)
+          (pcase path
+            ('set-window-buffer (set-window-buffer (selected-window) working))
+            ('switch-to-buffer (switch-to-buffer working))
+            ('winner
+             ;; The window held `working' before it was hidden; undo goes back.
+             (set-window-buffer (selected-window) working)
+             (setq wc (current-window-configuration))
+             (set-window-buffer (selected-window) dashboard)
+             (rsr/agent-sessions--refresh-if-visible)
+             (setq draws nil)
+             (set-window-configuration wc))
+            ('restore-configuration
+             (set-window-buffer (split-window-right) working)
+             (setq wc (current-window-configuration))
+             (delete-other-windows)
+             (rsr/agent-sessions--refresh-if-visible)
+             (setq draws nil)
+             (set-window-configuration wc))
+            ('open-buffer
+             (rsr/agent-sessions--open-buffer (buffer-name working) 'working))
+            ('toggle-view
+             (with-current-buffer dashboard (rsr/agent-sessions-toggle-dashboard-view))))
+          ;; What the hooks do at the next redisplay, run twice to show it is once.
+          (rsr/agent-sessions--redraw-dirty)
+          (rsr/agent-sessions--redraw-dirty)
+          (should (equal (list path draws)
+                         (list path (list (buffer-name working)))))
+          (should-not (buffer-local-value 'rsr/agent-sessions--dirty working)))))))
+
+(ert-deftest rsr/agent-sessions-dirty-redraw-is-hooked-to-window-changes ()
+  "The redraw of a dirty dashboard is on both window hooks, and costs nothing clean."
+  ;; Installed when agent-sessions.el loads, so a reload gets them too.
+  (dolist (hook '(window-buffer-change-functions window-configuration-change-hook))
+    (should (memq #'rsr/agent-sessions--redraw-dirty (symbol-value hook))))
+  (rsr/agent-sessions-test--with-two-dashboards
+    (setq draws nil)
+    (rsr/agent-sessions--redraw-dirty)
+    (set-window-buffer (selected-window) working)
+    (rsr/agent-sessions--redraw-dirty)
+    (should-not draws)))
+
+(ert-deftest rsr/agent-sessions-redraw-dirty-reports-errors-under-debug ()
+  "A failing redraw from the redisplay hook is reported even with `debug-on-error'."
+  (rsr/agent-sessions-test--with-two-dashboards
+    (rsr/agent-sessions--refresh-if-visible)
+    (rsr/agent-sessions--refresh-if-visible)
+    (with-current-buffer working (setq rsr/agent-sessions--dirty t))
+    (set-window-buffer (selected-window) working)
+    (let ((debug-on-error t) (messages nil))
+      (cl-letf (((symbol-function 'rsr/agent-sessions--refresh)
+                 (lambda (&rest _) (error "database is locked")))
+                ((symbol-function 'message)
+                 (lambda (&rest args) (push (apply #'format args) messages))))
+        (rsr/agent-sessions--redraw-dirty))
+      (should (seq-some (lambda (m) (string-match-p "database is locked" m)) messages)))))
+
+(ert-deftest rsr/agent-sessions-row-readers-are-right-while-hidden ()
+  "Readers of the rendered rows redraw a stale hidden buffer before reading."
+  (rsr/agent-sessions-test--with-two-dashboards
+    (rsr/agent-sessions--refresh-if-visible)
+    ;; New data arrives while `working' is hidden and dirty.
+    (let ((added (list :id "w2-late" :title "w2-late"
+                       :session (list :buffer (car (last (buffer-list)))
+                                      :agent-session-id "w2-late" :agent-type "claude"
+                                      :status 'running :repo "repo"
+                                      :repo-root root2 :worktree "repo"
+                                      :worktree-name "repo" :branch "main"
+                                      :worktree-path root2))))
+      (push added entries)
+      (rsr/agent-workspace--member-set "w2-late" (rsr/agent-workspace--for-home root2))
+      (rsr/agent-workspace--working-view-set (rsr/agent-workspace--for-home root2) t)
+      (rsr/agent-sessions--refresh-if-visible)
+      (should (buffer-local-value 'rsr/agent-sessions--dirty working))
+      ;; `goto-session-id' (keel and `emacs-agent' acceptance helpers use it).
+      (with-current-buffer working
+        (should (rsr/agent-sessions--goto-session-id "w2-late"))
+        (should-not rsr/agent-sessions--dirty)
+        (should (eq 'running (cdr (assq (line-beginning-position)
+                                        (rsr/agent-sessions--rows))))))
+      ;; `N' / `P': the rows are those of a fresh draw.
+      (push added entries)
+      (setq entries (delete-dups entries))
+      (rsr/agent-sessions--refresh-if-visible)
+      (should (buffer-local-value 'rsr/agent-sessions--dirty working))
+      (with-current-buffer working
+        (goto-char (point-min))
+        (rsr/agent-sessions-next)
+        (should-not rsr/agent-sessions--dirty)
+        (should (assq (line-beginning-position) (rsr/agent-sessions--rows)))))))
+
+(ert-deftest rsr/agent-sessions-goto-terminal-row-waits-for-a-hidden-dashboard ()
+  "`+' leaves point on the new row of a shown dashboard now, of a hidden one on its draw."
+  (rsr/agent-sessions-test--with-two-dashboards
+    (let ((late (generate-new-buffer " *order-late*")))
+      (unwind-protect
+          (progn
+            (with-current-buffer late (setq-local rsr/agent-session-id "w1-late"))
+            (push (list :id "w1-late" :title "w1-late"
+                        :session (list :buffer late :agent-session-id "w1-late"
+                                       :agent-type "claude" :status 'stopped
+                                       :repo "repo" :repo-root root1 :worktree "repo"
+                                       :worktree-name "repo" :branch "main"
+                                       :worktree-path root1))
+                  entries)
+            (rsr/agent-workspace--member-set "w1-late" (rsr/agent-workspace--for-home root1))
+            (rsr/agent-workspace--working-view-set (rsr/agent-workspace--for-home root1) t)
+            (rsr/agent-sessions--refresh-if-visible)
+            (setq draws nil)
+            (rsr/agent-sessions--goto-terminal-row late)
+            (should-not draws)
+            (with-current-buffer dashboard
+              (should (equal "w1-late"
+                             (cdr (seq-find (lambda (r) (= (car r) (point)))
+                                            (rsr/agent-sessions--row-locations))))))
+            (should (equal "w1-late" (buffer-local-value 'rsr/agent-sessions--pending-goto working)))
+            (set-window-buffer (selected-window) working)
+            (rsr/agent-sessions--redraw-dirty)
+            (with-current-buffer working
+              (should-not rsr/agent-sessions--pending-goto)
+              (should (equal "w1-late"
+                             (cdr (seq-find (lambda (r) (= (car r) (point)))
+                                            (rsr/agent-sessions--row-locations)))))))
+        (kill-buffer late)))))
+
+(ert-deftest rsr/agent-sessions-on-screen-mark-skips-a-hidden-dashboard ()
+  "The mark is put on shown dashboards only, and on a hidden one when it is shown."
+  (rsr/agent-sessions-test--with-two-dashboards
+    (let ((marked nil))
+      (cl-letf (((symbol-function 'rsr/agent-sessions--mark-on-screen)
+                 (lambda (buf) (push buf marked))))
+        (rsr/agent-sessions--mark-on-screen-now)
+        (should (equal marked (list dashboard)))
+        (setq marked nil)
+        (set-window-buffer (split-window-right) working)
+        (rsr/agent-sessions--mark-on-screen-now)
+        (should (equal (sort (mapcar #'buffer-name marked) #'string<)
+                       (sort (list (buffer-name dashboard) (buffer-name working))
+                             #'string<)))))))
+
 ;;; Which agent is on screen beside the dashboard
 
 (defmacro rsr/agent-sessions-test--with-on-screen (&rest body)
@@ -2157,6 +2749,7 @@ The glyph stays on the heading alone."
             (set-window-buffer (next-window) a)
             (with-current-buffer working (rsr/agent-sessions--refresh))
             (set-window-buffer (next-window) b)
+            (set-window-buffer (split-window-below) working)
             (let (pending)
               (cl-letf (((symbol-function 'run-at-time)
                          (lambda (_time _repeat fn &rest args)
@@ -2423,6 +3016,8 @@ Each payload is camelCase with no event name, as agy sends it."
                       ((symbol-function 'rsr/agent-orchestration--hydrate) #'ignore)
                       ((symbol-function 'rsr/agent-orchestration-deliver) #'ignore)
                       ((symbol-function 'rsr/agent-sessions--refresh-if-visible)
+                       #'ignore)
+                      ((symbol-function 'rsr/agent-sessions--schedule-hook-refresh)
                        #'ignore))
               (dolist (event events)
                 (let* ((process-environment
@@ -2641,6 +3236,7 @@ Each payload is camelCase with no event name, as agy sends it."
                   (work (get-buffer "*agent-sessions: working*")))
               (should (buffer-live-p full))
               (should (buffer-live-p work))
+              (rsr/agent-sessions-test--show full work)
               (with-current-buffer work
                 (should (eq rsr/agent-sessions--view-filter 'working))
                 (should (string-match-p "^V" (buffer-string)))
@@ -2683,6 +3279,8 @@ Each payload is camelCase with no event name, as agy sends it."
                      (lambda () (list ev))))
             (rsr/agent-sessions-list)
             (rsr/agent-sessions-working-view)
+            (rsr/agent-sessions-test--show (get-buffer rsr/agent-sessions-buffer-name)
+                                        (get-buffer "*agent-sessions: working*"))
             (with-current-buffer "*agent-sessions: working*"
               (goto-char (point-min))
               (rsr/agent-sessions-toggle-working-view)
@@ -2706,7 +3304,6 @@ Each payload is camelCase with no event name, as agy sends it."
            (key #'rsr/agent-sessions--workspace-key)
            (rsr/agent-sessions-display-side nil)
            (rsr/agent-sessions-icons nil)
-           (rsr/agent-sessions-sort-by-activity nil)
            (rsr/agent-sessions (make-hash-table :test 'equal)))
       (rsr/agent-workspace--working-view-set a t)
       (rsr/agent-workspace--working-view-set c t)
@@ -2745,11 +3342,10 @@ Each payload is camelCase with no event name, as agy sends it."
                           :status 'stopped))
            (full (get-buffer-create rsr/agent-sessions-buffer-name))
            (working (get-buffer-create rsr/agent-sessions-working-view-buffer-name))
-           (rsr/agent-sessions-sort-by-activity nil)
-           (rsr/agent-sessions-sort-by-attention t)
            (refreshed nil))
       (dolist (b (list full working))
         (with-current-buffer b (rsr/agent-sessions-mode)))
+      (rsr/agent-sessions-test--show full working)
       (unwind-protect
           (cl-letf (((symbol-function 'rsr/agent-sessions--refresh)
                      (lambda () (push (buffer-name) refreshed)))
@@ -2758,9 +3354,7 @@ Each payload is camelCase with no event name, as agy sends it."
                     ((symbol-function 'read-string) (lambda (&rest _) "New title"))
                     ((symbol-function 'rsr/agent-sessions--log-title) #'ignore)
                     ((symbol-function 'message) #'ignore))
-            (dolist (command '(rsr/agent-sessions-toggle-sort
-                               rsr/agent-sessions-toggle-attention-sort
-                               rsr/agent-sessions-edit-title
+            (dolist (command '(rsr/agent-sessions-edit-title
                                rsr/agent-sessions-cycle-state
                                rsr/agent-sessions-mark-unread
                                rsr/agent-sessions-clear-manual-order))
@@ -2802,6 +3396,8 @@ Each payload is camelCase with no event name, as agy sends it."
                     ((symbol-function 'rsr/agent-sessions--live-entries) #'ignore))
             (rsr/agent-sessions-list)
             (rsr/agent-sessions-working-view)
+            (rsr/agent-sessions-test--show (get-buffer rsr/agent-sessions-buffer-name)
+                                        (get-buffer "*agent-sessions: working*"))
             (with-current-buffer rsr/agent-sessions-working-view-buffer-name
               (should-not (string-match-p "^Focus" (buffer-string))))
             (with-current-buffer rsr/agent-sessions-buffer-name
@@ -2880,6 +3476,8 @@ Each payload is camelCase with no event name, as agy sends it."
                                    entries))))
             (rsr/agent-sessions-list)
             (rsr/agent-sessions-working-view)
+            (rsr/agent-sessions-test--show (get-buffer rsr/agent-sessions-buffer-name)
+                                        (get-buffer "*agent-sessions: working*"))
             (with-current-buffer "*agent-sessions: working*"
               (goto-char (point-min))
               (search-forward "KillMe")
@@ -2926,8 +3524,7 @@ Each payload is camelCase with no event name, as agy sends it."
                (rsr/agent-sessions--order-table))
       (unwind-protect
           (cl-letf (((symbol-function 'rsr/agent-sessions--live-entries) (lambda () entries)))
-            (let* ((rsr/agent-sessions-sort-by-activity nil)
-                   (nodes (rsr/agent-sessions--build-tree entries))
+            (let* ((nodes (rsr/agent-sessions--build-tree entries))
                    (visible (rsr/agent-sessions--visible-nodes nodes t))
                    (ordered (rsr/agent-sessions--ordered-folder-entries
                              (list :id f1 :name "ui")
@@ -3592,6 +4189,591 @@ its label, and reports `retyped', which is neither a new row nor a repeat."
           (setq-local kill-buffer-query-functions nil))
         (let ((kill-buffer-query-functions nil))
           (kill-buffer buf))))))
+
+(defun rsr/agent-sessions-test--count-repo-reads (repo fn)
+  "Call FN while counting `file-truename' and HEAD/.git/config reads for REPO.
+Returns (TRUENAME-COUNT HEAD-COUNT CONFIG-COUNT)."
+  (let ((truename-calls 0)
+        (head-reads 0)
+        (config-reads 0)
+        (in-truename nil)
+        (prefix (directory-file-name repo))
+        (orig-truename (symbol-function 'file-truename))
+        (orig-insert (symbol-function 'insert-file-contents)))
+    (cl-letf (((symbol-function 'file-truename)
+               (lambda (filename &rest args)
+                 (if in-truename
+                     (apply orig-truename filename args)
+                   (unwind-protect
+                       (progn
+                         (setq in-truename t)
+                         (when (string-prefix-p prefix (directory-file-name filename))
+                           (cl-incf truename-calls))
+                         (apply orig-truename filename args))
+                     (setq in-truename nil)))))
+              ((symbol-function 'insert-file-contents)
+               (lambda (filename &rest args)
+                 (cond
+                  ((string-suffix-p "/HEAD" filename)
+                   (cl-incf head-reads))
+                  ((string-suffix-p "/.git/config" filename)
+                   (cl-incf config-reads)))
+                 (apply orig-insert filename args))))
+      (funcall fn))
+    (list truename-calls head-reads config-reads)))
+
+(ert-deftest rsr/agent-sessions-file-memo-contract ()
+  "Per-redraw memo caches within a binder, isolates tags, nests, and cleans up."
+  (should-not rsr/agent-sessions--file-memo)
+  (rsr/agent-sessions-test--with-git-repo repo
+    (let ((expected-canon (file-name-as-directory (file-truename repo))))
+      ;; Unbound: behaves as before and re-runs underlying work each call.
+      (let ((counts (rsr/agent-sessions-test--count-repo-reads
+                     repo
+                     (lambda ()
+                       (dotimes (_ 2)
+                         (should (equal (rsr/agent-sessions--canonical-path repo)
+                                        expected-canon))
+                         (should (equal (rsr/agent-sessions--head-branch repo) "main"))
+                         (should-not (rsr/agent-sessions--recorded-repo-name repo)))))))
+        (should (equal counts '(2 2 2))))
+      ;; Bound: each tag+argument computes once (even when the cached value is nil),
+      ;; tags do not collide on the same path, and nested binders reuse the outer table.
+      (let ((counts (rsr/agent-sessions-test--count-repo-reads
+                     repo
+                     (lambda ()
+                       (rsr/agent-sessions--with-file-memo
+                         (let ((outer rsr/agent-sessions--file-memo))
+                           (should (hash-table-p outer))
+                           (should (equal (rsr/agent-sessions--canonical-path repo)
+                                          expected-canon))
+                           (should (equal (rsr/agent-sessions--canonical-path repo)
+                                          expected-canon))
+                           (should (equal (rsr/agent-sessions--head-branch repo) "main"))
+                           (should (equal (rsr/agent-sessions--head-branch repo) "main"))
+                           (should-not (rsr/agent-sessions--recorded-repo-name repo))
+                           (should-not (rsr/agent-sessions--recorded-repo-name repo))
+                           (rsr/agent-sessions--with-file-memo
+                             (should (eq rsr/agent-sessions--file-memo outer))
+                             (should (equal (rsr/agent-sessions--head-branch repo) "main")))
+                           (should (eq rsr/agent-sessions--file-memo outer))))))))
+        (should (equal counts '(1 1 1)))))
+    (should-not rsr/agent-sessions--file-memo)
+    ;; Error inside the binder restores nil.
+    (should-error
+     (rsr/agent-sessions--with-file-memo
+       (should rsr/agent-sessions--file-memo)
+       (error "memo boom")))
+    (should-not rsr/agent-sessions--file-memo)))
+
+(ert-deftest rsr/agent-sessions-refresh-and-picker-use-file-memo ()
+  "Render and picker memoize file reads per call, reread on next render, and unwind."
+  (should-not rsr/agent-sessions--file-memo)
+  (rsr/agent-sessions-test--with-temp-db
+    (rsr/agent-sessions-test--with-git-repo repo
+      (let* ((other-home (file-name-as-directory (make-temp-file "memo-home-" t)))
+             (ws (rsr/agent-workspace--create "MemoWS" other-home))
+             (folder (plist-get (rsr/agent-sessions--folder-create "Work" ws) :id))
+             (buf1 (generate-new-buffer " *memo-s1*"))
+             (buf2 (generate-new-buffer " *memo-s2*"))
+             (dashboard (generate-new-buffer " *memo-dash*"))
+             (rsr/agent-session-id->buffer (make-hash-table :test 'equal))
+             (rsr/agent-sessions (make-hash-table :test 'equal))
+             (rsr/agent-sessions-icons nil)
+             (rsr/agent-sessions-worktree-label 'branch))
+        (unwind-protect
+            (progn
+              (with-temp-file (expand-file-name ".git/config" repo)
+                (insert "[agent-sessions]\n\trepo-name = DemoRepo\n"))
+              (dolist (pair (list (cons "t1" buf1) (cons "t2" buf2)))
+                (let ((id (car pair))
+                      (buf (cdr pair))
+                      (sid (concat "sid-" (car pair))))
+                  (with-current-buffer buf
+                    (setq default-directory repo)
+                    (setq-local rsr/agent-session-id id)
+                    (setq-local rsr/agent-session-title (concat "Agent " id)))
+                  (puthash id buf rsr/agent-session-id->buffer)
+                  (puthash id (list :buffer buf :agent-type "claude"
+                                    :agent-session-id sid :status 'stopped
+                                    :worktree-path repo :repo-root repo
+                                    :repo "DemoRepo" :worktree "wt" :branch "main")
+                           rsr/agent-sessions)
+                  (rsr/agent-workspace--member-set sid ws folder)))
+              (cl-letf (((symbol-function 'rsr/agent-sessions--foreground-command) #'ignore)
+                        ((symbol-function 'rsr/agent-session--repo-info)
+                         (lambda (_)
+                           (list :repo "DemoRepo" :repo-root repo
+                                 :worktree "wt" :worktree-path repo :branch "main"))))
+                ;; 1. Within one render, each repo file lookup runs once.
+                (let ((counts
+                       (rsr/agent-sessions-test--count-repo-reads
+                        repo
+                        (lambda ()
+                          (with-current-buffer dashboard
+                            (rsr/agent-sessions-mode)
+                            (rsr/agent-sessions--refresh))))))
+                  (should (equal counts '(1 1 1)))
+                  (should-not rsr/agent-sessions--file-memo)
+                  (with-current-buffer dashboard
+                    (should (string-match-p "@DemoRepo:main" (buffer-string)))))
+                ;; 2. Changing HEAD and git config between renders is visible immediately on the next render.
+                (with-temp-file (expand-file-name ".git/HEAD" repo)
+                  (insert "ref: refs/heads/next-branch\n"))
+                (with-temp-file (expand-file-name ".git/config" repo)
+                  (insert "[agent-sessions]\n\trepo-name = NextRepo\n"))
+                (let ((counts
+                       (rsr/agent-sessions-test--count-repo-reads
+                        repo
+                        (lambda ()
+                          (with-current-buffer dashboard
+                            (rsr/agent-sessions--refresh))))))
+                  (should (equal counts '(1 1 1)))
+                  (should-not rsr/agent-sessions--file-memo)
+                  (with-current-buffer dashboard
+                    (should (string-match-p "@NextRepo:next-branch" (buffer-string)))))
+                ;; 3. Error inside `--refresh' still leaves the memo unbound.
+                (cl-letf (((symbol-function 'rsr/agent-sessions--build-tree)
+                           (lambda (&rest _) (error "render failure"))))
+                  (with-current-buffer dashboard
+                    (should-error (rsr/agent-sessions--refresh)))
+                  (should-not rsr/agent-sessions--file-memo))
+                ;; 4. `--picker-entries' binds and reuses the memo for its duration.
+                (let (picker-memo
+                      (orig-build-tree (symbol-function 'rsr/agent-sessions--build-tree)))
+                  (cl-letf (((symbol-function 'rsr/agent-sessions--build-tree)
+                             (lambda (entries)
+                               (setq picker-memo rsr/agent-sessions--file-memo)
+                               (funcall orig-build-tree entries))))
+                    (let ((counts
+                           (rsr/agent-sessions-test--count-repo-reads
+                            repo
+                            (lambda ()
+                              (should (= 2 (length (rsr/agent-sessions--picker-entries))))))))
+                      (should (hash-table-p picker-memo))
+                      (should (equal counts '(1 1 1)))
+                      (should-not rsr/agent-sessions--file-memo)))
+                  (cl-letf (((symbol-function 'rsr/agent-sessions--build-tree)
+                             (lambda (&rest _) (error "picker failure"))))
+                    (should-error (rsr/agent-sessions--picker-entries))
+                    (should-not rsr/agent-sessions--file-memo)))))
+          (mapc #'kill-buffer (list buf1 buf2 dashboard))
+          (delete-directory other-home t))))))
+
+(defun rsr/agent-hook-test--notify-event (id event &optional sid dir)
+  "Send hook EVENT for terminal ID with optional agent SID and CWD DIR."
+  (let ((file (make-temp-file "agent-hook-debounce-")))
+    (with-temp-file file
+      (insert (json-serialize
+               (let ((payload (make-hash-table :test 'equal)))
+                 (puthash "hook_event_name" event payload)
+                 (puthash "session_id" (or sid "sid-debounce") payload)
+                 (when dir (puthash "cwd" dir payload))
+                 payload))))
+    (rsr/agent-hook-notify id "claude" file)))
+
+(defun rsr/agent-hook-test--flush-timer ()
+  "Wait until any pending hook refresh timer has fired."
+  (let ((deadline (+ (float-time) 1.0)))
+    (while (and rsr/agent-sessions--hook-refresh-timer
+                (< (float-time) deadline))
+      (sleep-for 0.005))))
+
+(defmacro rsr/agent-hook-test--with-fake-clock (advance-sym scheduled-sym &rest body)
+  "Run BODY with hook-redraw `run-at-time' driven by a millisecond clock.
+ADVANCE-SYM is bound to a function (DELTA-MS) that advances the clock by
+DELTA-MS milliseconds and fires due live timers in `timer-list'.
+When SCHEDULED-SYM is non-nil, it is bound to the list of scheduled
+timer plists (newest first).  Calls to `run-at-time' for functions other
+than `rsr/agent-sessions--flush-hook-refresh' pass through to the real
+`run-at-time'."
+  (declare (indent 2) (debug t))
+  (let ((now (cl-gensym "now-"))
+        (queue (cl-gensym "queue-"))
+        (orig (cl-gensym "orig-")))
+    `(let ((,now 0)
+           (,queue nil)
+           (,orig (symbol-function 'run-at-time))
+           (timer-list nil)
+           ,@(when scheduled-sym `((,scheduled-sym nil))))
+       (cl-letf (((symbol-function 'run-at-time)
+                  (lambda (delay repeat fn &rest args)
+                    (if (eq fn #'rsr/agent-sessions--flush-hook-refresh)
+                        (let* ((tm (timer-create))
+                               (fire-ms (+ ,now (round (* 1000 delay))))
+                               (entry (list :delay delay :fire-ms fire-ms
+                                            :fn fn :args args :timer tm)))
+                          (timer-set-function tm fn args)
+                          (push tm timer-list)
+                          (push entry ,queue)
+                          ,@(when scheduled-sym `((push entry ,scheduled-sym)))
+                          tm)
+                      (apply ,orig delay repeat fn args)))))
+         (let ((,advance-sym
+                (lambda (delta-ms)
+                  (let ((target (+ ,now delta-ms)))
+                    (while
+                        (let ((due
+                               (car
+                                (sort
+                                 (seq-filter
+                                  (lambda (entry)
+                                    (and (<= (plist-get entry :fire-ms) target)
+                                         (memq (plist-get entry :timer) timer-list)))
+                                  ,queue)
+                                 (lambda (a b)
+                                   (< (plist-get a :fire-ms)
+                                      (plist-get b :fire-ms)))))))
+                          (when due
+                            (setq ,now (plist-get due :fire-ms))
+                            (setq timer-list (delq (plist-get due :timer) timer-list))
+                            (setq ,queue (delq due ,queue))
+                            (apply (plist-get due :fn) (plist-get due :args))
+                            t)))
+                    (setq ,now target)))))
+           ,@body)))))
+
+(ert-deftest rsr/agent-hook-burst-coalesces-redraws ()
+  "A burst of hook events shares one wall-clock timer redraw."
+  (rsr/agent-sessions-test--with-temp-db
+    (let* ((dir (make-temp-file "hook-burst-" t))
+           (term (generate-new-buffer " *hook-burst-term*"))
+           (full (generate-new-buffer " *hook-burst-full*"))
+           (working (generate-new-buffer " *hook-burst-working*"))
+           (rsr/agent-sessions-buffer-name (buffer-name full))
+           (rsr/agent-sessions-working-view-buffer-name (buffer-name working))
+           (rsr/agent-session-id->buffer (make-hash-table :test 'equal))
+           (rsr/agent-sessions (make-hash-table :test 'equal))
+           (rsr/agent-session-notify-on-attention nil)
+           (rsr/agent-sessions-hook-refresh-delay
+            (default-toplevel-value 'rsr/agent-sessions-hook-refresh-delay))
+           (rsr/agent-sessions-icons nil)
+           (redraws 0))
+      (unwind-protect
+          (progn
+            (with-current-buffer term
+              (setq-local rsr/agent-session-id "t-burst")
+              (setq default-directory (file-name-as-directory dir)))
+            (dolist (b (list full working))
+              (with-current-buffer b (rsr/agent-sessions-mode)))
+            (rsr/agent-sessions-test--show full working)
+            (puthash "t-burst" term rsr/agent-session-id->buffer)
+            (cl-letf (((symbol-function 'rsr/agent-sessions--foreground-command)
+                       (lambda (_) "claude"))
+                      ((symbol-function 'rsr/agent-session--repo-info)
+                       (lambda (_) (list :repo "r" :repo-root dir :worktree-path dir)))
+                      ((symbol-function 'rsr/agent-sessions--detect-parent) #'ignore)
+                      ((symbol-function 'rsr/agent-orchestration--hydrate) #'ignore)
+                      ((symbol-function 'rsr/agent-orchestration-deliver) #'ignore)
+                      ((symbol-function 'rsr/agent-sessions--refresh)
+                       (lambda () (cl-incf redraws))))
+              (rsr/agent-hook-test--with-fake-clock advance scheduled
+                (rsr/agent-hook-test--notify-event "t-burst" "PreToolUse" "sid-b" dir)
+                (rsr/agent-hook-test--notify-event "t-burst" "PostToolUse" "sid-b" dir)
+                (rsr/agent-hook-test--notify-event "t-burst" "Stop" "sid-b" dir)
+                (should (= 0 redraws))
+                (should (= 1 (length scheduled)))
+                (let ((entry (car scheduled)))
+                  (should (equal (plist-get entry :delay)
+                                 rsr/agent-sessions-hook-refresh-delay))
+                  ;; Wall-clock timer (not idle), calling a named symbol, not a lambda.
+                  (should (symbolp (plist-get entry :fn)))
+                  (should (eq (plist-get entry :fn)
+                              #'rsr/agent-sessions--flush-hook-refresh))
+                  (should (timerp rsr/agent-sessions--hook-refresh-timer))
+                  (should (memq rsr/agent-sessions--hook-refresh-timer timer-list))
+                  (should-not (memq rsr/agent-sessions--hook-refresh-timer timer-idle-list)))
+                (funcall advance 49)
+                (should (= 0 redraws))
+                (funcall advance 1)
+                (should-not rsr/agent-sessions--hook-refresh-timer)
+                ;; 1 flush -> 2 buffers redrawn once each.
+                (should (= 2 redraws))
+                ;; After flush, a subsequent event arms a new timer.
+                (rsr/agent-hook-test--notify-event "t-burst" "UserPromptSubmit" "sid-b" dir)
+                (should (= 2 (length scheduled)))
+                (funcall advance 50)
+                (should (= 4 redraws)))))
+        (mapc #'kill-buffer (list term full working))
+        (delete-directory dir t)))))
+
+(ert-deftest rsr/agent-hook-real-timer-smoke ()
+  "Smoke test that a real `run-at-time' wall-clock hook timer fires and redraws."
+  (rsr/agent-sessions-test--with-temp-db
+    (let* ((full (generate-new-buffer " *hook-smoke-full*"))
+           (working (generate-new-buffer " *hook-smoke-working*"))
+           (rsr/agent-sessions-buffer-name (buffer-name full))
+           (rsr/agent-sessions-working-view-buffer-name (buffer-name working))
+           (rsr/agent-sessions-hook-refresh-delay 0)
+           (redraws 0))
+      (unwind-protect
+          (progn
+            (dolist (b (list full working))
+              (with-current-buffer b (rsr/agent-sessions-mode)))
+            (rsr/agent-sessions-test--show full working)
+            (cl-letf (((symbol-function 'rsr/agent-sessions--refresh)
+                       (lambda () (cl-incf redraws))))
+              (rsr/agent-hook-test--notify-event "missing" "PreToolUse")
+              (rsr/agent-hook-test--notify-event "missing" "PostToolUse")
+              (should (timerp rsr/agent-sessions--hook-refresh-timer))
+              (should (memq rsr/agent-sessions--hook-refresh-timer timer-list))
+              (should-not (memq rsr/agent-sessions--hook-refresh-timer timer-idle-list))
+              (rsr/agent-hook-test--flush-timer)
+              (should-not rsr/agent-sessions--hook-refresh-timer)
+              (should (= 2 redraws))))
+        (mapc #'kill-buffer (list full working))))))
+
+(ert-deftest rsr/agent-hook-separate-events-beyond-delay-redraw-twice ()
+  "Events separated by more than the delay each trigger one redraw."
+  (rsr/agent-sessions-test--with-temp-db
+    (let ((refreshes 0)
+          (rsr/agent-sessions-hook-refresh-delay 0.05))
+      (cl-letf (((symbol-function 'rsr/agent-sessions--refresh-if-visible)
+                 (lambda (&rest _) (cl-incf refreshes))))
+        (rsr/agent-hook-test--with-fake-clock advance scheduled
+          (rsr/agent-hook-test--notify-event "missing" "PreToolUse")
+          (should (= 0 refreshes))
+          (should (= 1 (length scheduled)))
+          (funcall advance 49)
+          (should (= 0 refreshes))
+          (funcall advance 1)
+          (should (= 1 refreshes))
+          (funcall advance 30)
+          (rsr/agent-hook-test--notify-event "missing" "PostToolUse")
+          (should (= 1 refreshes))
+          (should (= 2 (length scheduled)))
+          (funcall advance 50)
+          (should (= 2 refreshes)))))))
+
+(ert-deftest rsr/agent-hook-steady-stream-is-capped ()
+  "A continuous stream of events redraws once per delay, pinned to the delay."
+  (rsr/agent-sessions-test--with-temp-db
+    (let ((refreshes 0)
+          (rsr/agent-sessions-hook-refresh-delay 0.05))
+      (cl-letf (((symbol-function 'rsr/agent-sessions--refresh-if-visible)
+                 (lambda (&rest _) (cl-incf refreshes))))
+        (rsr/agent-hook-test--with-fake-clock advance scheduled
+          ;; 10 events at 10ms intervals (0..90ms) with a 50ms throttle:
+          ;; events 1-5 (0..40ms) share the t=50ms timer;
+          ;; at t=50ms the first flush runs, then events 6-10 (50..90ms)
+          ;; share the t=100ms timer.
+          (dotimes (i 10)
+            (when (> i 0) (funcall advance 10))
+            (rsr/agent-hook-test--notify-event "missing" "PreToolUse")
+            (cond
+             ((< i 5)
+              (should (= 0 refreshes))
+              (should (= 1 (length scheduled))))
+             (t
+              (should (= 1 refreshes))
+              (should (= 2 (length scheduled))))))
+          (funcall advance 9)
+          (should (= 1 refreshes))
+          (funcall advance 1)
+          (should (= 2 refreshes))
+          (should-not rsr/agent-sessions--hook-refresh-timer))))))
+
+(ert-deftest rsr/agent-hook-synchronous-refresh-cancels-pending-timer ()
+  "Synchronous `--refresh-if-visible' and `--refresh-all' cancel pending hook timers."
+  (rsr/agent-sessions-test--with-temp-db
+    (let* ((full (generate-new-buffer " *sync-cancel-full*"))
+           (working (generate-new-buffer " *sync-cancel-working*"))
+           (rsr/agent-sessions-buffer-name (buffer-name full))
+           (rsr/agent-sessions-working-view-buffer-name (buffer-name working))
+           (rsr/agent-sessions-hook-refresh-delay 0.05)
+           (redraws 0))
+      (unwind-protect
+          (progn
+            (dolist (b (list full working))
+              (with-current-buffer b (rsr/agent-sessions-mode)))
+            (rsr/agent-sessions-test--show full working)
+            (cl-letf (((symbol-function 'rsr/agent-sessions--refresh)
+                       (lambda () (cl-incf redraws))))
+              (rsr/agent-hook-test--with-fake-clock advance nil
+                ;; 1. `--refresh-if-visible' cancels the pending timer.
+                (rsr/agent-hook-test--notify-event "missing" "PreToolUse")
+                (should (timerp rsr/agent-sessions--hook-refresh-timer))
+                (should (= 0 redraws))
+                (rsr/agent-sessions--refresh-if-visible)
+                (should-not rsr/agent-sessions--hook-refresh-timer)
+                (should (= 2 redraws))
+                (funcall advance 100)
+                (should (= 2 redraws))
+                ;; 2. `--refresh-all' also cancels the pending timer.
+                (setq redraws 0)
+                (rsr/agent-hook-test--notify-event "missing" "PostToolUse")
+                (should (timerp rsr/agent-sessions--hook-refresh-timer))
+                (with-current-buffer full
+                  (rsr/agent-sessions--refresh-all))
+                (should-not rsr/agent-sessions--hook-refresh-timer)
+                (should (= 2 redraws))
+                (funcall advance 100)
+                (should (= 2 redraws)))))
+        (mapc #'kill-buffer (list full working))))))
+
+(ert-deftest rsr/agent-hook-side-effects-remain-synchronous ()
+  "Status, attention edge, log, unread, and mail delivery run before the redraw."
+  (rsr/agent-sessions-test--with-temp-db
+    (let* ((dir (make-temp-file "hook-sync-" t))
+           (term (generate-new-buffer " *hook-sync-term*"))
+           (rsr/agent-session-id->buffer (make-hash-table :test 'equal))
+           (rsr/agent-sessions (make-hash-table :test 'equal))
+           (rsr/agent-session-notify-on-attention t)
+           (rsr/agent-sessions-hook-refresh-delay 1.0)
+           (alerts 0)
+           (deliveries 0)
+           (redraws 0))
+      (unwind-protect
+          (progn
+            (with-current-buffer term
+              (setq-local rsr/agent-session-id "t-sync")
+              (setq default-directory (file-name-as-directory dir)))
+            (puthash "t-sync" term rsr/agent-session-id->buffer)
+            (let ((ws (rsr/agent-workspace--create "SyncWS" dir)))
+              (rsr/agent-workspace--working-view-set ws t)
+              (rsr/agent-workspace--set-current ws)
+              (rsr/agent-workspace--member-set "t-sync" ws)
+              (rsr/agent-attachments--attach (rsr/agent-attachments--owner 'session "t-sync")
+                                             'file (expand-file-name "note.md" dir)
+                                             "note" 'inbox))
+            (cl-letf (((symbol-function 'rsr/agent-sessions--foreground-command)
+                       (lambda (_) "claude"))
+                      ((symbol-function 'rsr/agent-session--repo-info)
+                       (lambda (_) (list :repo "r" :repo-root dir :worktree-path dir)))
+                      ((symbol-function 'rsr/agent-sessions--detect-parent) #'ignore)
+                      ((symbol-function 'rsr/agent-session--notify-attention)
+                       (lambda (&rest _) (cl-incf alerts)))
+                      ((symbol-function 'rsr/agent-orchestration-deliver)
+                       (lambda (&rest _) (cl-incf deliveries)))
+                      ((symbol-function 'rsr/agent-sessions--refresh-if-visible)
+                       (lambda (&rest _) (cl-incf redraws))))
+              (rsr/agent-hook-test--notify-event "t-sync" "UserPromptSubmit" "sid-sync" dir)
+              (should (eq 'running (plist-get (gethash "t-sync" rsr/agent-sessions) :status)))
+              (should (= 1 (caar (sqlite-select (rsr/agent-sessions--db)
+                                                "SELECT count(*) FROM sessions"))))
+              (should (= 1 (gethash (rsr/agent-attachments--owner 'session "sid-sync")
+                                    (rsr/agent-attachments--unread-table) 0)))
+              (rsr/agent-hook-test--notify-event "t-sync" "Stop" "sid-sync" dir)
+              (rsr/agent-hook-test--notify-event "t-sync" "Stop" "sid-sync" dir)
+              ;; All side effects happened immediately before the 1.0 s redraw timer fired.
+              (should (= 0 redraws))
+              (should (timerp rsr/agent-sessions--hook-refresh-timer))
+              (should (eq 'needs-attention
+                          (plist-get (gethash "t-sync" rsr/agent-sessions) :status)))
+              (should (= 1 alerts))
+              (should (= 3 deliveries))
+              (should (= 1 (gethash (rsr/agent-attachments--owner 'session "sid-sync")
+                                    (rsr/agent-attachments--unread-table) 0)))))
+        (kill-buffer term)
+        (delete-directory dir t)))))
+
+(ert-deftest rsr/agent-hook-reload-preserves-pending-redraw ()
+  "Reloading replaces a live hook timer with a fresh one and clears dead ones."
+  (rsr/agent-sessions-test--with-temp-db
+    (let ((refreshes 0)
+          (rsr/agent-sessions-hook-refresh-delay 0.05))
+      (cl-letf (((symbol-function 'rsr/agent-sessions--refresh-if-visible)
+                 (lambda (&rest _) (cl-incf refreshes))))
+        (rsr/agent-hook-test--with-fake-clock advance nil
+          ;; 1. Live timer: reload cancels the old timer and schedules a fresh one.
+          (rsr/agent-hook-test--notify-event "missing" "PreToolUse")
+          (let ((tm1 rsr/agent-sessions--hook-refresh-timer))
+            (should (timerp tm1))
+            (should (memq tm1 timer-list))
+            (rsr/agent-sessions--reload-hook-refresh)
+            (let ((tm2 rsr/agent-sessions--hook-refresh-timer))
+              (should-not (memq tm1 timer-list))
+              (should (timerp tm2))
+              (should-not (eq tm1 tm2))
+              (should (memq tm2 timer-list)))
+            (funcall advance 50)
+            (should (= 1 refreshes))
+            (should-not rsr/agent-sessions--hook-refresh-timer))
+          ;; 2. Externally cancelled timer: reload clears it without rescheduling.
+          (rsr/agent-hook-test--notify-event "missing" "PostToolUse")
+          (let ((tm3 rsr/agent-sessions--hook-refresh-timer))
+            (cancel-timer tm3)
+            (rsr/agent-sessions--reload-hook-refresh)
+            (should-not rsr/agent-sessions--hook-refresh-timer)
+            (funcall advance 100)
+            (should (= 1 refreshes))))))))
+
+(ert-deftest rsr/agent-hook-cancelled-timer-reschedules ()
+  "A hook timer cancelled from outside does not freeze subsequent hook redraws."
+  (rsr/agent-sessions-test--with-temp-db
+    (let ((refreshes 0)
+          first second)
+      (cl-letf (((symbol-function 'rsr/agent-sessions--refresh-if-visible)
+                 (lambda (&rest _) (cl-incf refreshes))))
+        (rsr/agent-hook-test--with-fake-clock advance nil
+          (let ((rsr/agent-sessions-hook-refresh-delay 10))
+            (rsr/agent-hook-test--notify-event "missing" "PreToolUse")
+            (setq first rsr/agent-sessions--hook-refresh-timer)
+            (should (timerp first))
+            (should (memq first timer-list))
+            ;; Cancel from outside (e.g. `list-timers' or `cancel-function-timers'):
+            ;; the cancelled object is still `timerp', only no longer in `timer-list'.
+            (cancel-timer first)
+            (should (timerp first))
+            (should-not (memq first timer-list)))
+          (let ((rsr/agent-sessions-hook-refresh-delay 0))
+            (rsr/agent-hook-test--notify-event "missing" "PostToolUse")
+            (setq second rsr/agent-sessions--hook-refresh-timer)
+            (should (timerp second))
+            (should-not (eq second first))
+            (should (memq second timer-list))
+            (funcall advance 0)
+            (should (= 1 refreshes))
+            (should-not rsr/agent-sessions--hook-refresh-timer)))))))
+
+(ert-deftest rsr/agent-hook-flush-surfaces-error-and-redraws-other-buffer ()
+  "An error redrawing one dashboard buffer is surfaced and does not skip the other."
+  (rsr/agent-sessions-test--with-temp-db
+    (let* ((full (generate-new-buffer " *hook-err-full*"))
+           (working (generate-new-buffer " *hook-err-working*"))
+           (rsr/agent-sessions-buffer-name (buffer-name full))
+           (rsr/agent-sessions-working-view-buffer-name (buffer-name working))
+           (rsr/agent-sessions-hook-refresh-delay 0.05)
+           (working-redraws 0)
+           messages)
+      (unwind-protect
+          (progn
+            (dolist (b (list full working))
+              (with-current-buffer b (rsr/agent-sessions-mode)))
+            (rsr/agent-sessions-test--show full working)
+            (cl-letf* ((orig-msg (symbol-function 'message))
+                       ((symbol-function 'message)
+                        (lambda (fmt &rest args)
+                          (when fmt (push (apply #'format fmt args) messages))
+                          (apply orig-msg fmt args)))
+                       ((symbol-function 'rsr/agent-sessions--refresh)
+                        (lambda ()
+                          (if (eq (current-buffer) full)
+                              (error "boom")
+                            (cl-incf working-redraws)))))
+              (rsr/agent-hook-test--with-fake-clock advance nil
+                (let ((debug-on-error nil))
+                  (rsr/agent-hook-test--notify-event "missing" "PreToolUse")
+                  (funcall advance 50))
+                (should-not rsr/agent-sessions--hook-refresh-timer)
+                (should (= 1 working-redraws))
+                (should (seq-find (lambda (m)
+                                    (and (string-search (buffer-name full) m)
+                                         (string-search "boom" m)))
+                                  messages)))))
+        (mapc #'kill-buffer (list full working))))))
+
+(ert-deftest rsr/agent-hook-delay-guards-non-numbers ()
+  "Non-number or negative hook refresh delays do not signal and clamp safely."
+  (rsr/agent-sessions-test--with-temp-db
+    (cl-letf (((symbol-function 'rsr/agent-sessions--refresh-if-visible) #'ignore))
+      (rsr/agent-hook-test--with-fake-clock advance scheduled
+        (dolist (spec '((nil . 0.05) ("fast" . 0.05) (-1 . 0)))
+          (let ((rsr/agent-sessions-hook-refresh-delay (car spec)))
+            (rsr/agent-hook-test--notify-event "missing" "PreToolUse")
+            (should (equal (plist-get (car scheduled) :delay) (cdr spec)))
+            (funcall advance 100)
+            (should-not rsr/agent-sessions--hook-refresh-timer)))))))
 
 (provide 'agent-sessions-test)
 ;;; agent-sessions-test.el ends here

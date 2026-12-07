@@ -107,7 +107,8 @@
   (sqlite-execute db "UPDATE workspaces SET ended_at = ? WHERE id = ? AND ended_at IS NULL"
                   (list (rsr/agent-sessions--now) id))
   (dolist (table '("working_view" "screens" "members"))
-    (sqlite-execute db (format "DELETE FROM %s WHERE workspace_id = ?" table) (list id))))
+    (sqlite-execute db (format "DELETE FROM %s WHERE workspace_id = ?" table) (list id)))
+  (rsr/agent-sessions--folders-invalidate))
 
 (defun rsr/agent-workspace--member-row (row)
   "Turn a SQL member ROW into a member plist, or nil."
@@ -130,18 +131,22 @@
                                                  folder_id = excluded.folder_id"
                   (list key workspace-id folder-id (rsr/agent-sessions--now)))
   ;; The dashboard reads who is in which folder from memory, written through.
-  (when (hash-table-p rsr/agent-sessions--folder-assignments)
-    (puthash key folder-id rsr/agent-sessions--folder-assignments))
-  (when (hash-table-p rsr/agent-sessions--workspace-assignments)
-    (puthash key workspace-id rsr/agent-sessions--workspace-assignments)))
+  (if (and (hash-table-p rsr/agent-sessions--folder-assignments)
+           (hash-table-p rsr/agent-sessions--workspace-assignments))
+      (progn
+        (puthash key folder-id rsr/agent-sessions--folder-assignments)
+        (puthash key workspace-id rsr/agent-sessions--workspace-assignments))
+    (rsr/agent-sessions--folders-invalidate)))
 
 (defun rsr/agent-workspace--member-remove (key)
   "Remove the membership row for session KEY."
   (sqlite-execute (rsr/agent-sessions--db) "DELETE FROM members WHERE key = ?" (list key))
-  (when (hash-table-p rsr/agent-sessions--folder-assignments)
-    (remhash key rsr/agent-sessions--folder-assignments))
-  (when (hash-table-p rsr/agent-sessions--workspace-assignments)
-    (remhash key rsr/agent-sessions--workspace-assignments)))
+  (if (and (hash-table-p rsr/agent-sessions--folder-assignments)
+           (hash-table-p rsr/agent-sessions--workspace-assignments))
+      (progn
+        (remhash key rsr/agent-sessions--folder-assignments)
+        (remhash key rsr/agent-sessions--workspace-assignments))
+    (rsr/agent-sessions--folders-invalidate)))
 
 (defun rsr/agent-workspace--member-rekey (old new)
   "Move the OLD member to NEW, keeping NEW's placement if already known.

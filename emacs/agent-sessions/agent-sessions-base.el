@@ -15,6 +15,7 @@
 (declare-function rsr/agent-sessions--session-branch "agent-sessions-render")
 (declare-function rsr/agent-sessions-note-newline "agent-sessions-commands")
 (declare-function rsr/agent-sessions-restore-filter-repo "agent-sessions-restore")
+(declare-function rsr/agent-sessions--schedule-hook-refresh "agent-sessions-hooks")
 
 ;;; Personal values (~/.customize-agents/config)
 
@@ -67,6 +68,41 @@ package from loading."
      (directory-file-name
       (expand-file-name (cdr (assoc key rsr/agent-sessions--config-defaults)))))))
 
+;;; Per-redraw file memo
+
+(defvar rsr/agent-sessions--file-memo nil
+  "Hash table memoizing per-redraw path and git-file lookups, or nil.
+Dynamically bound to a fresh hash table by `rsr/agent-sessions--with-file-memo'
+for the duration of one render, picker build, or search snapshot build.")
+
+(defconst rsr/agent-sessions--memo-miss (make-symbol "miss")
+  "Sentinel distinguishing a cache miss from a memoized nil value.")
+
+(defmacro rsr/agent-sessions--with-file-memo (&rest body)
+  "Evaluate BODY with `rsr/agent-sessions--file-memo' bound to a hash table.
+Reuses an already-bound outer table so nested callers share one pass."
+  (declare (indent 0) (debug t))
+  `(let ((rsr/agent-sessions--file-memo
+          (or rsr/agent-sessions--file-memo
+              (make-hash-table :test #'equal))))
+     ,@body))
+
+(defmacro rsr/agent-sessions--memoize (tag arg &rest body)
+  "Memoize BODY under (TAG . ARG) while `rsr/agent-sessions--file-memo' is bound.
+When unbound (nil), evaluate BODY directly."
+  (declare (indent 2))
+  (let ((memo (make-symbol "memo"))
+        (key (make-symbol "key"))
+        (cached (make-symbol "cached")))
+    `(let ((,memo rsr/agent-sessions--file-memo))
+       (if ,memo
+           (let* ((,key (cons ,tag ,arg))
+                  (,cached (gethash ,key ,memo rsr/agent-sessions--memo-miss)))
+             (if (eq ,cached rsr/agent-sessions--memo-miss)
+                 (puthash ,key (progn ,@body) ,memo)
+               ,cached))
+         (progn ,@body)))))
+
 ;;; Repository and window helpers
 
 (defun rsr/agent-sessions--safe-name (string)
@@ -78,18 +114,21 @@ package from loading."
 A repo laid out as REPO/<branch>/ has its main checkout named after a branch,
 so its name is kept as `agent-sessions.repo-name' rather than read from a
 folder.  Reads `.git/config' rather than running git."
-  (with-temp-buffer
-    (ignore-errors
-      (insert-file-contents (expand-file-name ".git/config" main)))
-    (let ((case-fold-search t))
-      (and (re-search-forward "^\\[agent-sessions\\][ \t]*$" nil t)
-           (let ((end (save-excursion
-                        (if (re-search-forward "^\\[" nil t)
-                            (match-beginning 0)
-                          (point-max)))))
-             (and (re-search-forward
-                   "^[ \t]*repo-name[ \t]*=[ \t]*\\(.*?\\)[ \t]*$" end t)
-                  (match-string-no-properties 1)))))))
+  (when main
+    (let ((dir (file-name-as-directory (expand-file-name main))))
+      (rsr/agent-sessions--memoize 'repo-name dir
+        (with-temp-buffer
+          (ignore-errors
+            (insert-file-contents (expand-file-name ".git/config" dir)))
+          (let ((case-fold-search t))
+            (and (re-search-forward "^\\[agent-sessions\\][ \t]*$" nil t)
+                 (let ((end (save-excursion
+                              (if (re-search-forward "^\\[" nil t)
+                                  (match-beginning 0)
+                                (point-max)))))
+                   (and (re-search-forward
+                         "^[ \t]*repo-name[ \t]*=[ \t]*\\(.*?\\)[ \t]*$" end t)
+                        (match-string-no-properties 1))))))))))
 
 (defun rsr/agent-sessions--checkout (dir)
   "For DIR inside a git checkout, return (REPO WORKTREE ROOT MAIN), else nil.
@@ -315,22 +354,6 @@ The notification fires only on the transition into `needs-attention'/`error',
 not on every hook event, so a session that stays waiting is announced once."
   :type 'boolean)
 
-(defvar rsr/agent-sessions-sort-by-activity nil
-  "When non-nil, sort repos and sessions by most recent activity.
-Off by default because `:updated-at' changes on every hook event, so two
-sessions running at once continually swap places in the dashboard.  The
-default is a stable alphabetical repo order with sessions in creation order.
-Toggle with `s' \(`rsr/agent-sessions-toggle-sort').")
-
-(defcustom rsr/agent-sessions-sort-by-attention nil
-  "When non-nil, the stable order lifts rows that need you to the top.
-Within a worktree or folder, rows then sort error, needs-attention, running,
-rest, and only then by age, so a row moves when its status changes.  When nil,
-the default, rows keep their creation order and never move on their own.
-Toggle with `S' \(`rsr/agent-sessions-toggle-attention-sort').  Has no effect
-while `s' \(activity order) is on."
-  :type 'boolean)
-
 (defcustom rsr/agent-sessions-icons t
   "When non-nil, start each dashboard line with an icon saying what it is.
 Icons come from `nerd-icons' and are left out when it is not installed."
@@ -400,7 +423,10 @@ no prompt event; `PreInvocation' (before each model call) marks the turn.")
 
 (defun rsr/agent-sessions--canonical-path (path)
   "Return PATH canonicalized to a directory name for use as a hash-table key."
-  (and path (file-name-as-directory (file-truename path))))
+  (when path
+    (let ((dir (file-name-as-directory (expand-file-name path))))
+      (rsr/agent-sessions--memoize 'canonical dir
+        (file-name-as-directory (file-truename dir))))))
 
 (defun rsr/agent-sessions--worktree-label (path branch)
   "Return the display label for the worktree at PATH on BRANCH.
@@ -420,22 +446,24 @@ not a readable worktree.  Reading the file rather than asking git keeps a
 render free of subprocesses, yet still follows a branch switched since the
 session was registered."
   (when path
-    (ignore-errors
-      (let* ((dotgit (expand-file-name ".git" path))
-             (gitdir (if (file-directory-p dotgit)
-                         dotgit
-                       ;; A linked worktree's .git is a file naming its gitdir.
-                       (with-temp-buffer
-                         (insert-file-contents dotgit)
-                         (and (looking-at "gitdir: *\\(.*\\)$")
-                              (expand-file-name (match-string 1) path)))))
-             (head (with-temp-buffer
-                     (insert-file-contents (expand-file-name "HEAD" gitdir))
-                     (buffer-substring-no-properties
-                      (point-min) (line-end-position)))))
-        (if (string-prefix-p "ref: refs/heads/" head)
-            (substring head (length "ref: refs/heads/"))
-          'detached)))))
+    (let ((dir (file-name-as-directory (expand-file-name path))))
+      (rsr/agent-sessions--memoize 'head-branch dir
+        (ignore-errors
+          (let* ((dotgit (expand-file-name ".git" dir))
+                 (gitdir (if (file-directory-p dotgit)
+                             dotgit
+                           ;; A linked worktree's .git is a file naming its gitdir.
+                           (with-temp-buffer
+                             (insert-file-contents dotgit)
+                             (and (looking-at "gitdir: *\\(.*\\)$")
+                                  (expand-file-name (match-string 1) dir)))))
+                 (head (with-temp-buffer
+                         (insert-file-contents (expand-file-name "HEAD" gitdir))
+                         (buffer-substring-no-properties
+                          (point-min) (line-end-position)))))
+            (if (string-prefix-p "ref: refs/heads/" head)
+                (substring head (length "ref: refs/heads/"))
+              'detached)))))))
 
 (defun rsr/agent-sessions--at-label (path folder branch)
   "The `@' label for the worktree at PATH named FOLDER, last seen on BRANCH.
@@ -549,7 +577,7 @@ Runs git; use `rsr/agent-sessions--all-worktrees' for the cached version."
 (defvar rsr/agent-sessions--worktrees-cache (make-hash-table :test 'equal)
   "Cache of repo ROOT -> git worktree list, to keep refreshes cheap.
 `magit-list-worktrees' spawns a git subprocess per repo, which made
-re-rendering (e.g. toggling the sort with `s') slow.  Invalidated by
+re-rendering (e.g. on every hook event) slow.  Invalidated by
 `rsr/agent-sessions-refresh' (\\`g'), which re-reads git.")
 
 (defun rsr/agent-sessions--all-worktrees (root)
@@ -733,19 +761,17 @@ agent not listed); FACE colors the icon.")
     rsr/agent-session-file-unvisited rsr/agent-session-link-unvisited)
   "Line faces that must keep their color over the parts' own faces.")
 
-(defconst rsr/agent-sessions--status-rank
-  '((error . 0) (needs-attention . 1) (running . 2))
-  "Sort rank per status; anything unlisted (stopped, idle, nil) ranks last.
-Only these coarse buckets participate in ordering: a status change is a rare,
-meaningful event (a session started waiting on you), so a row moving between
-buckets carries information, whereas a row moving because a tool ran does not.")
-
 (defun rsr/agent-sessions--session-buffer-name (session)
   (let ((buf (plist-get session :buffer)))
     (or (and (buffer-live-p buf) (buffer-name buf)) "")))
 
 (defvar rsr/agent-sessions--db nil
   "Open SQLite handle, or nil before the database is first used.")
+
+(defvar rsr/agent-sessions--db-data-version nil
+  "Cons (HANDLE . VERSION) of the last `PRAGMA data_version' seen on HANDLE.
+Keyed by handle identity (`eq') so reopening the database or reloading starts
+fresh.")
 
 (defvar rsr/agent-sessions--heartbeat-timer nil
   "Timer stamping `meta.last_seen'; see `rsr/agent-sessions--db-heartbeat'.")
@@ -787,8 +813,8 @@ keel owner key.  Backed by the `order_entries' table.")
 (defvar rsr/agent-sessions--states nil
   "Hash of (KIND KEY) -> workflow state string, or nil before first use.
 Loaded from `session_states' once and written through on change, like the
-notes table: the render path reads it on every row and must never query the
-database.")
+notes table: the render path reads it on every row and must run no per-row
+or per-group database queries.")
 
 (defvar rsr/agent-sessions--notes nil
   "Hash table KEY -> note string, or nil before the notes are first read.
@@ -815,6 +841,8 @@ all a plain terminal has to be identified by.  See
   "Hash of agent session id to folder id, loaded with the folder list.")
 (defvar rsr/agent-sessions--workspace-assignments nil
   "Hash of member key to workspace id, loaded with the folder list.")
+(defvar rsr/agent-sessions--members-by-workspace nil
+  "During a render, hash of workspace id to cached member plists; else nil.")
 
 (defcustom rsr/agent-sessions-states
   '("TODO" "PLANNING" "PLAN-REVIEW" "IMPLEMENTING" "IMPL-REVIEW" "PR-OPEN"
@@ -853,7 +881,7 @@ still accepts the note.")
 ;; This is persisted for the same reason notes and the manual order are — it is
 ;; something someone *chose* to put there, not observed session state — and it
 ;; obeys the same rules: loaded into a hash table once, written on change, and
-;; never queried from the render path.
+;; never queried per row or per group from the render path.
 ;;
 ;; Two design points worth keeping:
 ;;
@@ -937,18 +965,100 @@ nil, or an app that is not installed, opens them with `browse-url'."
                     (list rsr/agent-sessions-buffer-name
                           rsr/agent-sessions-working-view-buffer-name))))
 
+(defvar rsr/agent-sessions--hook-refresh-timer nil
+  "Pending `rsr/agent-sessions--schedule-hook-refresh' timer, if any.")
+
+(defun rsr/agent-sessions--hook-refresh-pending-p ()
+  "Return non-nil when a deferred hook redraw timer is currently live."
+  (and (timerp rsr/agent-sessions--hook-refresh-timer)
+       (memq rsr/agent-sessions--hook-refresh-timer timer-list)))
+
+(defun rsr/agent-sessions--cancel-hook-refresh ()
+  "Cancel any pending hook-driven dashboard redraw.
+Return non-nil if a live timer was cancelled."
+  (let ((pending (rsr/agent-sessions--hook-refresh-pending-p)))
+    (when pending
+      (cancel-timer rsr/agent-sessions--hook-refresh-timer))
+    (setq rsr/agent-sessions--hook-refresh-timer nil)
+    pending))
+
+(defun rsr/agent-sessions--reload-hook-refresh ()
+  "Preserve a pending hook redraw across a module reload.
+Cancels any live timer from the previous code and reschedules it
+when `rsr/agent-sessions--schedule-hook-refresh' is available."
+  (when (and (rsr/agent-sessions--cancel-hook-refresh)
+             (fboundp 'rsr/agent-sessions--schedule-hook-refresh))
+    (rsr/agent-sessions--schedule-hook-refresh)))
+
+;; A reload must drop any pending timer from the previous code without
+;; losing the redraw it was waiting to run.
+(rsr/agent-sessions--reload-hook-refresh)
+
+(defvar-local rsr/agent-sessions--dirty nil
+  "Non-nil in a dashboard buffer whose text is older than the data.
+Set when a redraw is skipped because no window shows the buffer; cleared by
+the next `rsr/agent-sessions--refresh'.  Showing a dirty buffer redraws it
+first (`rsr/agent-sessions--redraw-dirty'), and a reader of its rows made
+while it is hidden redraws it (`rsr/agent-sessions--ensure-fresh').")
+
+(defvar-local rsr/agent-sessions--pending-goto nil
+  "Session id point should move to when this dirty buffer is next drawn.
+Left by `rsr/agent-sessions--goto-terminal-row' for a buffer it did not draw.")
+
+(declare-function rsr/agent-sessions--refresh "agent-sessions-render")
+
+(defun rsr/agent-sessions--ensure-fresh ()
+  "Redraw the current dashboard buffer when it is stale (dirty), else do nothing.
+For a reader of the rendered rows that may run while the buffer is hidden."
+  (when rsr/agent-sessions--dirty
+    (rsr/agent-sessions--refresh)))
+
+(defun rsr/agent-sessions--redraw-dirty (&rest _)
+  "Redraw each dirty dashboard buffer that now has a window.
+For `window-buffer-change-functions' and `window-configuration-change-hook',
+which run at every buffer switch and window change: the check is a buffer
+lookup and one flag read per dashboard, and nothing is drawn unless a stale
+dashboard has just been shown, however that happened (`switch-to-buffer',
+`C-x b', `winner-undo', a window configuration restored)."
+  (dolist (buf (rsr/agent-sessions--dashboard-buffers))
+    (when (and (buffer-local-value 'rsr/agent-sessions--dirty buf)
+               (get-buffer-window buf t))
+      ;; Plain `condition-case': this runs in redisplay, where the debugger
+      ;; must not be entered and a signal would remove the hook.
+      (condition-case err
+          (with-current-buffer buf
+            (rsr/agent-sessions--refresh))
+        (error
+         (message "agent-sessions: redraw failed in %s: %s"
+                  (buffer-name buf) (error-message-string err)))))))
+
 (defun rsr/agent-sessions--refresh-if-visible (&optional skip)
-  "Refresh every open dashboard buffer other than SKIP."
+  "Refresh every open dashboard buffer other than SKIP that a window shows.
+A buffer no window shows is marked dirty instead and drawn when it is next
+shown (`rsr/agent-sessions--redraw-dirty').  Cancels any pending deferred hook
+redraw.  When `debug-on-error' is nil, a failure in one buffer is reported via
+`message' so the other dashboard buffer still redraws."
+  (rsr/agent-sessions--cancel-hook-refresh)
   (dolist (buf (rsr/agent-sessions--dashboard-buffers))
     (unless (eq buf skip)
-      (with-current-buffer buf
-        (rsr/agent-sessions--refresh)))))
+      (if (not (get-buffer-window buf t))
+          (with-current-buffer buf
+            (setq rsr/agent-sessions--dirty t))
+        (condition-case-unless-debug err
+            (with-current-buffer buf
+              (rsr/agent-sessions--refresh))
+          (error
+           (message "agent-sessions: redraw failed in %s: %s"
+                    (buffer-name buf) (error-message-string err))))))))
 
 (defun rsr/agent-sessions--refresh-all ()
-  "Refresh the current dashboard buffer and every other open one.
-For a command that changes what both dashboard buffers show."
-  (rsr/agent-sessions--refresh)
-  (rsr/agent-sessions--refresh-if-visible (current-buffer)))
+  "Refresh the current dashboard buffer; mark any other one that is hidden dirty.
+For a command that changes what both dashboard buffers show: the other one is
+drawn now when a window shows it, else when it is next shown."
+  (rsr/agent-sessions--cancel-hook-refresh)
+  (rsr/agent-sessions--with-file-memo
+    (rsr/agent-sessions--refresh)
+    (rsr/agent-sessions--refresh-if-visible (current-buffer))))
 
 (defvar rsr/agent-sessions--on-screen-timer nil
   "The pending `rsr/agent-sessions--mark-on-screen-soon' update, if any.")

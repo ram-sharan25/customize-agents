@@ -204,6 +204,7 @@ its folder id, nil for none."
   (when (and rsr/agent-sessions--folders-loaded-p
              (or (not (eql rsr/agent-sessions--folders-cache-version
                            rsr/agent-sessions--schema-version))
+                 (not (hash-table-p rsr/agent-sessions--folder-assignments))
                  (not (hash-table-p rsr/agent-sessions--workspace-assignments))
                  (seq-some (lambda (folder) (not (plist-member folder :workspace-id)))
                            rsr/agent-sessions--folders)))
@@ -232,6 +233,38 @@ its folder id, nil for none."
 (defun rsr/agent-sessions--folders-invalidate ()
   "Drop the folder and member cache; the next use reads them again."
   (setq rsr/agent-sessions--folders-loaded-p nil))
+
+(defun rsr/agent-sessions--member-plist (key workspace-id)
+  "Build cached member plist for KEY in WORKSPACE-ID."
+  (list :key key
+        :workspace-id workspace-id
+        :folder-id (and (hash-table-p rsr/agent-sessions--folder-assignments)
+                        (gethash key rsr/agent-sessions--folder-assignments))))
+
+(defun rsr/agent-sessions--members-by-workspace-table ()
+  "Group cached member plists by workspace id for one render pass."
+  (rsr/agent-sessions--load-folders)
+  (let ((table (make-hash-table :test #'eql)))
+    (when (hash-table-p rsr/agent-sessions--workspace-assignments)
+      (maphash (lambda (key ws-id)
+                 (push (rsr/agent-sessions--member-plist key ws-id)
+                       (gethash ws-id table)))
+               rsr/agent-sessions--workspace-assignments))
+    table))
+
+(defun rsr/agent-sessions--workspace-members-cached (workspace-id)
+  "Return cached membership plists (:key :workspace-id :folder-id) for WORKSPACE-ID."
+  (if rsr/agent-sessions--members-by-workspace
+      (gethash workspace-id rsr/agent-sessions--members-by-workspace)
+    (rsr/agent-sessions--load-folders)
+    (let (members)
+      (when (hash-table-p rsr/agent-sessions--workspace-assignments)
+        (maphash (lambda (key ws-id)
+                   (when (eql ws-id workspace-id)
+                     (push (rsr/agent-sessions--member-plist key ws-id)
+                           members)))
+                 rsr/agent-sessions--workspace-assignments))
+      members)))
 
 (defun rsr/agent-sessions--folder (id)
   "Return the saved folder with ID, or nil."
@@ -418,13 +451,17 @@ folder is not put back."
       (sqlite-execute db "UPDATE members SET folder_id = NULL WHERE folder_id = ?" (list id))
       (sqlite-execute db "DELETE FROM folders WHERE id = ?" (list id)))
     (rsr/agent-attachments--changed)
-    (let (removed)
-      (maphash (lambda (key folder-id)
-                 (when (equal folder-id id) (push key removed)))
-               rsr/agent-sessions--folder-assignments)
-      (dolist (key removed)
-        (puthash key nil rsr/agent-sessions--folder-assignments)))
-    (setq rsr/agent-sessions--folders (delq folder rsr/agent-sessions--folders))
+    (if (hash-table-p rsr/agent-sessions--folder-assignments)
+        (let (removed)
+          (maphash (lambda (key folder-id)
+                     (when (equal folder-id id) (push key removed)))
+                   rsr/agent-sessions--folder-assignments)
+          (dolist (key removed)
+            (puthash key nil rsr/agent-sessions--folder-assignments)))
+      (rsr/agent-sessions--folders-invalidate))
+    (setq rsr/agent-sessions--folders
+          (seq-remove (lambda (f) (equal (plist-get f :id) id))
+                      rsr/agent-sessions--folders))
     (dolist (buf (buffer-list))
       (when (equal (buffer-local-value 'rsr/agent-session--folder-id buf) id)
         (with-current-buffer buf

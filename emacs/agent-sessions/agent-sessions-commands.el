@@ -170,7 +170,7 @@ A not-running row is forgotten: its record ends and its row goes."
 
 (defun rsr/agent-sessions-mark-unread (&optional unmark)
   "Mark the session at point as unread — i.e. needing attention.
-Gives the row the same highlight, `●' marker, sort priority and `N'/`P'
+Gives the row the same highlight, `●' marker and `N'/`P'
 reachability a hook-reported needs-attention has, for sessions you want to
 come back to yourself.  With a prefix argument (UNMARK), clear the mark.
 The mark also clears on its own once you focus the session's buffer."
@@ -641,7 +641,8 @@ placement, or the background rule; this constructor never uses point."
 
 (defun rsr/agent-sessions--goto-terminal-row (buf)
   "Move each dashboard's point to the row for terminal BUF, if it has one.
-Creating a terminal re-renders the dashboards, and that render restores point
+Creating a terminal re-renders the dashboards that are shown (a hidden one
+is marked dirty and given the id to move to when it is drawn), and that render restores point
 to the section it was on — the worktree or repo heading `+' was pressed on —
 so a row that did not exist before it has to be sought out afterwards.  Both
 the full dashboard and the working view are tried: the one `+' was pressed in
@@ -653,9 +654,12 @@ unselected window displays its own point, not the buffer's."
                       (buffer-local-value 'rsr/agent-session-id buf))))
     (dolist (dashboard (rsr/agent-sessions--dashboard-buffers))
       (with-current-buffer dashboard
-        (when (rsr/agent-sessions--goto-session-id id)
-          (dolist (win (get-buffer-window-list dashboard nil t))
-            (set-window-point win (point))))))))
+        (if rsr/agent-sessions--dirty
+            ;; Hidden and not drawn: the redraw that shows it goes there.
+            (setq rsr/agent-sessions--pending-goto id)
+          (when (rsr/agent-sessions--goto-session-id id)
+            (dolist (win (get-buffer-window-list dashboard nil t))
+              (set-window-point win (point)))))))))
 
 (defun rsr/agent-sessions--section-sessions (section)
   "The sessions of every row under SECTION, at any depth."

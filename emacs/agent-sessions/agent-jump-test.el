@@ -95,43 +95,62 @@
   (should (eq 'rsr/agent-jump-find-plan (keymap-lookup rsr/agent-jump-map "p")))
   (should (eq 'rsr/agent-workspace-switch (lookup-key rsr/agent-keel-prefix-map (kbd "s")))))
 
-(ert-deftest rsr/agent-jump-find-one-opens-several-pick-none-offers ()
+(ert-deftest rsr/agent-jump-find-a-single-attachment-opens-and-stamps-without-search ()
   (rsr/agent-jump-test--with-tree
-    (let (opened asked accept picked)
+    (let* ((target (concat "file:" (file-truename default-directory)))
+           (id (plist-get (rsr/agent-attachments--attach a1 'plan target "One") :id))
+           (inbox-id (plist-get (rsr/agent-attachments--attach a2 'plan "file:/zz/sent/" "Sent" 'inbox) :id))
+           opened)
+      (rsr/agent-attachments--attach a1 'other "https://example.invalid/x")
+      (cl-letf (((symbol-function 'rsr/agent-workspace--before-jump) #'ignore)
+                ((symbol-function 'rsr/agent-attachments--open-plan)
+                 (lambda (row)
+                   (should-not (plist-get (rsr/agent-attachments--row id) :visited-at))
+                   (push (plist-get row :target) opened)))
+                ((symbol-function 'rsr/agent-search--read) (lambda (&rest _) (ert-fail "opened search")))
+                ((symbol-function 'y-or-n-p) (lambda (&rest _) (ert-fail "asked instead of opening"))))
+        (rsr/agent-jump-test--at f (call-interactively #'rsr/agent-jump-find-plan)))
+        (should (equal (list target) opened))
+        (should (plist-get (rsr/agent-attachments--row id) :visited-at))
+        (should-not (plist-get (rsr/agent-attachments--row inbox-id) :read-at))
+      ;; A single missing attachment opens nothing and leaves visited_at nil.
+      (let ((missing-id (plist-get (rsr/agent-attachments--attach a2 'note "file:/zz/missing-note.org" "Missing") :id)))
+        (cl-letf (((symbol-function 'rsr/agent-search--read) (lambda (&rest _) (ert-fail "opened search"))))
+          (rsr/agent-jump-test--at a2
+            (should-not (call-interactively #'rsr/agent-jump-find-note))))
+        (should-not (plist-get (rsr/agent-attachments--row missing-id) :visited-at))))))
+
+(ert-deftest rsr/agent-jump-find-zero-or-several-opens-filtered-search ()
+  (rsr/agent-jump-test--with-tree
+    (let (opened)
       (cl-letf (((symbol-function 'rsr/agent-attachments--open)
-                 (lambda (row) (push (plist-get row :target) opened) t))
-                ((symbol-function 'completing-read) (lambda (&rest _) (ert-fail "unexpected picker")))
-                ((symbol-function 'y-or-n-p) (lambda (prompt) (setq asked prompt) accept))
-                ((symbol-function 'rsr/agent-attachments--read-new-item)
-                 (lambda (kind owner)
-                   (setq picked t)
-                   (should (eq 'pr kind))
-                   (should (equal a2 owner))
-                   '(:kind pr :target "https://github.com/o/r/pull/2" :label "Attached"))))
-        (rsr/agent-attachments--attach a1 'plan "file:/zz/one/" "One")
-        (rsr/agent-attachments--attach a1 'other "https://example.invalid/x")
-        (rsr/agent-jump-test--at a1 (call-interactively #'rsr/agent-jump-find-plan))
-        (should (equal '("file:/zz/one/") opened))
-        (should-not asked)
-        ;; An inbox row doesn't count toward the find: offer to attach a PR.
+                 (lambda (row) (push (plist-get row :target) opened)))
+                ((symbol-function 'y-or-n-p) (lambda (&rest _) (ert-fail "asked instead of searching"))))
+        ;; An inbox row doesn't count toward the shortcut, even if it's the only match.
         (rsr/agent-attachments--attach a2 'pr "https://github.com/o/r/pull/1" "Sent" 'inbox)
-        (rsr/agent-jump-test--at a2 (call-interactively #'rsr/agent-jump-find-pr))
-        (should (string-match-p "Nothing of kind pull request here" asked))
-        (should-not picked)
-        (should-not (rsr/agent-jump-test--targets a2 'pr))
-        (setq accept t)
-        (rsr/agent-jump-test--at a2 (call-interactively #'rsr/agent-jump-find-pr))
-        (should picked)
-        (should (equal '("https://github.com/o/r/pull/2") (rsr/agent-jump-test--targets a2 'pr)))
-        ;; Two matches: pick just among the matching attachments, then open it.
-        (rsr/agent-attachments--attach a1 'plan "file:/zz/two/" "Two")
+        (rsr/agent-jump-test--at a2
+          (dolist (entry '(("b" . "@inbox ") ("r" . "@pr ")))
+            (let ((picker (rsr/agent-attachments-test--inspect-search
+                           (lambda () (call-interactively (keymap-lookup rsr/agent-jump-map (car entry)))))))
+              (should (equal (concat "W › F › sid2 › " (cdr entry)) (plist-get picker :prompt)))
+              (should (equal '("Sent") (rsr/agent-attachments-test--labels picker))))))
+        ;; Zero matches of a kind opens the search prefilled with zero attachment candidates.
         (rsr/agent-jump-test--at a1
-          (let ((picker (rsr/agent-attachments-test--inspect
+          (let ((picker (rsr/agent-attachments-test--inspect-search #'rsr/agent-jump-find-note)))
+            (should (equal "W › F › sid1 › @note " (plist-get picker :prompt)))
+            (should-not (rsr/agent-attachments-test--labels picker))))
+        (should-not opened)
+        (rsr/agent-attachments--attach a1 'plan "file:/zz/one/" "One")
+        (rsr/agent-attachments--attach a1 'plan "file:/zz/two/" "Two")
+        (rsr/agent-attachments--attach a1 'other "https://example.invalid/x" "Other")
+        (rsr/agent-jump-test--at a1
+          (let ((picker (rsr/agent-attachments-test--inspect-search
                          #'rsr/agent-jump-find-plan
-                         (lambda (candidates) (rsr/agent-attachments-test--candidate "^Two$" candidates)))))
+                         (lambda (candidates) (rsr/agent-attachments-test--candidate "^Two " candidates)))))
+            (should (equal "W › F › sid1 › @plan " (plist-get picker :prompt)))
             (should (eq 'agent-attachment (plist-get picker :category)))
-            (should (equal '("One" "Two") (sort (copy-sequence (plist-get picker :candidates)) #'string<)))))
-        (should (equal '("file:/zz/two/" "file:/zz/one/") opened))))))
+            (should (equal '("One" "Two") (sort (rsr/agent-attachments-test--labels picker) #'string<)))))
+        (should (equal '("file:/zz/two/") opened))))))
 
 (defmacro rsr/agent-jump-test--with-members (&rest body)
   "Run BODY in the tree with agent sid3 and shell t9 loose in W, the dashboard
@@ -190,48 +209,117 @@ knowing all four.  Agents A1 and A2 are in F."
         (rsr/agent-jump-test--at ws (call-interactively #'rsr/agent-jump-find-terminal))
         (should (equal '("agent-terminal:t9") opened))
         (rsr/agent-jump-test--at f
-          (let ((picker (rsr/agent-attachments-test--inspect-picker (rsr/agent-jump-find-agent))))
-            (should (equal '("title sid1" "title sid2") (plist-get picker :candidates)))))))))
+          (let ((picker (rsr/agent-attachments-test--inspect-search #'rsr/agent-jump-find-agent)))
+            (should (equal '("title sid1" "title sid2") (rsr/agent-attachments-test--labels picker)))))))))
 
 (ert-deftest rsr/agent-jump-find-with-a-prefix-starts-at-the-workspace ()
   (rsr/agent-jump-test--with-tree
-    (let (opened)
+    (let (opened lines)
       (cl-letf (((symbol-function 'rsr/agent-attachments--open)
-                 (lambda (row) (push (plist-get row :target) opened) t)))
+                 (lambda (row) (push (plist-get row :target) opened)))
+                ((symbol-function 'rsr/agent-search--read) (lambda (line) (push line lines) nil)))
         (rsr/agent-attachments--attach f 'plan "file:/zz/folder-plan/" "In F")
-        ;; From A1, the folder's plan is above: not found without C-u ...
-        (cl-letf (((symbol-function 'y-or-n-p) #'ignore))
-          (rsr/agent-jump-test--at a1 (call-interactively #'rsr/agent-jump-find-plan)))
+        ;; From A1, the folder's plan is above. Both workspace variants can reach it.
+        (rsr/agent-jump-test--at a1
+          (call-interactively #'rsr/agent-jump-find-plan)
+          ;; Zero matches of a kind opens the search prefilled with zero attachment candidates.
+        (rsr/agent-jump-test--at a1
+          (let ((picker (rsr/agent-attachments-test--inspect-search #'rsr/agent-jump-find-note)))
+            (should (equal "W › F › sid1 › @note " (plist-get picker :prompt)))
+            (should-not (rsr/agent-attachments-test--labels picker))))
         (should-not opened)
-        ;; ... found with it, which looks at the whole workspace, as C-c S does.
-        (rsr/agent-jump-test--at a1
           (let ((current-prefix-arg '(4)))
-            (call-interactively #'rsr/agent-jump-find-plan)))
-        (should (equal '("file:/zz/folder-plan/") opened))
-        (setq opened nil)
-        (rsr/agent-jump-find-all-plan)
-        (should (equal '("file:/zz/folder-plan/") opened))
-        ;; The list from the workspace key.
-        (let (listed)
-          (cl-letf (((symbol-function 'rsr/agent-attachments-list)
-                     (lambda (owner &rest _) (setq listed owner))))
-            (rsr/agent-jump-list-all)
-            (should (equal ws listed))
-            (setq listed nil)
-            (rsr/agent-jump-test--at f (rsr/agent-jump-list))
-            (should (equal f listed))
-            (rsr/agent-jump-test--at f (let ((current-prefix-arg '(4))) (call-interactively #'rsr/agent-jump-list)))
-            (should (equal ws listed))))))))
+            (call-interactively #'rsr/agent-jump-find-plan))
+          (rsr/agent-jump-find-all-plan))
+        (should (equal '("W › F › sid1 › @plan ") lines))
+        (should (equal '("file:/zz/folder-plan/" "file:/zz/folder-plan/") opened))))))
 
-(ert-deftest rsr/agent-jump-inbox-and-edit-open-the-list ()
+(ert-deftest rsr/agent-jump-every-find-key-prefills-its-search-line ()
   (rsr/agent-jump-test--with-tree
-    (let (calls)
-      (cl-letf (((symbol-function 'rsr/agent-attachments-list)
-                 (lambda (&rest args) (push args calls))))
+    (let (lines)
+      (cl-letf (((symbol-function 'rsr/agent-sessions--live-entries) #'ignore)
+                ((symbol-function 'rsr/agent-search--read) (lambda (line) (push line lines) nil))
+                ((symbol-function 'y-or-n-p) (lambda (&rest _) (ert-fail "asked instead of searching"))))
         (rsr/agent-jump-test--at a1
-          (rsr/agent-jump-inbox)
-          (rsr/agent-jump-edit)))
-      (should (equal (list (list a1) (list a1 nil 'inbox)) calls)))))
+          (dolist (entry '(("SPC" . "") ("e" . "") ("b" . "@inbox ")
+                           ("p" . "@plan ") ("c" . "@codebase ") ("w" . "@worktree ")
+                           ("a" . "@agent ") ("t" . "@terminal ") ("g" . "@agenda ")
+                           ("n" . "@note ") ("i" . "@issue ") ("r" . "@pr ")
+                           ("f" . "@file ") ("o" . "@other ")))
+            (let ((local (keymap-lookup rsr/agent-jump-map (car entry)))
+                  (workspace (keymap-lookup rsr/agent-jump-all-map (car entry)))
+                  (filter (cdr entry)))
+              (setq lines nil)
+              (call-interactively local)
+              (let ((current-prefix-arg '(4))) (call-interactively local))
+              (call-interactively workspace)
+              (should (equal (list (concat "W › " filter) (concat "W › " filter)
+                                   (concat "W › F › sid1 › " filter)) lines)))))))))
+
+(ert-deftest rsr/agent-jump-find-scans-live-entries-once-per-open ()
+  (rsr/agent-jump-test--with-members
+    (let ((calls 0)
+          (orig (symbol-function 'rsr/agent-sessions--live-entries)))
+      (cl-letf (((symbol-function 'rsr/agent-sessions--live-entries)
+                 (lambda () (cl-incf calls) (funcall orig)))
+                ((symbol-function 'rsr/agent-search--read)
+                 (lambda (line)
+                   (rsr/agent-search--table line nil t)
+                   nil))
+                ((symbol-function 'rsr/agent-attachments--open-plan) #'ignore))
+        (rsr/agent-jump-test--at ws (call-interactively #'rsr/agent-jump-list))
+        (should (= 1 calls))
+        (setq calls 0)
+        (rsr/agent-jump-test--at ws (call-interactively #'rsr/agent-jump-find-plan))
+        (should (= 1 calls))
+        (setq calls 0)
+        (rsr/agent-attachments--attach a1 'plan "file:/zz/one/" "One")
+        (rsr/agent-jump-test--at a1 (call-interactively #'rsr/agent-jump-find-plan))
+        (should (= 1 calls))))))
+
+(ert-deftest rsr/agent-jump-list-uses-cursor-context ()
+  (rsr/agent-jump-test--with-tree
+    (let* ((terminal (generate-new-buffer " *jump-term*"))
+           (session (list :buffer terminal :agent-session-id "sid1" :agent-type "claude"
+                          :status 'stopped :repo "r" :repo-root "/tmp/" :worktree-path "/tmp/"))
+           (entries (list (list :id "t1" :session session :title "Task")))
+           (other (rsr/agent-workspace--create "Other"))
+           lines)
+      (unwind-protect
+          (cl-letf (((symbol-function 'rsr/agent-sessions--live-entries) (lambda () entries))
+                    ((symbol-function 'rsr/agent-search--read) (lambda (line) (push line lines) nil)))
+            (puthash "t1" terminal rsr/agent-session-id->buffer)
+            (puthash "t1" session rsr/agent-sessions)
+            (rsr/agent-workspace--member-set "sid3" other)
+            (with-current-buffer terminal
+              (setq-local rsr/agent-session-id "t1")
+              (call-interactively #'rsr/agent-jump-list)
+              (let ((current-prefix-arg '(4))) (call-interactively #'rsr/agent-jump-list))
+              (call-interactively #'rsr/agent-jump-list-all))
+            (with-temp-buffer
+              (call-interactively #'rsr/agent-jump-list))
+            (rsr/agent-attachments-test--with-dashboard
+              (rsr/agent-sessions--refresh)
+              (rsr/agent-attachments-test--goto 'rsr/agent-session-row)
+              (call-interactively #'rsr/agent-jump-list)
+              (call-interactively #'rsr/agent-jump-list-all)
+              (rsr/agent-attachments-test--goto 'rsr/agent-session-folder
+                                                (rsr/agent-attachments--owner-id f))
+              (call-interactively #'rsr/agent-jump-list)
+              (let ((current-prefix-arg '(4))) (call-interactively #'rsr/agent-jump-list))
+              (rsr/agent-attachments-test--goto 'rsr/agent-session-workspace
+                                                (list :id other :name "Other"))
+              (call-interactively #'rsr/agent-jump-list)
+              (call-interactively #'rsr/agent-jump-list-all))
+            (should (equal '("W › " "Other › "
+                             "W › " "W › F › "
+                             "W › " "W › F › Task › "
+                             "W › "
+                             "W › " "W › " "W › F › Task › ")
+                           lines)))
+        (remhash "t1" rsr/agent-session-id->buffer)
+        (remhash "t1" rsr/agent-sessions)
+        (kill-buffer terminal)))))
 
 (ert-deftest rsr/agent-jump-attach-uppercase-attaches-here ()
   (rsr/agent-jump-test--with-tree
@@ -334,7 +422,12 @@ knowing all four.  Agents A1 and A2 are in F."
           (cl-letf (((symbol-function 'completing-read) (lambda (&rest _) "Other")))
             (rsr/agent-jump-switch))
           (should (eql other rsr/agent-workspace-current))
-          (should-not opened)
+          ;; Zero matches of a kind opens the search prefilled with zero attachment candidates.
+        (rsr/agent-jump-test--at a1
+          (let ((picker (rsr/agent-attachments-test--inspect-search #'rsr/agent-jump-find-note)))
+            (should (equal "W › F › sid1 › @note " (plist-get picker :prompt)))
+            (should-not (rsr/agent-attachments-test--labels picker))))
+        (should-not opened)
           (cl-letf (((symbol-function 'completing-read) (lambda (&rest _) "Brand new")))
             (rsr/agent-jump-switch))
           (let ((created (rsr/agent-workspace--by-name "Brand new")))
@@ -386,7 +479,6 @@ knowing all four.  Agents A1 and A2 are in F."
            (b5 (generate-new-buffer " *wv-pick-5*"))
            (rsr/agent-sessions-icons nil)
            (rsr/agent-sessions-picker-preview t)
-           (rsr/agent-sessions-sort-by-activity nil)
            (rsr/agent-sessions--order nil)
            (completion-styles '(basic))
            shown previewed messages)
@@ -518,10 +610,10 @@ knowing all four.  Agents A1 and A2 are in F."
         (mapc #'kill-buffer (list b1 b2 b3 b4 b5))))))
 
 (ert-deftest rsr/agent-jump-working-view-picker-reuses-dashboard-icons ()
-  (let ((rsr/agent-sessions-icons t))
+  (let ((rsr/agent-sessions-icons t)
+        (require-original (symbol-function 'require)))
     ;; Exercise the real icon dispatch even when nerd-icons isn't installed.
-    (cl-letf ((require-original (symbol-function 'require))
-              ((symbol-function 'require)
+    (cl-letf (((symbol-function 'require)
                (lambda (feature &rest args)
                  (if (eq feature 'nerd-icons) feature
                    (apply require-original feature args))))

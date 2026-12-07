@@ -26,7 +26,7 @@
 (declare-function rsr/agent-sessions--restore-row "agent-sessions")
 (declare-function rsr/agent-sessions--buffer-for-agent-session "agent-sessions")
 (declare-function rsr/agent-sessions--display-buffer-here "agent-sessions")
-(declare-function rsr/agent-sessions--row-locations "agent-sessions")
+(declare-function rsr/agent-sessions--display-order "agent-sessions-render")
 (declare-function rsr/agent-sessions--previewing-p "agent-sessions-picker")
 (declare-function rsr/agent-sessions-end-terminal "agent-sessions-commands" (buf))
 (declare-function rsr/agent-workspace--before-jump "agent-workspace")
@@ -223,22 +223,18 @@ Only bring the other panes of its split set when BRING-SET is non-nil."
 
 (defun rsr/agent-keel--repo-terminals (group)
   "The live panes of GROUP, in the dashboard's order.
-That is the order of their rows in the dashboard when it exists; a pane
-with no row there follows, oldest first."
+That order is computed from data (`rsr/agent-sessions--display-order'), so
+it is right with no dashboard buffer or a hidden one; a pane with no row
+follows, oldest first."
   (let* ((panes (sort (rsr/agent-keel--group-panes group)
                       (lambda (x y)
                         (time-less-p
                          (or (buffer-local-value 'rsr/agent-session--created-at x) 0)
                          (or (buffer-local-value 'rsr/agent-session--created-at y) 0)))))
-         (dash (and (boundp 'rsr/agent-sessions-buffer-name)
-                    (get-buffer rsr/agent-sessions-buffer-name)))
-         (listed (and dash
-                      (with-current-buffer dash
-                        (delete-dups
-                         (seq-filter (lambda (b) (memq b panes))
-                                     (mapcar (lambda (row)
-                                               (gethash (cdr row) rsr/agent-session-id->buffer))
-                                             (rsr/agent-sessions--row-locations))))))))
+         (listed (delete-dups
+                  (seq-filter (lambda (b) (memq b panes))
+                              (mapcar (lambda (e) (plist-get (plist-get e :session) :buffer))
+                                      (rsr/agent-sessions--display-order))))))
     (append listed (seq-difference panes listed))))
 
 (defun rsr/agent-keel--last-used-in (group)
@@ -615,20 +611,25 @@ The shell comes first: if it cannot be opened, no window is split."
   "The stop of pane BUF for C-b n and C-b p: its set's id, else BUF."
   (or (rsr/agent-keel-set-of buf) buf))
 
-(defun rsr/agent-keel--stops (group)
+(defun rsr/agent-keel--stops (group &optional terminals)
   "GROUP's stops for C-b n and C-b p, in the dashboard's order.
-A stop is a pane in no set, or a set's id once, at its first member's place."
-  (delete-dups (mapcar #'rsr/agent-keel--stop-of (rsr/agent-keel--repo-terminals group))))
+A stop is a pane in no set, or a set's id once, at its first member's place.
+TERMINALS is `rsr/agent-keel--repo-terminals' of GROUP when the caller has it."
+  (delete-dups (mapcar #'rsr/agent-keel--stop-of
+                       (or terminals (rsr/agent-keel--repo-terminals group)))))
 
-(defun rsr/agent-keel--stop-buffer (stop)
-  "The pane to show for STOP: STOP itself, or the set's first member pane."
+(defun rsr/agent-keel--stop-buffer (stop &optional terminals)
+  "The pane to show for STOP: STOP itself, or the set's first member pane.
+TERMINALS is the workspace's `rsr/agent-keel--repo-terminals' when the caller
+has it; the set's first member is the earliest of them."
   (if (bufferp stop)
       stop
     (let ((panes (delq nil (mapcar #'rsr/agent-keel--buffer-for-owner-id
                                    (rsr/agent-keel--set-members stop)))))
       (or (seq-find (lambda (b) (memq b panes))
-                    (rsr/agent-keel--repo-terminals
-                     (buffer-local-value 'rsr/agent-keel--group (car panes))))
+                    (or terminals
+                        (rsr/agent-keel--repo-terminals
+                         (buffer-local-value 'rsr/agent-keel--group (car panes)))))
           (car panes)))))
 
 (defun rsr/agent-keel--step (n)
@@ -637,12 +638,13 @@ A set is one stop, and from inside a set the next takes its whole place.
 Steps follow the dashboard's order and wrap around.  Nil when this pane's
 stop is the workspace's only one."
   (let* ((group rsr/agent-keel--group)
-         (stops (rsr/agent-keel--stops group))
+         (terminals (rsr/agent-keel--repo-terminals group))
+         (stops (rsr/agent-keel--stops group terminals))
          (here (seq-position stops (rsr/agent-keel--stop-of (current-buffer)))))
     (if (or (null here) (< (length stops) 2))
         (progn (message "No other terminal in %s" group) nil)
       (rsr/agent-keel--show-here
-       (rsr/agent-keel--stop-buffer (nth (mod (+ here n) (length stops)) stops)) t))))
+       (rsr/agent-keel--stop-buffer (nth (mod (+ here n) (length stops)) stops) terminals) t))))
 
 (defun rsr/agent-keel-next-terminal ()
   "Show the next terminal of this pane's workspace in this window."

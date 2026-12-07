@@ -327,6 +327,8 @@ backend, and tears everything down (panes, server, directory, database)."
           (rsr/agent-workspace--state-workspace nil)
           (rsr/agent-workspace--arrival-selection nil)
           (rsr/agent-workspace--screen-timer nil)
+          (rsr/agent-sessions--hook-refresh-timer nil)
+          (rsr/agent-sessions-hook-refresh-delay 60)
           (rsr/agent-sessions--folders-loaded-p nil)
           (rsr/agent-sessions--folder-assignments nil)
           (rsr/agent-sessions--workspace-assignments nil)
@@ -362,6 +364,7 @@ backend, and tears everything down (panes, server, directory, database)."
              (kill-buffer b))))
        ;; Killing the panes asked for their terminals to be taken up again.
        (rsr/agent-keel-test--cancel-timers)
+       (rsr/agent-sessions--cancel-hook-refresh)
        (when rsr/agent-workspace--screen-timer
          (cancel-timer rsr/agent-workspace--screen-timer))
        (dolist (v rsr/agent-keel-test--viewers)
@@ -1156,7 +1159,8 @@ fake's terminal, \"t1\" by default."
                  payload))))
     (cl-letf (((symbol-function 'rsr/agent-sessions--detect-parent) #'ignore)
               ((symbol-function 'rsr/agent-orchestration-deliver) #'ignore)
-              ((symbol-function 'rsr/agent-sessions--refresh-if-visible) #'ignore))
+              ((symbol-function 'rsr/agent-sessions--refresh-if-visible) #'ignore)
+              ((symbol-function 'rsr/agent-sessions--schedule-hook-refresh) #'ignore))
       (rsr/agent-hook-notify id "claude" file))))
 
 (ert-deftest rsr/agent-keel-hook-status-is-recorded-at-once ()

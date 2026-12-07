@@ -40,8 +40,9 @@ uses too, before this file is loaded."
 
 (defun rsr/agent-attachments--changed ()
   "Drop the dashboard's cached views so the next render reads the store again.
-Every write here calls it.  The render path never queries the database, so
-the views of shared files and registered folders it draws are cached."
+Every write here calls it.  The render path runs no per-row or per-group
+database queries, so the views of shared files and registered folders it draws
+are cached."
   (setq rsr/agent-sessions--shared-files nil
         rsr/agent-sessions--registered-folders nil
         rsr/agent-sessions--shared-paths nil))
@@ -276,7 +277,7 @@ pointer, unless it is TO's, and FROM's other histories become TO's others."
                        (list (symbol-name (car owner)) (cdr owner)))))
 
 (defun rsr/agent-attachments--unread-table ()
-  "Return a hash of owner cons to its unread inbox count, for every owner, in one query."
+  "Return a hash of owner conses to unread inbox counts in one query."
   (let ((table (make-hash-table :test 'equal)))
     (pcase-dolist (`(,kind ,key ,count)
                    (sqlite-select (rsr/agent-sessions--db)
@@ -575,7 +576,8 @@ the Notes folder, but not the Area's hub `<Area>/<Area>.org'."
                                   (rsr/agent-attachments--plans-dir)))
 
 (defun rsr/agent-attachments--checkout-kind-of (link)
-  "`codebase' or `worktree' when LINK is `file:' of, or `orgit:' at, a checkout root."
+  "Return `codebase' or `worktree' for a LINK to a checkout root.
+LINK must be a `file:' or `orgit:' link."
   (when (or (string-prefix-p "file:" link) (string-prefix-p "orgit:" link))
     (when-let ((path (rsr/agent-attachments--link-path link)))
       (unless (or (file-remote-p path) (string-search "::" link 5))
@@ -640,10 +642,10 @@ the Notes folder, but not the Area's hub `<Area>/<Area>.org'."
      (other "o" "other" "Other" "link")))
   "The kinds of thing that can be attached, in picker group order.
 Each plist gives a kind, key, singular label, group heading, Octicon name,
-and dispatch functions.  :at-point takes an Org link and says whether it is of the
-kind, :pick takes (OWNER) and reads one, :open takes a row and opens it,
-:missing-p takes a row and says whether its target is gone, and :preview takes
-a row and shows it temporarily (default `rsr/agent-attachments--preview-target').")
+and dispatch functions.  :at-point takes an Org link and tests its kind;
+:pick takes (OWNER) and reads one; :open takes a row and opens it;
+:missing-p takes a row and says whether its target is gone; :preview shows a
+row temporarily (default `rsr/agent-attachments--preview-target').")
 
 (defun rsr/agent-attachments--kind (kind)
   "The registry's plist of KIND, a symbol, or nil."
@@ -654,10 +656,11 @@ a row and shows it temporarily (default `rsr/agent-attachments--preview-target')
   "Test more specific kinds before general ones, independent of display order.")
 
 (defun rsr/agent-attachments--classify (link &optional label)
-  "Classify LINK, an Org link with or without brackets, as (:kind :target :label).
-The first kind in `rsr/agent-attachments--classification-order' whose
-:at-point accepts it wins; the target is the canonical spelling, so two spellings
-of one thing give one attachment.  LABEL, else the link's description, else nil.
+  "Classify an Org LINK as (:kind :target :label).
+LINK can have brackets or not.  The first kind in
+`rsr/agent-attachments--classification-order' whose :at-point accepts it wins.
+The target is canonical so two spellings of one thing give one attachment.
+The label is LABEL, else the link's description, else nil.
 An `orgit:' link to a checkout's root is that root's `file:' link."
   (let* ((split (rsr/agent-attachments--split-stored link))
          (link (rsr/agent-attachments--normalise (car split)))
@@ -955,7 +958,8 @@ the folder's or workspace's repository, else `~/'."
 
 (defun rsr/agent-attachments--worktrees (main)
   "The linked worktrees of main checkout MAIN, as (DIR . BRANCH) conses.
-Read from MAIN/.git/worktrees/*/gitdir; no process runs, and a remote MAIN has none."
+Read from MAIN/.git/worktrees/*/gitdir without running a process.
+Return nil for a remote MAIN."
   (let ((admin (and main (not (file-remote-p main))
                     (expand-file-name ".git/worktrees/" main))))
     (when (and admin (file-directory-p admin))
@@ -1119,7 +1123,7 @@ OWNER itself, and a terminal that is not running, are never offered."
                                     (cdr (rsr/agent-attachments--split-stored stored))))))
 
 (defun rsr/agent-attachments--pick-note (_owner)
-  "Read a note: an `org-roam' node when it is loaded, else a file under the Notes folder."
+  "Read an `org-roam' node if loaded, or a file in the Notes folder."
   (if (featurep 'org-roam)
       (let ((node (org-roam-node-read)))
         (rsr/agent-attachments--thing 'note (concat "id:" (org-roam-node-id node))
@@ -1182,7 +1186,7 @@ KIND is a registry kind, or `both' for an agent or a shell."
   "The owner of the dashboard or working-view line at point, or nil.
 A row is its session, a folder heading its folder, a workspace heading its
 workspace; a line outside any of them (the unfiled rows' headingless group
-excepted, which is its workspace's) is nil.  The current workspace does not change."
+excepted, which is its workspace's) is nil.  Do not switch workspaces."
   (let ((section (magit-current-section)) owner)
     (while (and section (not owner))
       (let ((value (oref section value)))
@@ -1232,7 +1236,8 @@ Nil with no workspace alive."
                                (list folder-id))))
 
 (defun rsr/agent-attachments--below (owner)
-  "OWNER, then what is in it: a workspace's folders and members, a folder's members."
+  "Return OWNER, followed by its descendants.
+A workspace has folders and members; a folder has only members."
   (cons owner
         (pcase (car owner)
           ('workspace
@@ -1316,12 +1321,6 @@ workspace; nil for a workspace or a session that is no member."
   "OWNER with what it is in: \"agent A1 in folder F in workspace W\"."
   (mapconcat #'rsr/agent-attachments--owner-name
              (nreverse (rsr/agent-attachments--owner-chain owner)) " in "))
-
-(defun rsr/agent-attachments--owner-prompt (owner group)
-  "The picker breadcrumb from OWNER's workspace down to OWNER and optional GROUP."
-  (concat (mapconcat (lambda (node) (cdr (rsr/agent-attachments--owner-label node)))
-                     (rsr/agent-attachments--owner-chain owner) " › ")
-           (when group (concat " › " group)) " › "))
 
 (defun rsr/agent-attachments--read-owner (&optional default)
   "Read an owner: a workspace, then a folder or the workspace, then an agent or
@@ -1657,12 +1656,6 @@ including when there is no candidate.  Return nil if no row was selected."
     (rsr/agent-attachments--attach owner (plist-get thing :kind) (plist-get thing :target)
                                    (plist-get thing :label))))
 
-(defun rsr/agent-attachments-up (owner &optional kind category)
-  "Open the picker one level above OWNER."
-  (if-let ((up (rsr/agent-attachments--up owner)))
-      (rsr/agent-attachments-list up kind category)
-    (user-error "Already at the top of the workspace")))
-
 (defun rsr/agent-attachments-attach-here (owner)
   "Attach something to OWNER: ask for its kind by letter, then pick it."
   (let* ((keys (mapconcat (lambda (k) (plist-get k :key)) rsr/agent-attachments-kinds ""))
@@ -1672,29 +1665,6 @@ including when there is no candidate.  Return nil if no row was selected."
                                     rsr/agent-attachments-kinds)
                           :kind)))
     (rsr/agent-attachments--attach-picked owner kind)))
-
-(defun rsr/agent-attachments-list (owner &optional kind category)
-  "Pick and open an attachment at OWNER or below it.
-With KIND, find just that kind: open a sole match directly, offer to attach
-when none match.  CATEGORY optionally limits rows to `attachment' or `inbox'."
-  (let* ((rsr/agent-attachments--entries (rsr/agent-sessions--live-entries))
-         (rows (rsr/agent-attachments--collect (rsr/agent-attachments--below owner)
-                                               (and kind (list kind))
-                                               (or category (and kind 'attachment)))))
-    (cond ((and kind (not rows) (not (eq category 'inbox)))
-           (when (y-or-n-p (format "Nothing of kind %s here.  Attach one? "
-                                   (plist-get (rsr/agent-attachments--kind kind) :label)))
-             (rsr/agent-attachments--attach-picked owner kind)))
-          ((and kind rows (not (cdr rows)))
-           (rsr/agent-attachments-visit (car rows)))
-          (t (when-let ((row (rsr/agent-attachments--select-row
-                             (rsr/agent-attachments--owner-prompt
-                              owner (rsr/agent-attachments--group-title
-                                     (if (eq category 'inbox) 'inbox kind)))
-                             rows 'agent-attachment
-                             `(("C-c ^" . ,(lambda () (rsr/agent-attachments-up owner kind category)))
-                               ("C-c +" . ,(lambda () (rsr/agent-attachments-attach-here owner)))))))
-               (rsr/agent-attachments-visit row))))))
 
 ;;;; Row actions
 
@@ -1864,9 +1834,11 @@ Embark passes the string directly to non-interactive action functions."
 (declare-function rsr/agent-sessions--file-other-histories "agent-sessions-shared" (file key path))
 (declare-function rsr/agent-sessions--submitted-versions "agent-sessions-shared" (histories))
 (declare-function rsr/agent-sessions--diff-versions "agent-sessions-shared" (versions buffer))
+(declare-function diff-no-select "diff" (old new &optional switches no-async buf))
 
 (defun rsr/agent-attachments--version-choices (versions)
-  "VERSIONS, oldest first, as (LABEL . PATH) for all but the newest, then the chain.
+  "Return (LABEL . PATH) for all but the newest version, plus the chain.
+VERSIONS is ordered oldest first.
 The chain is (LABEL . nil): every version against the next."
   (let ((total (length versions)) (n 0))
     (cons (cons "every version, each against the next" nil)
@@ -1945,7 +1917,8 @@ first version instead.  The item is marked read only once a diff is shown."
 ;; ones held, newest first, and lets one thing be attached again.
 
 (defun rsr/agent-attachments--history-folders (name)
-  "The folders of the ended workspaces named NAME, as (WORKSPACE-ID FOLDER-ID NAME)."
+  "List folders of ended workspaces named NAME.
+Return (WORKSPACE-ID FOLDER-ID NAME) triples."
   (sqlite-select (rsr/agent-sessions--db)
                  (format "SELECT f.workspace_id, f.id, f.name FROM %s f
                            JOIN workspaces w ON w.id = f.workspace_id

@@ -4,7 +4,7 @@
 # database; this checkout's entry is then loaded over it, the way
 # `rsr/agent-sessions-reload' does in a running Emacs.  The keel registrar
 # must then be this checkout's, so a reattach moves the member row to the
-# pane's durable key, and the retired `O' menu key must be gone from the live
+# pane's durable key, and the retired `O' menu, `s' and `S' sort keys must be gone from the live
 # keymap, which loading over it does not clear by itself.  `require' alone does
 # not replace a provided feature.
 # The extensions that sit on the dashboard (agent-jump, agent-workflow) are
@@ -30,15 +30,19 @@ else
   (fset (quote rsr/agent-keel-group-of) (lambda (&rest _) "g"))
   (rsr/agent-sessions--db)
   (princ (format "O before %s\n" (if (lookup-key rsr/agent-sessions-mode-map (kbd "O")) "bound" "unbound")))
+  (princ (format "s before %s\n" (if (lookup-key rsr/agent-sessions-mode-map (kbd "s")) "bound" "unbound")))
+  (princ (format "S before %s\n" (if (lookup-key rsr/agent-sessions-mode-map (kbd "S")) "bound" "unbound")))
   (let ((inhibit-message t))
     (load-file (expand-file-name "agent-sessions.el" (getenv "HOT_RELOAD_NEW"))))
   (fset (quote rsr/agent-keel-group-of) (lambda (&rest _) "g"))
   (princ (format "O after %s\n" (if (lookup-key rsr/agent-sessions-mode-map (kbd "O")) "bound" "unbound")))
+  (princ (format "s after %s\n" (if (lookup-key rsr/agent-sessions-mode-map (kbd "s")) "bound" "unbound")))
+  (princ (format "S after %s\n" (if (lookup-key rsr/agent-sessions-mode-map (kbd "S")) "bound" "unbound")))
   (princ (format "version %s\n" (rsr/agent-sessions--meta-get (rsr/agent-sessions--db)
                                                               "schema_version")))
   (dolist (fn (quote (rsr/agent-keel--register rsr/agent-keel--lost-entry
-                      rsr/agent-keel-show rsr/agent-jump--owner
-                      rsr/agent-workflow-menu)))
+                      rsr/agent-keel-show rsr/agent-search--line
+                      rsr/agent-jump--owner rsr/agent-workflow-menu)))
     (princ (format "%s %s\n" fn (if (and (symbol-file fn (quote defun))
                                          (string-prefix-p (file-truename (getenv "HOT_RELOAD_NEW"))
                                                           (file-truename (symbol-file fn (quote defun)))))
@@ -50,9 +54,9 @@ else
     (princ (format "member %S\n" (mapcar (function car)
                                          (sqlite-select (rsr/agent-sessions--db)
                                                         "SELECT key FROM members"))))))' 2>&1)
-  for line in 'O before bound' 'O after unbound' 'version 4' 'rsr/agent-keel--register new' 'rsr/agent-keel--lost-entry new' \
-              'rsr/agent-keel-show new' 'rsr/agent-jump--owner new' \
-              'rsr/agent-workflow-menu new' 'member ("keel:own-1")'; do
+  for line in 'O before bound' 'O after unbound' 's before bound' 's after unbound' 'S before bound' 'S after unbound' 'version 4' 'rsr/agent-keel--register new' 'rsr/agent-keel--lost-entry new' \
+              'rsr/agent-keel-show new' 'rsr/agent-search--line new' \
+              'rsr/agent-jump--owner new' 'rsr/agent-workflow-menu new' 'member ("keel:own-1")'; do
     grep -qxF -- "$line" <<<"$out" || fail "hot reload: expected '$line'; got: $(tail -n 8 <<<"$out")"
   done
 fi
@@ -105,11 +109,16 @@ else
   (princ (format "second load mode-line %s\n"
                  (length (seq-filter (lambda (e) (equal e (quote (:eval (rsr/agent-workspace-mode-line)))))
                                      global-mode-string))))
+  (princ (format "second load redraw-dirty %s %s\n"
+                 (length (seq-filter (lambda (f) (eq f (quote rsr/agent-sessions--redraw-dirty)))
+                                     window-buffer-change-functions))
+                 (length (seq-filter (lambda (f) (eq f (quote rsr/agent-sessions--redraw-dirty)))
+                                     window-configuration-change-hook))))
   (princ (format "second load track %s\n"
                  (length (seq-filter (lambda (f) (eq f (quote rsr/agent-workspace--track)))
                                      window-configuration-change-hook)))))' 2>&1)
   for line in 'startup waiting' 'mode-line 1' 'track 1' 'on-window 1' 'save-on-exit 1' \
-              'terminal-link t' 'heartbeat timers 1' 'second load mode-line 1' 'second load track 1'; do
+              'terminal-link t' 'heartbeat timers 1' 'second load mode-line 1' 'second load track 1' 'second load redraw-dirty 1 1'; do
     grep -qxF -- "$line" <<<"$out" || fail "hot reload over main: expected '$line'; got: $(tail -n 12 <<<"$out")"
   done
 fi

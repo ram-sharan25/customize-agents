@@ -38,7 +38,7 @@ shared things, which call them.")
   '(agent-sessions-spool agent-sessions-keel agent-sessions-keel-layout)
   "The keel backend's features, in load order: the base requires them first.")
 
-(defconst rsr/agent-sessions--extension-modules '(agent-workflow agent-jump)
+(defconst rsr/agent-sessions--extension-modules '(agent-workflow agent-search agent-jump)
   "The features that use the dashboard and are not required by it, in load order.
 They are loaded again only when they were loaded before.")
 
@@ -80,6 +80,9 @@ They are loaded again only when they were loaded before.")
 (define-key rsr/agent-sessions-mode-map (kbd "O") nil)
 ;; `d' (the file diff) went with the file and link rows.
 (define-key rsr/agent-sessions-mode-map (kbd "d") nil)
+;; `s' and `S' (the sort toggles) went with the sort modes.
+(define-key rsr/agent-sessions-mode-map (kbd "s") nil)
+(define-key rsr/agent-sessions-mode-map (kbd "S") nil)
 (define-key rsr/agent-sessions-mode-map (kbd "V") #'rsr/agent-sessions-toggle-dashboard-view)
 (define-key rsr/agent-sessions-mode-map (kbd "RET") #'rsr/agent-sessions-jump)
 (define-key rsr/agent-sessions-mode-map (kbd "?") #'rsr/agent-sessions-describe-mode)
@@ -103,8 +106,6 @@ They are loaded again only when they were loaded before.")
   #'rsr/agent-sessions-toggle-overview)
 (define-key rsr/agent-sessions-mode-map (kbd "<S-tab>")
   #'rsr/agent-sessions-toggle-overview)
-(define-key rsr/agent-sessions-mode-map (kbd "s") #'rsr/agent-sessions-toggle-sort)
-(define-key rsr/agent-sessions-mode-map (kbd "S") #'rsr/agent-sessions-toggle-attention-sort)
 (define-key rsr/agent-sessions-mode-map (kbd "F") #'rsr/agent-sessions-folder-action)
 (define-key rsr/agent-sessions-mode-map (kbd "W") #'rsr/agent-sessions-toggle-working-view)
 (define-key rsr/agent-sessions-mode-map (kbd "y") #'rsr/agent-sessions-bring-in)
@@ -117,6 +118,13 @@ They are loaded again only when they were loaded before.")
 (define-key rsr/agent-sessions-mode-map (kbd "M-n") #'rsr/agent-sessions-move-down)
 (define-key rsr/agent-sessions-mode-map (kbd "M-p") #'rsr/agent-sessions-move-up)
 (define-key rsr/agent-sessions-mode-map (kbd "C-c C-o") #'rsr/agent-sessions-clear-manual-order)
+
+;; A dashboard whose redraw was skipped while hidden is drawn when shown; the
+;; second hook catches a window configuration restored (`winner-undo').
+;; Installed at load, not in `rsr/agent-session-setup', so a reload into a
+;; running Emacs gets it too; `add-hook' does not add a function twice.
+(add-hook 'window-buffer-change-functions #'rsr/agent-sessions--redraw-dirty)
+(add-hook 'window-configuration-change-hook #'rsr/agent-sessions--redraw-dirty)
 
 ;;;###autoload
 (defun rsr/agent-session-setup ()
@@ -197,9 +205,13 @@ the keel adoption at startup, and starting the Emacs server
 ;;;###autoload (autoload 'rsr/agent-sessions-working-view-pick "agent-sessions-commands" "Pick an agent or terminal from workspaces in the working view and jump to it." t)
 ;;;###autoload (autoload 'rsr/agent-sessions-kill-agent "agent-sessions-commands" "Kill the current agent, the dashboard row at point, or a picked live agent." t)
 
+;; A load-file from a worktree must find that checkout's search command too.
+(autoload 'rsr/agent-search (expand-file-name "agent-search" rsr/agent-sessions--dir)
+  "Search attachments at the current workspace level." t)
+
 ;; The extensions sit on the dashboard and require it, so they are replaced
-;; last, once the entry and its modules are new: the workflow keys, then the
-;; jump, which requires them.
+;; last, once the entry and its modules are new: the workflow and search
+;; modules first, then the jump, which requires them.
 (when load-file-name
   (dolist (extension rsr/agent-sessions--extension-modules)
     (when (featurep extension)
