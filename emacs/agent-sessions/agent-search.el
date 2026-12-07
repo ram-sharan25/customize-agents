@@ -250,6 +250,8 @@ PIECES are (TYPE START END), offsets used by the structural editor."
 ;;;; Editing the search line
 
 (declare-function consult--read "consult" (table &rest options))
+(declare-function rsr/agent-workflow--select-main-window "agent-workflow" ())
+(declare-function vertico--goto "vertico" (index))
 (declare-function vertico--update "vertico" (&optional interruptible))
 (declare-function vertico-exit "vertico" (&optional arg))
 (defvar vertico--input)
@@ -259,7 +261,9 @@ PIECES are (TYPE START END), offsets used by the structural editor."
 (defvar vertico-count-format)
 (defvar orderless-matching-styles)
 (defvar embark-candidate-collectors)
+(defvar embark-default-action-overrides)
 (defvar embark-transformer-alist)
+(defvar embark--run-after-command-functions)
 (defvar rsr/agent-search--attach nil)
 
 (defun rsr/agent-search--input () (rsr/agent-search--parse (minibuffer-contents-no-properties)))
@@ -360,6 +364,136 @@ PIECES are (TYPE START END), offsets used by the structural editor."
             (user-error "Choose a workspace, folder or session first")))
   (exit-minibuffer))
 
+;;;; Finding files in a folder attachment
+
+(defconst rsr/agent-search--file-limit 20000
+  "Maximum number of file candidates shown.")
+
+(defun rsr/agent-search--walk-files (folder limit)
+  "List up to LIMIT files below FOLDER, without descending symlinked dirs."
+  (let* ((dirs (list folder)) (tail dirs) (count 0) files)
+    (while (and dirs (< count limit))
+      (let ((dir (pop dirs)))
+        (unless dirs (setq tail nil))
+        (cl-loop for path in (condition-case nil
+                                 (directory-files dir t directory-files-no-dot-files-regexp)
+                               (file-error nil))
+               while (< count limit)
+               unless (member (file-name-nondirectory path)
+                              '(".git" ".hg" ".svn" "node_modules" ".venv" "__pycache__" ".cache"))
+               do (cond ((file-directory-p path)
+                         (unless (file-symlink-p path)
+                           (let ((cell (list path)))
+                             (if tail (setcdr tail cell) (setq dirs cell))
+                             (setq tail cell))))
+                        ((file-regular-p path)
+                         (push (file-relative-name path folder) files)
+                         (cl-incf count))))))
+    (nreverse files)))
+
+(defun rsr/agent-search--folder-files (folder)
+  "List files relative to FOLDER, honoring Git ignores inside a checkout."
+  (let ((default-directory folder) files)
+    (when (locate-dominating-file folder ".git")
+      (setq files
+            (condition-case nil
+                (with-temp-buffer
+                  (let ((coding-system-for-read
+                         (coding-system-change-eol-conversion
+                          (or file-name-coding-system default-file-name-coding-system 'utf-8) 'unix)))
+                    (when (eq 0 (process-file "git" nil '(t nil) nil
+                                              "ls-files" "-z" "-co" "--exclude-standard" "--"))
+                      (goto-char (point-min))
+                      (let ((seen (make-hash-table :test 'equal)) (start (point)) result)
+                        (while (and (< (hash-table-count seen) rsr/agent-search--file-limit)
+                                    (search-forward "\0" nil t))
+                          (let ((name (buffer-substring-no-properties start (1- (point)))))
+                            (setq start (point))
+                            (when (and (not (gethash name seen))
+                                       (file-regular-p (expand-file-name (concat "./" name) folder)))
+                              (puthash name t seen)
+                              (push name result))))
+                        (nreverse result)))))
+              (file-error nil))))
+    (unless files (setq files (rsr/agent-search--walk-files folder rsr/agent-search--file-limit)))
+    (when (>= (length files) rsr/agent-search--file-limit)
+      (message "Showing first %d files" rsr/agent-search--file-limit))
+    files))
+
+(defun rsr/agent-search--find-file ()
+  "Find a file inside the selected folder attachment."
+  (interactive)
+  (let* ((row (rsr/agent-search--selected))
+         (target (plist-get row :target))
+         (path (and (memq (plist-get row :kind) '(codebase worktree plan file))
+                    (stringp target)
+                    (car (rsr/agent-attachments--file-parts target))))
+         (folder (and path (not (file-remote-p path)) (file-directory-p path)
+                      (file-name-as-directory (expand-file-name path))))
+         (files (and folder (rsr/agent-search--folder-files folder))))
+    (unless row (user-error "Narrow to one row first"))
+    (unless folder
+      (if (and path (not (file-remote-p path)) (not (file-exists-p path)))
+          (user-error "Folder is missing: %s" path)
+        (user-error "This row is not a folder")))
+    (unless files (user-error "No files in %s" folder))
+    ;; Unwind the search reader and its preview before switching prompts.
+    (throw 'rsr/agent-search--find-file
+           (list :find-directory folder :files files :row row
+                 :line (minibuffer-contents-no-properties)
+                 :point (- (point) (minibuffer-prompt-end))))))
+
+(defun rsr/agent-search--file-path (folder candidate)
+  ;; A literal name starting with `~' is still relative to the attachment.
+  (expand-file-name (concat "./" (substring-no-properties candidate)) folder))
+
+(defun rsr/agent-search--embark-file (folder _category candidate)
+  (cons 'file (rsr/agent-search--file-path folder candidate)))
+
+(defun rsr/agent-search--file-del ()
+  (interactive)
+  (if (string-empty-p (minibuffer-contents-no-properties))
+      (abort-recursive-edit)
+    (call-interactively #'backward-delete-char-untabify)))
+
+(defvar-keymap rsr/agent-search--file-map
+  "DEL" #'rsr/agent-search--file-del "<backspace>" #'rsr/agent-search--file-del)
+
+(defun rsr/agent-search--file-setup (folder)
+  (setq-local completion-ignore-case t)
+  (rsr/agent-search--styles 'agent-attachment-file)
+  (use-local-map (make-composed-keymap rsr/agent-search--file-map (current-local-map)))
+  (when (require 'embark nil t)
+    (setq-local embark-transformer-alist
+                (cons (cons 'agent-attachment-file (apply-partially #'rsr/agent-search--embark-file folder))
+                      embark-transformer-alist))
+    (setq-local embark-default-action-overrides
+                (cons '(file . find-file) embark-default-action-overrides))))
+
+(defun rsr/agent-search--read-file (folder files)
+  "Choose a file in FOLDER from relative FILES, returning its absolute path."
+  (let* ((name (file-name-nondirectory (directory-file-name folder)))
+         (prompt (format "%s › find file: " (if (string-empty-p name) folder name)))
+         (candidate
+          (minibuffer-with-setup-hook (:append (lambda () (rsr/agent-search--file-setup folder)))
+            (rsr/agent-sessions--pick
+             prompt files 'agent-attachment-file
+             :preview (cons 'auto (lambda (candidate)
+                                    (let ((path (rsr/agent-search--file-path folder candidate)))
+                                      (when (and (not (file-remote-p path)) (file-regular-p path))
+                                        (rsr/agent-attachments--preview-path path)))))))))
+    (when candidate (rsr/agent-search--file-path folder candidate))))
+
+(defun rsr/agent-search--visit-file (file)
+  "Visit FILE without stamping the folder attachment."
+  (if (file-regular-p file)
+      (progn
+        (rsr/agent-workspace--before-jump)
+        (require 'agent-workflow)
+        (rsr/agent-workflow--select-main-window)
+        (find-file file))
+    (message "Not a regular file: %s" file)))
+
 (defvar-keymap rsr/agent-search--map
   "DEL" #'rsr/agent-search--del "<backspace>" #'rsr/agent-search--del
   "M-DEL" #'rsr/agent-search--m-del "M-<backspace>" #'rsr/agent-search--m-del
@@ -368,6 +502,8 @@ PIECES are (TYPE START END), offsets used by the structural editor."
   "C-c ^" #'rsr/agent-search--up "C-c +" #'rsr/agent-search--attach
   "C-c ." (lambda () (interactive) (rsr/agent-search--toggle 'here))
   "C-c DEL" (lambda () (interactive) (rsr/agent-search--toggle nil)))
+;; The search map may already be live when the module is reloaded.
+(keymap-set rsr/agent-search--map "C-c f" #'rsr/agent-search--find-file)
 (dolist (k rsr/agent-attachments-kinds)
   (let ((kind (plist-get k :kind)))
     (keymap-set rsr/agent-search--map (concat "C-c k " (plist-get k :key))
@@ -417,9 +553,9 @@ PIECES are (TYPE START END), offsets used by the structural editor."
                                                            #'rsr/agent-search--table)))))
     (overlay-put rsr/agent-search--count-overlay 'before-string (format "%d/%d " matches total))))
 
-(defun rsr/agent-search--styles ()
+(defun rsr/agent-search--styles (&optional category)
   (when rsr/agent-attachments-fuzzy
-    (if (memq 'orderless (completion--styles '(metadata (category . agent-attachment))))
+    (if (memq 'orderless (completion--styles `(metadata (category . ,(or category 'agent-attachment)))))
         (progn (require 'orderless)
                (unless (memq 'orderless-flex orderless-matching-styles)
                  (setq-local orderless-matching-styles (append orderless-matching-styles '(orderless-flex)))))
@@ -450,15 +586,39 @@ PIECES are (TYPE START END), offsets used by the structural editor."
       (funcall state action (and (listp value) (or (plist-get value :jump)
                                                    (and (plist-get value :target) value)))))))
 
-(defun rsr/agent-search--read (line)
+(defun rsr/agent-search--restore (resume)
+  (goto-char (min (point-max) (+ (minibuffer-prompt-end) (plist-get resume :point))))
+  (when (bound-and-true-p vertico--input)
+    (vertico--update)
+    (when-let ((index (seq-position vertico--candidates (plist-get resume :row)
+                                    (lambda (candidate row) (eq (rsr/agent-search--value candidate) row)))))
+      (vertico--goto index))))
+
+(defun rsr/agent-search--read-prompt (line resume)
   (rsr/agent-search--scope (rsr/agent-search--path (rsr/agent-search--parse line)))
-  (minibuffer-with-setup-hook (:append #'rsr/agent-search--setup)
-    (if (require 'consult nil t)
-        (consult--read #'rsr/agent-search--table :prompt "Search: " :category 'agent-attachment
-                       :initial line :lookup #'rsr/agent-search--lookup :require-match t :sort nil
-                       :annotate #'rsr/agent-search--affix :group #'rsr/agent-search--group
-                       :state (and rsr/agent-sessions-picker-preview (rsr/agent-search--preview-state)))
-      (rsr/agent-search--lookup (completing-read "Search: " #'rsr/agent-search--table nil t line)))))
+  (catch 'rsr/agent-search--find-file
+    (minibuffer-with-setup-hook
+        (:append (lambda () (rsr/agent-search--setup) (when resume (rsr/agent-search--restore resume))))
+      (if (require 'consult nil t)
+          (consult--read #'rsr/agent-search--table :prompt "Search: " :category 'agent-attachment
+                         :initial line :lookup #'rsr/agent-search--lookup :require-match t :sort nil
+                         :annotate #'rsr/agent-search--affix :group #'rsr/agent-search--group
+                         :state (and rsr/agent-sessions-picker-preview (rsr/agent-search--preview-state)))
+        (rsr/agent-search--lookup (completing-read "Search: " #'rsr/agent-search--table nil t line))))))
+
+(defun rsr/agent-search--read (line)
+  (let ((value (rsr/agent-search--read-prompt line nil)))
+    (while (and (consp value) (plist-get value :find-directory))
+      (setq value (if-let ((file (condition-case err
+                                    (rsr/agent-search--read-file (plist-get value :find-directory)
+                                                                 (plist-get value :files))
+                                  (quit
+                                   (when (bound-and-true-p embark--run-after-command-functions)
+                                     (signal (car err) (cdr err)))
+                                   nil))))
+                      (list :file file)
+                    (rsr/agent-search--read-prompt (plist-get value :line) value))))
+    value))
 
 (defun rsr/agent-search--snapshot (&optional start filters open-sole)
   "Build the initial search snapshot for START, FILTERS, and OPEN-SOLE."
@@ -487,7 +647,8 @@ PIECES are (TYPE START END), offsets used by the structural editor."
   "Search attachments at START (an owner or line string), with FILTERS.
 Interactively, start at the level at point.  With OPEN-SOLE non-nil, a sole
 attachment matching FILTERS at START and below opens directly; inbox items do
-not count.  TAB enters a child level or settles a filter; RET opens."
+not count.  TAB enters a child level or settles a filter; RET opens.
+C-c f finds a file in the selected folder attachment."
   (interactive)
   (let* ((snap (rsr/agent-search--snapshot start filters open-sole))
          (rsr/agent-attachments--entries (plist-get snap :entries))
@@ -503,6 +664,7 @@ not count.  TAB enters a child level or settles a filter; RET opens."
              (chosen (and (consp v) (plist-get v :level))))
         (cond (rsr/agent-search--attach (rsr/agent-attachments-attach-here rsr/agent-search--attach))
               ((not (consp v)) nil)
+              ((plist-get v :file) (rsr/agent-search--visit-file (plist-get v :file)))
               ((eq (car chosen) 'workspace)
                (rsr/agent-workspace--switch-to (rsr/agent-attachments--owner-id chosen)))
               ((eq (car chosen) 'session)

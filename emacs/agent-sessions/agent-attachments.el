@@ -1581,12 +1581,9 @@ the same kind and target.  Derived rows are attachments, so none come with the
     (set-window-dedicated-p window nil)
     (set-window-buffer window buffer)))
 
-(defun rsr/agent-attachments--preview-target (row)
-  "Preview local `file:' target of ROW in another window as a temporary buffer."
-  (when-let* ((target (plist-get row :target))
-              ((string-prefix-p "file:" target))
-              (buffer (rsr/agent-sessions--preview-file
-                       (car (rsr/agent-attachments--file-parts target))))
+(defun rsr/agent-attachments--preview-path (path)
+  "Preview local PATH in another window as a temporary buffer."
+  (when-let* ((buffer (rsr/agent-sessions--preview-file path))
               (here (selected-window))
               (other (or (seq-find (lambda (window)
                                      (and (not (eq here window))
@@ -1596,6 +1593,12 @@ the same kind and target.  Derived rows are attachments, so none come with the
                          (ignore-errors (split-window here nil 'right))
                          (ignore-errors (split-window here nil 'below)))))
     (rsr/agent-attachments--preview-in-window other buffer)))
+
+(defun rsr/agent-attachments--preview-target (row)
+  "Preview local `file:' target of ROW in another window as a temporary buffer."
+  (when-let* ((target (plist-get row :target))
+              (path (car (rsr/agent-attachments--file-parts target))))
+    (rsr/agent-attachments--preview-path path)))
 
 (defun rsr/agent-attachments--preview-agent (row)
   "Preview ROW's live agent pane behind the popup, or nothing if not running."

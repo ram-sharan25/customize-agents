@@ -110,6 +110,8 @@ The /Go to/ group shows child levels: workspaces under =all ›=, then folders a
 
 =RET= switches to a workspace, enters a folder, jumps to an agent or shell, or opens an attachment, depending on the row; =C-g= cancels. After /Go to/, Inbox comes first, then the groups by kind. Each group orders unread first, then most recently opened.
 
+=C-c f= on a codebase, worktree, plan folder or file attachment that points to a directory opens a second prompt, such as =repo › find file: =. Fuzzy-find by relative path: in a Git checkout, tracked and untracked non-ignored files are listed; if Git fails or finds none, a breadth-first walk skips directories such as =node_modules= and =.venv=. Both listings show at most 20,000 files and announce when the cap is reached. Consult previews the selected file without visiting it, and Embark acts on its absolute path. =RET= visits the file without marking the attachment opened or read. =C-g= or =DEL= on an empty file prompt goes back to the same search line and row.
+
 Use Embark (=C-.= if bound to =embark-act=) on a candidate:
 
 | Action | Does |
@@ -144,7 +146,7 @@ The completion categories below work with ordinary Emacs completion. Prompts for
   (require 'vertico-multiform)
   (setq vertico-posframe-vertico-multiform-key nil) ; no toggle in other prompts
   (require 'vertico-posframe)
-  (dolist (category '(agent-attachment agent-attachment-history
+  (dolist (category '(agent-attachment agent-attachment-file agent-attachment-history
                       agent-workspace agent-sessionizer agent-live-session))
     (setf (alist-get category vertico-multiform-categories) '(posframe)))
   (setf (alist-get 'agent-working-view vertico-multiform-categories)
