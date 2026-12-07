@@ -363,6 +363,294 @@ events that followed left it there for the rest of the turn."
         (rsr/agent-sessions--insert-session entry 1 t)
         (should (string-match-p "\\`    └ ○ " (buffer-string)))))))
 
+(ert-deftest rsr/agent-sessions-row-parts-reproduces-rows ()
+  "Composing rows via `rsr/agent-sessions-row-parts' matches the legacy layout."
+  (cl-letf (((symbol-function 'rsr/agent-sessions--icon) (lambda (_) ""))
+            ((symbol-function 'rsr/agent-sessions--session-state)
+             (lambda (s) (plist-get s :state)))
+            ((symbol-function 'rsr/agent-orchestration--row-badge)
+             (lambda (id) (if (equal id "a1") "  ✉2" "")))
+            ((symbol-function 'rsr/agent-workspace--session-key)
+             (lambda (s) (plist-get s :agent-session-id)))
+            ((symbol-function 'rsr/agent-sessions--unread-of)
+             (lambda (owner)
+               (if (equal owner (rsr/agent-attachments--owner 'session "sid-1")) 3 0)))
+            ((symbol-function 'rsr/agent-sessions--session-branch)
+             (lambda (s) (plist-get s :branch)))
+            ((symbol-function 'rsr/agent-sessions--insert-note) #'ignore))
+    ;; Agent row with unread inbox, badge, @label, branch and state.
+    (let* ((rsr/agent-sessions-worktree-label 'folder)
+           (entry (list :id "a1" :title "✳ Build feature" :at-label "@feat"
+                        :session (list :agent-type "claude"
+                                       :agent-session-id "sid-1"
+                                       :status 'running
+                                       :branch "feat/x"
+                                       :state "IMPLEMENTING")))
+           (rendered (with-temp-buffer
+                       (rsr/agent-sessions-mode)
+                       (let ((inhibit-read-only t)
+                             (rsr/agent-sessions--row-status nil)
+                             (rsr/agent-sessions--row-buffers nil))
+                         (rsr/agent-sessions--insert-session entry))
+                       (buffer-string)))
+           (expected
+            (rsr/agent-sessions--row-text
+             (concat "    "
+                     (propertize "● " 'font-lock-face 'rsr/agent-session-status-running)
+                     "Build feature"
+                     " ✉3"
+                     "  ✉2"
+                     (propertize "  @feat" 'font-lock-face 'rsr/agent-session-worktree-name)
+                     (rsr/agent-sessions--detail "  (feat/x)")
+                     "  "
+                     (propertize "claude" 'font-lock-face 'rsr/agent-session-agent))
+             "IMPLEMENTING" "\n" 'default)))
+      (should (equal-including-properties rendered expected)))
+    ;; Nested child row with suppressed parent note vs unsuppressed parent note.
+    (let* ((rsr/agent-sessions-worktree-label 'branch)
+           (child (list :id "c1" :title "Review"
+                        :session (list :agent-type "pi"
+                                       :status 'stopped
+                                       :branched-from '("p1" . "Parent"))))
+           (render-child
+            (lambda (suppress)
+              (with-temp-buffer
+                (rsr/agent-sessions-mode)
+                (let ((inhibit-read-only t)
+                      (rsr/agent-sessions--row-status nil)
+                      (rsr/agent-sessions--row-buffers nil))
+                  (rsr/agent-sessions--insert-session child 1 suppress))
+                (buffer-string))))
+           (expected-suppressed
+            (rsr/agent-sessions--row-text
+             (concat "    "
+                     (propertize "└ " 'font-lock-face 'rsr/agent-session-detail)
+                     (propertize "○ " 'font-lock-face 'rsr/agent-session-status-stopped)
+                     "Review"
+                     "  "
+                     (propertize "pi" 'font-lock-face 'rsr/agent-session-agent))
+             nil "\n" 'default))
+           (expected-unsuppressed
+            (rsr/agent-sessions--row-text
+             (concat "    "
+                     (propertize "└ " 'font-lock-face 'rsr/agent-session-detail)
+                     (propertize "○ " 'font-lock-face 'rsr/agent-session-status-stopped)
+                     "Review"
+                     (rsr/agent-sessions--detail "  ↳ from Parent")
+                     "  "
+                     (propertize "pi" 'font-lock-face 'rsr/agent-session-agent))
+             nil "\n" 'default)))
+      (should (equal-including-properties (funcall render-child t) expected-suppressed))
+      (should (equal-including-properties (funcall render-child nil) expected-unsuppressed)))
+    ;; Plain row.
+    (let* ((plain (list :id "p1" :title "zsh" :at-label "@main"
+                        :session (list :agent-type 'keel
+                                       :synthetic-terminal t
+                                       :status 'idle)))
+           (rendered (with-temp-buffer
+                       (rsr/agent-sessions-mode)
+                       (let ((inhibit-read-only t)
+                             (rsr/agent-sessions--row-status nil)
+                             (rsr/agent-sessions--row-buffers nil))
+                         (rsr/agent-sessions--insert-session plain))
+                       (buffer-string)))
+           (expected
+            (rsr/agent-sessions--row-text
+             (concat "    "
+                     (propertize "◐ " 'font-lock-face 'rsr/agent-session-status-idle)
+                     "zsh"
+                     (propertize "  @main" 'font-lock-face 'rsr/agent-session-worktree-name)
+                     "  "
+                     (propertize "keel" 'font-lock-face 'rsr/agent-session-agent))
+             nil "\n" 'default)))
+      (should (equal-including-properties rendered expected)))))
+
+(ert-deftest rsr/agent-sessions-row-parts-custom-part ()
+  "A custom function added to `rsr/agent-sessions-row-parts' appears in the row."
+  (with-temp-buffer
+    (rsr/agent-sessions-mode)
+    (let ((inhibit-read-only t)
+          (rsr/agent-sessions--row-status nil)
+          (rsr/agent-sessions--row-buffers nil)
+          (rsr/agent-sessions-row-parts
+           (append rsr/agent-sessions-row-parts
+                   (list (lambda (entry _ctx)
+                           (format " [%s]" (plist-get entry :id)))
+                         (lambda (_entry ctx)
+                           (when (plist-get ctx :suppress-parent-note) " [nested]")))))
+          (entry (list :id "x1" :title "Shell"
+                       :session (list :agent-type "claude" :status 'stopped))))
+      (cl-letf (((symbol-function 'rsr/agent-sessions--icon) (lambda (_) ""))
+                ((symbol-function 'rsr/agent-sessions--session-state) #'ignore)
+                ((symbol-function 'rsr/agent-orchestration--row-badge) (lambda (_) ""))
+                ((symbol-function 'rsr/agent-sessions--insert-note) #'ignore))
+        (rsr/agent-sessions--insert-session entry 1 t)
+        (should (string-match-p "\\[x1\\] \\[nested\\]" (buffer-string)))))))
+
+(ert-deftest rsr/agent-sessions-row-part-path-plain-vs-agent ()
+  "Plain rows show abbreviated cwd in detail face; agent rows do not."
+  (let* ((home (expand-file-name "~/"))
+         (short-dir (expand-file-name "work/app" home))
+         (long-dir (expand-file-name "Stillness/Development/customize-agents/terminal-path" home))
+         (plain-buf (generate-new-buffer " *plain-path-test*"))
+         (agent-buf (generate-new-buffer " *agent-path-test*")))
+    (unwind-protect
+        (progn
+          (with-current-buffer plain-buf (setq default-directory (file-name-as-directory short-dir)))
+          (with-current-buffer agent-buf (setq default-directory (file-name-as-directory short-dir)))
+          (cl-letf (((symbol-function 'rsr/agent-sessions--icon) (lambda (_) ""))
+                    ((symbol-function 'rsr/agent-sessions--session-state) #'ignore)
+                    ((symbol-function 'rsr/agent-orchestration--row-badge) (lambda (_) ""))
+                    ((symbol-function 'rsr/agent-sessions--insert-note) #'ignore)
+                    ((symbol-function 'rsr/agent-keel-pane-p) (lambda (_) nil)))
+            ;; Short home-relative path on plain row.
+            (let ((out (with-temp-buffer
+                         (rsr/agent-sessions-mode)
+                         (let ((inhibit-read-only t)
+                               (rsr/agent-sessions--row-status nil)
+                               (rsr/agent-sessions--row-buffers nil))
+                           (rsr/agent-sessions--insert-session
+                            (list :id "p1" :title "zsh"
+                                  :session (list :buffer plain-buf
+                                                 :agent-type 'keel
+                                                 :synthetic-terminal t
+                                                 :status 'idle))))
+                         (buffer-string))))
+              (should (string-match-p "  ~/work/app  keel" out))
+              (let ((pos (string-match "~/work/app" out)))
+                (should (equal (get-text-property pos 'font-lock-face out)
+                               '(rsr/agent-session-detail default)))))
+            ;; Long path is shortened sensibly with `~/…/'.
+            (with-current-buffer plain-buf (setq default-directory (file-name-as-directory long-dir)))
+            (let ((out (with-temp-buffer
+                         (rsr/agent-sessions-mode)
+                         (let ((inhibit-read-only t)
+                               (rsr/agent-sessions--row-status nil)
+                               (rsr/agent-sessions--row-buffers nil))
+                           (rsr/agent-sessions--insert-session
+                            (list :id "p1" :title "zsh"
+                                  :session (list :buffer plain-buf
+                                                 :agent-type 'keel
+                                                 :synthetic-terminal t
+                                                 :status 'idle))))
+                         (buffer-string))))
+              (should (string-match-p "  ~/…/customize-agents/terminal-path  keel" out)))
+            ;; Agent row omits the path part.
+            (let ((out (with-temp-buffer
+                         (rsr/agent-sessions-mode)
+                         (let ((inhibit-read-only t)
+                               (rsr/agent-sessions--row-status nil)
+                               (rsr/agent-sessions--row-buffers nil))
+                           (rsr/agent-sessions--insert-session
+                            (list :id "a1" :title "Work"
+                                  :session (list :buffer agent-buf
+                                                 :agent-type "claude"
+                                                 :status 'running))))
+                         (buffer-string))))
+              (should-not (string-match-p "~/work/app" out)))))
+      (kill-buffer plain-buf)
+      (kill-buffer agent-buf))))
+
+(ert-deftest rsr/agent-sessions-row-part-path-tracks-cd ()
+  "A `cd' shows once `default-directory' changes, with no owner call."
+  (let* ((home (expand-file-name "~/"))
+         (kbuf (generate-new-buffer " *keel-cd*"))
+         (instance "inst-1"))
+    (unwind-protect
+        (progn
+          (with-current-buffer kbuf
+            (setq-local rsr/agent-keel--id "k1")
+            (setq default-directory (expand-file-name "keel-a/" home)))
+          (cl-letf (((symbol-function 'rsr/agent-sessions--icon) (lambda (_) ""))
+                    ((symbol-function 'rsr/agent-sessions--session-state) #'ignore)
+                    ((symbol-function 'rsr/agent-orchestration--row-badge) (lambda (_) ""))
+                    ((symbol-function 'rsr/agent-sessions--insert-note) #'ignore)
+                    ((symbol-function 'rsr/agent-keel-pane-p) (lambda (b) (eq b kbuf)))
+                    ((symbol-function 'rsr/agent-keel--call)
+                     (lambda (&rest _) (error "render must not call keel")))
+                    ((symbol-function 'rsr/agent-keel-list)
+                     (lambda (&rest _) (error "render must not call keel"))))
+            (let ((rsr/agent-keel--instance instance)
+                  (render
+                   (lambda ()
+                     (rsr/agent-sessions--with-file-memo
+                       (with-temp-buffer
+                         (rsr/agent-sessions-mode)
+                         (let ((inhibit-read-only t)
+                               (rsr/agent-sessions--row-status nil)
+                               (rsr/agent-sessions--row-buffers nil))
+                           (rsr/agent-sessions--insert-session
+                            (list :id "r1" :title "zsh"
+                                  :session (list :buffer kbuf
+                                                 :agent-type 'keel
+                                                 :synthetic-terminal t
+                                                 :status 'idle))))
+                         (buffer-string))))))
+              (should (string-match-p "~/keel-a" (funcall render)))
+              ;; What `--sync' does after the owner reports a new cwd.
+              (with-current-buffer kbuf
+                (setq default-directory (expand-file-name "keel-b/" home)))
+              (let ((out (funcall render)))
+                (should (string-match-p "~/keel-b" out))
+                (should-not (string-match-p "keel-a" out)))
+              (should (equal rsr/agent-keel--instance instance)))))
+      (let ((kill-buffer-query-functions nil))
+        (kill-buffer kbuf)))))
+
+(ert-deftest rsr/agent-sessions-row-part-error-leaves-row-drawn ()
+  "A row part that signals adds nothing and does not fail the row."
+  (with-temp-buffer
+    (rsr/agent-sessions-mode)
+    (let ((inhibit-read-only t)
+          (rsr/agent-sessions--row-status nil)
+          (rsr/agent-sessions--row-buffers nil)
+          (rsr/agent-sessions--failed-row-parts nil)
+          (rsr/agent-sessions-row-parts
+           (append rsr/agent-sessions-row-parts
+                   (list (lambda (_entry _ctx) (error "boom"))
+                         (lambda (_entry _ctx) " [after]"))))
+          (messages 0)
+          (entry (list :id "x1" :title "Shell"
+                       :session (list :agent-type "claude" :status 'stopped))))
+      (cl-letf (((symbol-function 'rsr/agent-sessions--icon) (lambda (_) ""))
+                ((symbol-function 'rsr/agent-sessions--session-state) #'ignore)
+                ((symbol-function 'rsr/agent-orchestration--row-badge) (lambda (_) ""))
+                ((symbol-function 'rsr/agent-sessions--insert-note) #'ignore)
+                ((symbol-function 'message)
+                 (lambda (&rest _) (cl-incf messages))))
+        (rsr/agent-sessions--insert-session entry)
+        (rsr/agent-sessions--insert-session entry)
+        (should (string-match-p "Shell.*claude \\[after\\]" (buffer-string)))
+        (should (= messages 1))))))
+
+(ert-deftest rsr/agent-sessions-short-path-edge-cases ()
+  "`--short-path' handles roots, one long component and TRAMP hosts."
+  (let ((home (directory-file-name (expand-file-name "~/")))
+        (long (make-string 60 ?x)))
+    (should (equal (rsr/agent-sessions--short-path "/") "/"))
+    (should (equal (rsr/agent-sessions--short-path (concat home "/")) "~"))
+    (should (equal (rsr/agent-sessions--short-path "/usr/local/") "/usr/local"))
+    ;; One long component keeps its end, within the limit.
+    (let ((out (rsr/agent-sessions--short-path (concat home "/" long) 36)))
+      (should (<= (length out) 36))
+      (should (string-prefix-p "~/…" out))
+      (should (string-suffix-p "xxxx" out)))
+    (let ((out (rsr/agent-sessions--short-path (concat "/" long) 36)))
+      (should (<= (length out) 36))
+      (should (string-prefix-p "/…" out)))
+    (should (equal (rsr/agent-sessions--short-path (concat "/opt/" long "/sub") 36)
+                   "/…/sub"))
+    ;; A long last component after elided ones is cut too.
+    (should (<= (length (rsr/agent-sessions--short-path
+                         (concat "/a/b/" long) 36))
+                36))
+    ;; The TRAMP host stays.
+    (let ((out (rsr/agent-sessions--short-path
+                "/ssh:host:/home/user/projects/something/really/deep/nested/dir/" 36)))
+      (should (string-prefix-p "/ssh:host:/" out))
+      (should (string-suffix-p "nested/dir" out)))
+    (should (equal (rsr/agent-sessions--short-path "/ssh:host:/") "/ssh:host:/"))))
+
 (ert-deftest rsr/agent-sessions-state-follows-the-row ()
   "A stage goes last, so a row without one has no gap before its title."
   (should (equal (substring-no-properties

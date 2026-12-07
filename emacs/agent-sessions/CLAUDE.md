@@ -368,12 +368,25 @@ uses only keys that never change: buffer creation time, then buffer name as a
 deterministic final tie-break (hash iteration order must never leak into the
 layout), so a row never moves on its own.
 Repos and worktrees are alphabetical.
-A row reads status glyph, title, agent (`claude`, `pi`), then the workflow
-state last, so it reads "claude is planning" and a row with no state spends no
-blank column before its title. The title drops the `✳`/spinner glyph Claude
-puts in front of it, which the status glyph already conveys. The `@` worktree label
-sits on the heading above, the folder's or, for rows in no folder, the
-repo's; a row repeats it, after its title, only when its own differs.
+A row reads status glyph, title, (for a plain terminal, its abbreviated cwd),
+agent (`claude`, `pi`, or the terminal backend), then the workflow state last,
+so it reads "claude is planning" and a row with no state spends no blank column
+before its title. The body after the status glyph is built from
+`rsr/agent-sessions-row-parts`, an ordered list of functions returning a string
+or nil, so parts can be reordered or extended without touching `--insert-session`.
+The title drops the `✳`/spinner glyph Claude puts in front of it, which the
+status glyph already conveys. The `@` worktree label sits on the heading above,
+the folder's or, for rows in no folder, the repo's; a row repeats it, after its
+title, only when its own differs.
+
+A plain terminal's path comes from its buffer's `default-directory` and
+nothing else: the render never calls keel, so it never waits, signals or
+touches `rsr/agent-keel--instance`, and the file-memo invariant below stays
+true. A `cd` sends no event; keel's minute `--sync` copies the owner's cwd into
+`default-directory` and redraws, so the path is up to one sync interval stale
+after a `cd`. Each row part runs under `condition-case`: one that signals adds
+nothing to the row and is logged once, so a part never fails the dashboard.
+Every part takes `(ENTRY CTX)`.
 
 **Manual order overrides the automatic one per group, and only per group.**
 `M-n`/`M-p` move the repo, worktree, folder, or row at point within its siblings and
