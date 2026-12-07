@@ -385,13 +385,15 @@ events that followed left it there for the rest of the turn."
                      (face-attribute 'rsr/agent-session-state-implementing
                                      :foreground))))
 
-(ert-deftest rsr/agent-sessions-attention-sort-can-be-turned-off ()
-  "With attention sorting off, a waiting row keeps its place."
+(ert-deftest rsr/agent-sessions-sort-entries-uses-creation-order ()
+  "Rows keep creation order regardless of status, with buffer name as tie-break."
   (let* ((older (generate-new-buffer " *sort-a*"))
          (newer (generate-new-buffer " *sort-b*"))
-         (entries (list (list :id "a" :session (list :buffer older :status 'stopped))
-                        (list :id "b" :session (list :buffer newer
-                                                     :status 'needs-attention))))
+         (tied  (generate-new-buffer " *sort-a0*"))
+         (entries (list (list :id "b" :session (list :buffer newer
+                                                     :status 'needs-attention))
+                        (list :id "a" :session (list :buffer older :status 'stopped))
+                        (list :id "t" :session (list :buffer tied :status 'error))))
          (ids (lambda (es) (mapcar (lambda (e) (plist-get e :id)) es))))
     (unwind-protect
         (progn
@@ -399,14 +401,13 @@ events that followed left it there for the rest of the turn."
             (setq-local rsr/agent-session--created-at '(0 1)))
           (with-current-buffer newer
             (setq-local rsr/agent-session--created-at '(0 2)))
-          (let ((rsr/agent-sessions-sort-by-attention t))
-            (should (equal (funcall ids (rsr/agent-sessions--sort-entries entries))
-                           '("b" "a"))))
-          (let ((rsr/agent-sessions-sort-by-attention nil))
-            (should (equal (funcall ids (rsr/agent-sessions--sort-entries entries))
-                           '("a" "b")))))
+          (with-current-buffer tied
+            (setq-local rsr/agent-session--created-at '(0 1)))
+          (should (equal (funcall ids (rsr/agent-sessions--sort-entries entries))
+                         '("a" "t" "b"))))
       (kill-buffer older)
-      (kill-buffer newer))))
+      (kill-buffer newer)
+      (kill-buffer tied))))
 
 (ert-deftest rsr/agent-sessions-non-git-child-takes-its-parents-repo ()
   "A keel child outside git is placed in its live parent's repo, so it can
@@ -2980,7 +2981,6 @@ Each payload is camelCase with no event name, as agy sends it."
            (key #'rsr/agent-sessions--workspace-key)
            (rsr/agent-sessions-display-side nil)
            (rsr/agent-sessions-icons nil)
-           (rsr/agent-sessions-sort-by-activity nil)
            (rsr/agent-sessions (make-hash-table :test 'equal)))
       (rsr/agent-workspace--working-view-set a t)
       (rsr/agent-workspace--working-view-set c t)
@@ -3019,8 +3019,6 @@ Each payload is camelCase with no event name, as agy sends it."
                           :status 'stopped))
            (full (get-buffer-create rsr/agent-sessions-buffer-name))
            (working (get-buffer-create rsr/agent-sessions-working-view-buffer-name))
-           (rsr/agent-sessions-sort-by-activity nil)
-           (rsr/agent-sessions-sort-by-attention t)
            (refreshed nil))
       (dolist (b (list full working))
         (with-current-buffer b (rsr/agent-sessions-mode)))
@@ -3032,9 +3030,7 @@ Each payload is camelCase with no event name, as agy sends it."
                     ((symbol-function 'read-string) (lambda (&rest _) "New title"))
                     ((symbol-function 'rsr/agent-sessions--log-title) #'ignore)
                     ((symbol-function 'message) #'ignore))
-            (dolist (command '(rsr/agent-sessions-toggle-sort
-                               rsr/agent-sessions-toggle-attention-sort
-                               rsr/agent-sessions-edit-title
+            (dolist (command '(rsr/agent-sessions-edit-title
                                rsr/agent-sessions-cycle-state
                                rsr/agent-sessions-mark-unread
                                rsr/agent-sessions-clear-manual-order))
@@ -3200,8 +3196,7 @@ Each payload is camelCase with no event name, as agy sends it."
                (rsr/agent-sessions--order-table))
       (unwind-protect
           (cl-letf (((symbol-function 'rsr/agent-sessions--live-entries) (lambda () entries)))
-            (let* ((rsr/agent-sessions-sort-by-activity nil)
-                   (nodes (rsr/agent-sessions--build-tree entries))
+            (let* ((nodes (rsr/agent-sessions--build-tree entries))
                    (visible (rsr/agent-sessions--visible-nodes nodes t))
                    (ordered (rsr/agent-sessions--ordered-folder-entries
                              (list :id f1 :name "ui")

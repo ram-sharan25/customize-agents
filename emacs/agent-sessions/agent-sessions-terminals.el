@@ -242,7 +242,6 @@ so idle terminals still appear in the dashboard tree."
                           (rsr/agent-sessions--buffer-terminal-type buf))
           :status 'idle
           :last-event nil
-          :updated-at nil
           ;; What the buffer already knows about its parentage, so a terminal
           ;; that was just branched or spawned nests under the session that
           ;; created it straight away rather than only once its first hook

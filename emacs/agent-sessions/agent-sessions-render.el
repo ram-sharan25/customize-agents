@@ -343,34 +343,6 @@ once."
         ;; still renders, at top level.
         (dolist (e entries) (emit e 0 nil))))))
 
-(defun rsr/agent-sessions--entry-time (entry)
-  "The :updated-at time of ENTRY's session, or nil."
-  (plist-get (plist-get entry :session) :updated-at))
-
-(defun rsr/agent-sessions--entries-time (entries)
-  "The most recent :updated-at among ENTRIES, or nil when none have one."
-  (let (best)
-    (dolist (e entries best)
-      (let ((tm (rsr/agent-sessions--entry-time e)))
-        (when (and tm (or (null best) (time-less-p best tm)))
-          (setq best tm))))))
-
-(defun rsr/agent-sessions--by-recency (time-fn items)
-  "Return ITEMS sorted most-recent-first by (TIME-FN item).
-Items whose TIME-FN returns nil (no activity, e.g. empty worktrees) sort last."
-  (sort (copy-sequence items)
-        (lambda (a b)
-          (let ((ta (funcall time-fn a))
-                (tb (funcall time-fn b)))
-            (cond ((and ta tb) (time-less-p tb ta))
-                  (ta t)
-                  (t nil))))))
-
-(defun rsr/agent-sessions--entry-rank (entry)
-  (or (alist-get (plist-get (plist-get entry :session) :status)
-                 rsr/agent-sessions--status-rank)
-      (length rsr/agent-sessions--status-rank)))
-
 (defun rsr/agent-sessions--entry-created (entry)
   "ENTRY's buffer creation time, or nil for a buffer registered before the
 `rsr/agent-session--created-at' stamp existed."
@@ -394,32 +366,22 @@ to the restarted terminal's buffer."
   (rsr/agent-sessions--session-order-key (plist-get entry :session)))
 
 (defun rsr/agent-sessions--sort-entries (entries)
-  "Sort ENTRIES by attention bucket, then oldest-first, then buffer name.
-The attention bucket is skipped when `rsr/agent-sessions-sort-by-attention'
-is nil, leaving creation order alone.
-Every key is stable under ordinary activity: unlike `:updated-at', none of
-them changes when a session merely runs a tool, so two busy sessions keep
-their positions instead of trading places on each hook event.  The buffer name
-is the final tie-break so the order never depends on hash-table iteration
-order (e.g. for buffers with no creation stamp)."
+  "Sort ENTRIES oldest-first by buffer creation time, then buffer name.
+Every key is stable under ordinary activity: none of them changes when a
+session runs a tool or changes status, so two busy sessions keep their
+positions instead of trading places on hook events.  The buffer name is the
+final tie-break so the order never depends on hash-table iteration order (e.g.
+for buffers with no creation stamp)."
   (sort (copy-sequence entries)
         (lambda (a b)
-          (let ((ra (if rsr/agent-sessions-sort-by-attention
-                        (rsr/agent-sessions--entry-rank a)
-                      0))
-                (rb (if rsr/agent-sessions-sort-by-attention
-                        (rsr/agent-sessions--entry-rank b)
-                      0)))
-            (if (/= ra rb)
-                (< ra rb)
-              (let ((ca (rsr/agent-sessions--entry-created a))
-                    (cb (rsr/agent-sessions--entry-created b)))
-                (cond ((and ca cb (not (time-equal-p ca cb))) (time-less-p ca cb))
-                      ;; Unstamped buffers sort after stamped ones.
-                      ((and ca (not cb)) t)
-                      ((and cb (not ca)) nil)
-                      (t (string< (rsr/agent-sessions--entry-buffer-name a)
-                                  (rsr/agent-sessions--entry-buffer-name b))))))))))
+          (let ((ca (rsr/agent-sessions--entry-created a))
+                (cb (rsr/agent-sessions--entry-created b)))
+            (cond ((and ca cb (not (time-equal-p ca cb))) (time-less-p ca cb))
+                  ;; Unstamped buffers sort after stamped ones.
+                  ((and ca (not cb)) t)
+                  ((and cb (not ca)) nil)
+                  (t (string< (rsr/agent-sessions--entry-buffer-name a)
+                              (rsr/agent-sessions--entry-buffer-name b))))))))
 
 (defface rsr/agent-session-note
   '((t :inherit font-lock-comment-face))
@@ -508,13 +470,10 @@ Workspaces are in manual order, else most recently used first (`used_at')."
                      (raw (nreverse (gethash id by-ws)))
                      (labeled (rsr/agent-sessions--label-entries raw home))
                      (sorted
-                      (if rsr/agent-sessions-sort-by-activity
-                          (rsr/agent-sessions--by-recency
-                           #'rsr/agent-sessions--entry-time labeled)
-                        (rsr/agent-sessions--apply-manual-order
-                         (rsr/agent-sessions--sessions-scope (format "%s" id) "")
-                         #'rsr/agent-sessions--entry-order-key
-                         (rsr/agent-sessions--sort-entries labeled))))
+                      (rsr/agent-sessions--apply-manual-order
+                       (rsr/agent-sessions--sessions-scope (format "%s" id) "")
+                       #'rsr/agent-sessions--entry-order-key
+                       (rsr/agent-sessions--sort-entries labeled)))
                      (folders
                       (rsr/agent-sessions--apply-manual-order
                        (rsr/agent-sessions--folders-scope id)
@@ -525,16 +484,11 @@ Workspaces are in manual order, else most recently used first (`used_at')."
                                              (plist-get b :name)))))))
                 (list :workspace ws :entries sorted :folders folders)))
             (rsr/agent-workspace--live))))
-      (if rsr/agent-sessions-sort-by-activity
-          (rsr/agent-sessions--by-recency
-           (lambda (node)
-             (rsr/agent-sessions--entries-time (plist-get node :entries)))
-           nodes)
-        (rsr/agent-sessions--apply-manual-order
-         rsr/agent-sessions--workspaces-scope
-         (lambda (node)
-           (rsr/agent-sessions--workspace-key (plist-get node :workspace)))
-         nodes)))))
+      (rsr/agent-sessions--apply-manual-order
+       rsr/agent-sessions--workspaces-scope
+       (lambda (node)
+         (rsr/agent-sessions--workspace-key (plist-get node :workspace)))
+       nodes))))
 
 (defvar rsr/agent-sessions--unread-table nil
   "During a render, owner cons to unread inbox count, read in one query; else nil.")
@@ -664,12 +618,10 @@ Workspaces are in manual order, else most recently used first (`used_at')."
   "Return ENTRIES in FOLDER for WORKSPACE-ID in dashboard display order."
   (let ((members (rsr/agent-sessions--folder-entries folder entries)))
     (when members
-      (if rsr/agent-sessions-sort-by-activity
-          members
-        (rsr/agent-sessions--apply-manual-order
-         (rsr/agent-sessions--folder-sessions-scope
-          workspace-id (plist-get folder :id))
-         #'rsr/agent-sessions--entry-order-key members)))))
+      (rsr/agent-sessions--apply-manual-order
+       (rsr/agent-sessions--folder-sessions-scope
+        workspace-id (plist-get folder :id))
+       #'rsr/agent-sessions--entry-order-key members))))
 
 (defun rsr/agent-sessions--insert-folder (folder entries &optional workspace-id home)
   "Render FOLDER containing live ENTRIES within its workspace.
@@ -948,8 +900,8 @@ current branch."
 
 (defun rsr/agent-sessions-refresh ()
   "Refresh the dashboard, re-reading git worktrees and branches from disk.
-Unlike the internal re-render used by hooks and the sort toggle, this
-invalidates the worktree cache and re-reads each session's repo/branch info."
+Unlike the internal re-render used by hooks, this invalidates the worktree
+cache and re-reads each session's repo/branch info."
   (interactive)
   (clrhash rsr/agent-sessions--worktrees-cache)
   (rsr/agent-sessions--reread-repo-info)

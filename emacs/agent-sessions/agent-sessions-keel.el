@@ -939,7 +939,6 @@ to it.  A terminal the owner reports as killed gets no pane: it is ended."
                                   :agent-session-id agent-sid
                                   :status (if status (intern status) 'stopped)
                                   :last-event (or (plist-get rec :last-event) "reattach")
-                                  :updated-at (current-time)
                                   :repo (plist-get repo :repo)
                                   :repo-root (plist-get repo :repo-root)
                                   :worktree (plist-get repo :worktree)
@@ -1195,7 +1194,6 @@ Its session has no buffer and the status `not-running'."
                                             (directory-file-name wt)))
                                    :worktree-path wt
                                    :branch nil
-                                   :updated-at nil
                                    :last-event nil
                                    :lost t
                                    :owner-id (plist-get l :owner-id)))))

@@ -354,22 +354,6 @@ The notification fires only on the transition into `needs-attention'/`error',
 not on every hook event, so a session that stays waiting is announced once."
   :type 'boolean)
 
-(defvar rsr/agent-sessions-sort-by-activity nil
-  "When non-nil, sort repos and sessions by most recent activity.
-Off by default because `:updated-at' changes on every hook event, so two
-sessions running at once continually swap places in the dashboard.  The
-default is a stable alphabetical repo order with sessions in creation order.
-Toggle with `s' \(`rsr/agent-sessions-toggle-sort').")
-
-(defcustom rsr/agent-sessions-sort-by-attention nil
-  "When non-nil, the stable order lifts rows that need you to the top.
-Within a worktree or folder, rows then sort error, needs-attention, running,
-rest, and only then by age, so a row moves when its status changes.  When nil,
-the default, rows keep their creation order and never move on their own.
-Toggle with `S' \(`rsr/agent-sessions-toggle-attention-sort').  Has no effect
-while `s' \(activity order) is on."
-  :type 'boolean)
-
 (defcustom rsr/agent-sessions-icons t
   "When non-nil, start each dashboard line with an icon saying what it is.
 Icons come from `nerd-icons' and are left out when it is not installed."
@@ -776,13 +760,6 @@ agent not listed); FACE colors the icon.")
   '(rsr/agent-session-needs-attention rsr/agent-session-error
     rsr/agent-session-file-unvisited rsr/agent-session-link-unvisited)
   "Line faces that must keep their color over the parts' own faces.")
-
-(defconst rsr/agent-sessions--status-rank
-  '((error . 0) (needs-attention . 1) (running . 2))
-  "Sort rank per status; anything unlisted (stopped, idle, nil) ranks last.
-Only these coarse buckets participate in ordering: a status change is a rare,
-meaningful event (a session started waiting on you), so a row moving between
-buckets carries information, whereas a row moving because a tool ran does not.")
 
 (defun rsr/agent-sessions--session-buffer-name (session)
   (let ((buf (plist-get session :buffer)))

@@ -479,7 +479,6 @@ knowing all four.  Agents A1 and A2 are in F."
            (b5 (generate-new-buffer " *wv-pick-5*"))
            (rsr/agent-sessions-icons nil)
            (rsr/agent-sessions-picker-preview t)
-           (rsr/agent-sessions-sort-by-activity nil)
            (rsr/agent-sessions--order nil)
            (completion-styles '(basic))
            shown previewed messages)

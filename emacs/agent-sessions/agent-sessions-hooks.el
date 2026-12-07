@@ -323,7 +323,6 @@ to the terminal that actually owns the event."
                        :status status
                        :turn-open turn-open
                        :last-event event-name
-                       :updated-at (current-time)
                        :repo (plist-get info :repo)
                        :repo-root (plist-get info :repo-root)
                        :worktree (plist-get info :worktree)
