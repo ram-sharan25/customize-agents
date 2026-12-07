@@ -113,19 +113,21 @@ When unbound (nil), evaluate BODY directly."
 A repo laid out as REPO/<branch>/ has its main checkout named after a branch,
 so its name is kept as `agent-sessions.repo-name' rather than read from a
 folder.  Reads `.git/config' rather than running git."
-  (rsr/agent-sessions--memoize 'repo-name main
-    (with-temp-buffer
-      (ignore-errors
-        (insert-file-contents (expand-file-name ".git/config" main)))
-      (let ((case-fold-search t))
-        (and (re-search-forward "^\\[agent-sessions\\][ \t]*$" nil t)
-             (let ((end (save-excursion
-                          (if (re-search-forward "^\\[" nil t)
-                              (match-beginning 0)
-                            (point-max)))))
-               (and (re-search-forward
-                     "^[ \t]*repo-name[ \t]*=[ \t]*\\(.*?\\)[ \t]*$" end t)
-                    (match-string-no-properties 1))))))))
+  (when main
+    (let ((dir (file-name-as-directory (expand-file-name main))))
+      (rsr/agent-sessions--memoize 'repo-name dir
+        (with-temp-buffer
+          (ignore-errors
+            (insert-file-contents (expand-file-name ".git/config" dir)))
+          (let ((case-fold-search t))
+            (and (re-search-forward "^\\[agent-sessions\\][ \t]*$" nil t)
+                 (let ((end (save-excursion
+                              (if (re-search-forward "^\\[" nil t)
+                                  (match-beginning 0)
+                                (point-max)))))
+                   (and (re-search-forward
+                         "^[ \t]*repo-name[ \t]*=[ \t]*\\(.*?\\)[ \t]*$" end t)
+                        (match-string-no-properties 1))))))))))
 
 (defun rsr/agent-sessions--checkout (dir)
   "For DIR inside a git checkout, return (REPO WORKTREE ROOT MAIN), else nil.
@@ -437,8 +439,9 @@ no prompt event; `PreInvocation' (before each model call) marks the turn.")
 (defun rsr/agent-sessions--canonical-path (path)
   "Return PATH canonicalized to a directory name for use as a hash-table key."
   (when path
-    (rsr/agent-sessions--memoize 'canonical path
-      (file-name-as-directory (file-truename path)))))
+    (let ((dir (file-name-as-directory (expand-file-name path))))
+      (rsr/agent-sessions--memoize 'canonical dir
+        (file-name-as-directory (file-truename dir))))))
 
 (defun rsr/agent-sessions--worktree-label (path branch)
   "Return the display label for the worktree at PATH on BRANCH.
@@ -458,23 +461,24 @@ not a readable worktree.  Reading the file rather than asking git keeps a
 render free of subprocesses, yet still follows a branch switched since the
 session was registered."
   (when path
-    (rsr/agent-sessions--memoize 'head-branch path
-      (ignore-errors
-        (let* ((dotgit (expand-file-name ".git" path))
-               (gitdir (if (file-directory-p dotgit)
-                           dotgit
-                         ;; A linked worktree's .git is a file naming its gitdir.
-                         (with-temp-buffer
-                           (insert-file-contents dotgit)
-                           (and (looking-at "gitdir: *\\(.*\\)$")
-                                (expand-file-name (match-string 1) path)))))
-               (head (with-temp-buffer
-                       (insert-file-contents (expand-file-name "HEAD" gitdir))
-                       (buffer-substring-no-properties
-                        (point-min) (line-end-position)))))
-          (if (string-prefix-p "ref: refs/heads/" head)
-              (substring head (length "ref: refs/heads/"))
-            'detached))))))
+    (let ((dir (file-name-as-directory (expand-file-name path))))
+      (rsr/agent-sessions--memoize 'head-branch dir
+        (ignore-errors
+          (let* ((dotgit (expand-file-name ".git" dir))
+                 (gitdir (if (file-directory-p dotgit)
+                             dotgit
+                           ;; A linked worktree's .git is a file naming its gitdir.
+                           (with-temp-buffer
+                             (insert-file-contents dotgit)
+                             (and (looking-at "gitdir: *\\(.*\\)$")
+                                  (expand-file-name (match-string 1) dir)))))
+                 (head (with-temp-buffer
+                         (insert-file-contents (expand-file-name "HEAD" gitdir))
+                         (buffer-substring-no-properties
+                          (point-min) (line-end-position)))))
+            (if (string-prefix-p "ref: refs/heads/" head)
+                (substring head (length "ref: refs/heads/"))
+              'detached)))))))
 
 (defun rsr/agent-sessions--at-label (path folder branch)
   "The `@' label for the worktree at PATH named FOLDER, last seen on BRANCH.
