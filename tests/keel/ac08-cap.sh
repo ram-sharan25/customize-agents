@@ -50,8 +50,15 @@ done
 echo "$((i * 30)),$(ps -o rss= -p "$owner" | tr -d ' '),$(size $soak)" >> "$keel_dir/soak.csv"
 cat "$keel_dir/soak.csv"
 # let the flood finish: the file stops growing once the shell prompt is back
-wait_for 'pane_text "$soak" | grep -q AC8-FLOOD-DONE' 120 || { pane_text "$soak" >&2; fail AC8 "the flood did not end"; }
+wait_for 'pane_text "$soak" | grep -qxE "AC8-FLOOD-DONE *"' 120 || { pane_text "$soak" >&2; fail AC8 "the flood did not end"; }
 prev=-1; for _ in $(seq 60); do cur=$(size $soak); [ "$cur" = "$prev" ] && break; prev=$cur; sleep 2; done
+
+# the flood must have written past the cap, or the cap checks pass vacuously
+# (each flood line is 80 bytes and starts with its number)
+lines=$(pane_text "$soak" | sed -n 's/^\([0-9]\{9\}\) x.*/\1/p' | tail -n 1 | sed 's/^0*//')
+[ -n "$lines" ] && [ $((lines * 80)) -gt $((KEEL_FILE_MAX + KEEL_TAIL_MAX)) ] \
+  || fail AC8 "the flood wrote ${lines:-?} lines (80 B each), not past the cap $((KEEL_FILE_MAX + KEEL_TAIL_MAX)): the cap was never reached"
+echo "AC8: the flood wrote $((lines * 80)) B, past the cap $((KEEL_FILE_MAX + KEEL_TAIL_MAX))"
 
 replay=$(keel attach --replay-only $soak | wc -c | tr -d ' ')
 file=$(size $soak)
