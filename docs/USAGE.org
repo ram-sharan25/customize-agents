@@ -95,6 +95,8 @@ Use =TAB= or =/= on a /Go to/ row to go down a level; you can also type part of 
 
 =RET= switches to the selected workspace, enters a folder, jumps to an agent or shell, or opens the selected attachment. =C-g= cancels. After /Go to/ come Inbox and the attachment kinds, unread first and then most recently opened within each group. A workspace's home checkout and linked worktrees show as =(repository)=, and agents and shells that belong to the level as =(member)=. These derived rows cannot be edited. Missing targets are marked =(missing)= and new inbox items show =unread=.
 
+On a codebase, worktree, plan folder or file attachment that points to a directory, press =C-c f= to fuzzy-find a file inside it. The prompt shows paths relative to that folder. =RET= visits the file without marking the folder attachment opened or read; =C-g= or =DEL= on an empty file prompt returns to the same line and row.
+
 With Consult, scrolling previews a local file or directory in another window, or shows a live pane behind the search. Previewing never starts a terminal or marks an inbox item read. See [[file:WORKSPACES.org::*Optional Vertico popup][Optional Vertico popup]] to show these prompts in a centred popup.
 
 With Embark, press =C-.= (or your binding for =embark-act=) on a candidate:

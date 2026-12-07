@@ -1695,6 +1695,18 @@ toggles a kind; `C-c DEL` clears filters; `C-c +` attaches at the settled
 level even with no matching rows. `RET` enters a folder, switches to a
 workspace, jumps to an agent or shell, or opens the selected attachment.
 
+**Finding inside a folder is a separate prompt, not an attachment visit.**
+`C-c f` on a directory attachment (codebase, worktree, plan or file) reads
+relative paths in `agent-attachment-file`. The key runs one Git file listing
+in a checkout, including untracked, non-ignored files; otherwise it walks up
+to 20,000 files, skipping metadata, dependency directories and directory
+symlinks. This is outside the file memo and never runs from completion.
+The search reader unwinds its preview before the file prompt starts; `C-g`
+or `DEL` on empty input recreates the search from the same snapshot, line,
+point and selected row. Consult previews the path temporarily, and Embark
+receives it as an absolute file target. Opening a child does not stamp the
+folder's `visited_at` or `read_at`.
+
 Child levels are under Go to, then Inbox and the kinds in registry order. Each
 attachment group sorts by unread, then most recently opened. Search keeps the
 `agent-attachment` completion category; Embark actions receive the row via a
