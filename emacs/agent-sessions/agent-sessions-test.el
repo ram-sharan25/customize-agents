@@ -16,6 +16,7 @@
           (rsr/agent-sessions-db-file db-file)
           (rsr/agent-sessions-file-snapshot-directory snapshot-directory)
           (rsr/agent-sessions--db nil)
+          (rsr/agent-sessions--db-data-version nil)
           (rsr/agent-sessions--db-failed nil)
           (rsr/agent-sessions--shared-files nil)
           (rsr/agent-sessions--shared-paths nil)
@@ -745,7 +746,7 @@ it groups by its keel group."
         (mapc #'kill-buffer (list buf1 buf2 buf3 dash-full dash-work))))))
 
 (ert-deftest rsr/agent-sessions-tree-refresh-makes-no-members-or-per-group-queries ()
-  "A warm redraw makes zero `members' queries and only 3 fixed queries total."
+  "A warm redraw makes zero `members' queries and only 4 fixed queries total."
   (rsr/agent-sessions-test--with-temp-db
     (let* ((w1 (rsr/agent-workspace--create "One"))
            (w2 (rsr/agent-workspace--create "Two"))
@@ -783,7 +784,9 @@ it groups by its keel group."
                              (push query queries)
                              (apply select db query args))))
                   (rsr/agent-sessions--refresh))
-                (should (= 3 (length queries)))
+                (should (= 4 (length queries)))
+                (should (= 1 (cl-count-if (lambda (q) (string-match-p "PRAGMA data_version" q))
+                                          queries)))
                 (should (= 0 (cl-count-if (lambda (q) (string-match-p "\\bmembers\\b" q))
                                           queries)))
                 (should (= 0 (cl-count-if (lambda (q) (string-match-p "\\bfolders\\b" q))
@@ -805,6 +808,85 @@ it groups by its keel group."
               (should (= 0 (cl-count-if (lambda (q) (string-match-p "\\bmembers\\b" q))
                                         summary-queries)))))
         (mapc #'kill-buffer (list buf dash))))))
+
+(ert-deftest rsr/agent-sessions-tree-sees-other-connection-writes ()
+  "A redraw notices commits from another SQLite connection via `data_version',
+and reopening or reloading resets the per-handle version."
+  (rsr/agent-sessions-test--with-temp-db
+    (let* ((w1 (rsr/agent-workspace--create "Alpha"))
+           (w2 (rsr/agent-workspace--create "Beta"))
+           (f1 (plist-get (rsr/agent-sessions--folder-create "Tasks" w1) :id))
+           (buf1 (generate-new-buffer " *dv-1*"))
+           (buf2 (generate-new-buffer " *dv-2*"))
+           (dash (generate-new-buffer " *dv-dash*"))
+           (rsr/agent-sessions-icons nil)
+           (rsr/agent-sessions--notes nil)
+           (rsr/agent-sessions--states nil)
+           (entries (list (list :id "t1" :title "One"
+                                :session (list :buffer buf1 :agent-session-id "sid-1"
+                                               :agent-type "claude" :status 'stopped))
+                          (list :id "t2" :title "Two"
+                                :session (list :buffer buf2 :agent-session-id "sid-2"
+                                               :agent-type "claude" :status 'stopped)))))
+      (rsr/agent-workspace--member-set "sid-1" w1 f1)
+      (rsr/agent-attachments--attach
+       (rsr/agent-attachments--owner 'session "sid-1") 'file "file:/tmp/dv-1" "D1" 'inbox)
+      (let ((db2 (sqlite-open rsr/agent-sessions-db-file)))
+        (unwind-protect
+            (progn
+              (sqlite-execute db2 "PRAGMA busy_timeout=3000")
+              (with-current-buffer dash
+                (rsr/agent-sessions-mode)
+                (cl-letf (((symbol-function 'rsr/agent-sessions--live-entries)
+                           (lambda () entries)))
+                  ;; First redraw warms caches on handle 1.
+                  (rsr/agent-sessions--refresh)
+                  (should (string-match-p "Alpha ✉1" (buffer-string)))
+                  (should (string-match-p "Tasks (1) ✉1" (buffer-string)))
+                  (should (string-match-p "no workspace: Two" (buffer-string)))
+                  ;; Second connection commits a member write, inbox item, and note for sid-2.
+                  (with-sqlite-transaction db2
+                    (sqlite-execute db2 "INSERT INTO members VALUES (?, ?, ?, ?)"
+                                    (list "sid-2" w1 f1 "100"))
+                    (sqlite-execute db2
+                                    "INSERT INTO attachments
+                                       (owner_kind, owner_key, workspace_id, kind, target, label,
+                                        category, attached_at, updated_at)
+                                     VALUES ('session', 'sid-2', ?, 'file', 'file:/tmp/dv-2',
+                                             'D2', 'inbox', '100', '100')"
+                                    (list w1))
+                    (sqlite-execute db2 "INSERT INTO notes VALUES ('session', 'sid-2', 'From B', 100)"))
+                  ;; Next redraw of connection 1 detects the data_version change.
+                  (rsr/agent-sessions--refresh)
+                  (should (string-match-p "Alpha ✉2" (buffer-string)))
+                  (should (string-match-p "Tasks (2) ✉2" (buffer-string)))
+                  (should (string-match-p "From B" (buffer-string)))
+                  (should-not (string-match-p "no workspace:" (buffer-string)))
+                  ;; Reopening the handle starts fresh: close db1, write from db2, reopen.
+                  (sqlite-close rsr/agent-sessions--db)
+                  (setq rsr/agent-sessions--db nil)
+                  (with-sqlite-transaction db2
+                    (sqlite-execute db2 "UPDATE members SET workspace_id = ?, folder_id = NULL WHERE key = ?"
+                                    (list w2 "sid-2")))
+                  (rsr/agent-sessions--refresh)
+                  (should (string-match-p "Alpha ✉1" (buffer-string)))
+                  (should (string-match-p "Tasks (1) ✉1" (buffer-string)))
+                  (should (string-match-p "Beta ✉1" (buffer-string)))
+                  ;; Reloading drops caches and resets tracking for the open handle.
+                  (let ((seen-before rsr/agent-sessions--db-data-version))
+                    (rsr/agent-sessions--db-reload)
+                    (should-not rsr/agent-sessions--folders-loaded-p)
+                    (should-not rsr/agent-sessions--notes)
+                    (should-not rsr/agent-sessions--order)
+                    (should (eq (car seen-before) (car rsr/agent-sessions--db-data-version))))
+                  (with-sqlite-transaction db2
+                    (sqlite-execute db2 "UPDATE members SET workspace_id = ?, folder_id = ? WHERE key = ?"
+                                    (list w1 f1 "sid-2")))
+                  (rsr/agent-sessions--refresh)
+                  (should (string-match-p "Alpha ✉2" (buffer-string)))
+                  (should (string-match-p "Tasks (2) ✉2" (buffer-string))))))
+          (sqlite-close db2)
+          (mapc #'kill-buffer (list buf1 buf2 dash)))))))
 
 (ert-deftest rsr/agent-sessions-tree-says-when-a-terminal-has-no-workspace ()
   "A live terminal with no member row is named in the buffer, and no row is written."

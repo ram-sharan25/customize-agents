@@ -587,6 +587,7 @@ Workspaces are in manual order, else most recently used first (`used_at')."
 (defun rsr/agent-sessions--workspace-summaries (workspaces)
   "Snapshot dashboard summaries for WORKSPACES, keyed by id."
   (when workspaces
+    (rsr/agent-sessions--sync-db-caches)
     (let ((rsr/agent-sessions--unread-table (rsr/agent-attachments--unread-table))
           (working-ids (rsr/agent-workspace--working-view))
           (entries (rsr/agent-sessions--entries-by-workspace (rsr/agent-sessions--live-entries)))
@@ -714,6 +715,7 @@ When WORKING-P is non-nil, limit to workspaces in the working view.
 When LIVE-ONLY is non-nil, omit not-running (`:lost') entries.
 Each item is a plist (:entry ENTRY :workspace WS :folder FOLDER :unread N)."
   (rsr/agent-sessions--with-file-memo
+    (rsr/agent-sessions--sync-db-caches)
     (let ((rsr/agent-sessions--unread-table (rsr/agent-attachments--unread-table))
           (raw (rsr/agent-sessions--live-entries))
           items)
@@ -754,6 +756,7 @@ Each item is a plist (:entry ENTRY :workspace WS :folder FOLDER :unread N)."
 (defun rsr/agent-sessions--refresh ()
   (interactive)
   (rsr/agent-sessions--with-file-memo
+    (rsr/agent-sessions--sync-db-caches)
     (rsr/agent-sessions--load-folders)
     (let* ((inhibit-read-only t)
            (win (get-buffer-window (current-buffer)))

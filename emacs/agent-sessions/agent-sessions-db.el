@@ -8,6 +8,9 @@
 (require 'agent-sessions-base)
 (require 'agent-sessions-wiring)
 
+(declare-function rsr/agent-sessions--folders-invalidate "agent-sessions-store" ())
+(declare-function rsr/agent-attachments--changed "agent-attachments" ())
+
 ;;; Persisted user intent ---------------------------------------------------
 ;;
 ;; Everything else in this file is rebuilt from live buffers, but the manual
@@ -1139,7 +1142,9 @@ Runs inside the caller's transaction, on DB only; see the commentary above."
                      rsr/agent-sessions--shared-files
                      rsr/agent-sessions--shared-links rsr/agent-sessions--registered-folders
                      rsr/agent-sessions--shared-paths
-                     rsr/agent-sessions--notes rsr/agent-sessions--order))
+                     rsr/agent-sessions--notes rsr/agent-sessions--order
+                     rsr/agent-sessions--states
+                     rsr/agent-sessions--db-data-version))
       (when (boundp cache) (set cache nil)))))
 
 (defun rsr/agent-sessions--db-version (db)
@@ -1278,6 +1283,10 @@ caller goes through here rather than touching `rsr/agent-sessions--db'."
       (sqlite-execute db "PRAGMA journal_mode=WAL")
       (setq rsr/agent-sessions--db db)
       (rsr/agent-sessions--db-reap db)
+      (when rsr/agent-sessions--db-data-version
+        (rsr/agent-sessions--db-drop-caches))
+      (setq rsr/agent-sessions--db-data-version
+            (cons db (caar (sqlite-select db "PRAGMA data_version"))))
       db))))
 
 (defun rsr/agent-sessions--meta-get (db key)
@@ -1339,15 +1348,45 @@ reason — an Emacs with no agent sessions has nothing to date."
 ;; same install as opening, so a reload into an Emacs still on schema 3
 ;; backs up and changes over exactly as a restart would.  It comes after
 ;; everything the install calls, which a first load has not defined before.
+(defun rsr/agent-sessions--db-drop-caches ()
+  "Drop loaded caches that another connection's commits can make stale."
+  (if (fboundp 'rsr/agent-sessions--folders-invalidate)
+      (rsr/agent-sessions--folders-invalidate)
+    (setq rsr/agent-sessions--folders-loaded-p nil))
+  (setq rsr/agent-sessions--notes nil
+        rsr/agent-sessions--order nil
+        rsr/agent-sessions--states nil)
+  (if (fboundp 'rsr/agent-attachments--changed)
+      (rsr/agent-attachments--changed)
+    (setq rsr/agent-sessions--shared-files nil
+          rsr/agent-sessions--registered-folders nil
+          rsr/agent-sessions--shared-paths nil)))
+
+(defun rsr/agent-sessions--sync-db-caches ()
+  "Drop loaded caches when another SQLite connection committed since last check."
+  (let* ((db (rsr/agent-sessions--db))
+         (version (caar (sqlite-select db "PRAGMA data_version")))
+         (seen rsr/agent-sessions--db-data-version))
+    (when (and seen
+               (or (not (eq (car seen) db))
+                   (not (eql (cdr seen) version))))
+      (rsr/agent-sessions--db-drop-caches))
+    (setq rsr/agent-sessions--db-data-version (cons db version))))
+
 (defun rsr/agent-sessions--db-reload ()
   "Bring the open handle up to date, after this file is loaded again.
 A failure closes it, as a failed open keeps none; and a reload is the user
 asking to try again, so an earlier failure is forgotten."
-  (setq rsr/agent-sessions--db-failed nil)
-  (when (and (sqlitep rsr/agent-sessions--db)
-             (not (rsr/agent-sessions--db-install rsr/agent-sessions--db)))
-    (sqlite-close rsr/agent-sessions--db)
-    (setq rsr/agent-sessions--db nil)))
+  (setq rsr/agent-sessions--db-failed nil
+        rsr/agent-sessions--db-data-version nil)
+  (when (sqlitep rsr/agent-sessions--db)
+    (rsr/agent-sessions--db-drop-caches)
+    (if (rsr/agent-sessions--db-install rsr/agent-sessions--db)
+        (setq rsr/agent-sessions--db-data-version
+              (cons rsr/agent-sessions--db
+                    (caar (sqlite-select rsr/agent-sessions--db "PRAGMA data_version"))))
+      (sqlite-close rsr/agent-sessions--db)
+      (setq rsr/agent-sessions--db nil))))
 
 (rsr/agent-sessions--db-reload)
 

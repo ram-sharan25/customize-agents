@@ -791,6 +791,11 @@ buckets carries information, whereas a row moving because a tool ran does not.")
 (defvar rsr/agent-sessions--db nil
   "Open SQLite handle, or nil before the database is first used.")
 
+(defvar rsr/agent-sessions--db-data-version nil
+  "Cons (HANDLE . VERSION) of the last `PRAGMA data_version' seen on HANDLE.
+Keyed by handle identity (`eq') so reopening the database or reloading starts
+fresh.")
+
 (defvar rsr/agent-sessions--heartbeat-timer nil
   "Timer stamping `meta.last_seen'; see `rsr/agent-sessions--db-heartbeat'.")
 

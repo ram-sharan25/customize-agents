@@ -15,6 +15,7 @@
   `(let* ((dir (make-temp-file "agent-workspace-" t))
           (rsr/agent-sessions-db-file (expand-file-name "test.db" dir))
           (rsr/agent-sessions--db nil)
+          (rsr/agent-sessions--db-data-version nil)
           (rsr/agent-sessions--db-failed nil)
           (rsr/agent-workspace-current nil)
           (rsr/agent-workspace--current-name nil)
