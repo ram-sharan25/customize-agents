@@ -577,7 +577,7 @@ Runs git; use `rsr/agent-sessions--all-worktrees' for the cached version."
 (defvar rsr/agent-sessions--worktrees-cache (make-hash-table :test 'equal)
   "Cache of repo ROOT -> git worktree list, to keep refreshes cheap.
 `magit-list-worktrees' spawns a git subprocess per repo, which made
-re-rendering (e.g. toggling the sort with `s') slow.  Invalidated by
+re-rendering (e.g. on every hook event) slow.  Invalidated by
 `rsr/agent-sessions-refresh' (\\`g'), which re-reads git.")
 
 (defun rsr/agent-sessions--all-worktrees (root)

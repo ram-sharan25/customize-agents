@@ -170,7 +170,7 @@ A not-running row is forgotten: its record ends and its row goes."
 
 (defun rsr/agent-sessions-mark-unread (&optional unmark)
   "Mark the session at point as unread — i.e. needing attention.
-Gives the row the same highlight, `●' marker, sort priority and `N'/`P'
+Gives the row the same highlight, `●' marker and `N'/`P'
 reachability a hook-reported needs-attention has, for sessions you want to
 come back to yourself.  With a prefix argument (UNMARK), clear the mark.
 The mark also clears on its own once you focus the session's buffer."

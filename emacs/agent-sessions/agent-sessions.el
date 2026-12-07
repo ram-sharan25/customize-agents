@@ -80,6 +80,9 @@ They are loaded again only when they were loaded before.")
 (define-key rsr/agent-sessions-mode-map (kbd "O") nil)
 ;; `d' (the file diff) went with the file and link rows.
 (define-key rsr/agent-sessions-mode-map (kbd "d") nil)
+;; `s' and `S' (the sort toggles) went with the sort modes.
+(define-key rsr/agent-sessions-mode-map (kbd "s") nil)
+(define-key rsr/agent-sessions-mode-map (kbd "S") nil)
 (define-key rsr/agent-sessions-mode-map (kbd "V") #'rsr/agent-sessions-toggle-dashboard-view)
 (define-key rsr/agent-sessions-mode-map (kbd "RET") #'rsr/agent-sessions-jump)
 (define-key rsr/agent-sessions-mode-map (kbd "?") #'rsr/agent-sessions-describe-mode)
