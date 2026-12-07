@@ -1367,7 +1367,7 @@ rule of the keys: **lowercase finds, uppercase attaches one of that kind here,
 | `l` | attach the thing at point; always asks the owner, the level at point preselected |
 | `s` | switch workspace (`all › @workspace `); a new name creates one |
 | `m` | move the agent or shell at point (with its attachments) to another workspace or folder |
-| `h` | the current workspace's history |
+| `h` | search the current workspace name's history (`WORKSPACE › @ended `) |
 | `d` | the full dashboard |
 | `v` | search working-view agents and terminals (`all › @view `); `C-u` opens the working-view sidebar |
 | `T` | a new shell, at the checkout's root, in the workspace and folder at point |
@@ -1431,8 +1431,8 @@ version becomes unreachable; a trigger drops them with the row.
 versions exist so the user can ask "what changed between the last two times an
 agent sent me this file", without git and across uncommitted edits. That was
 the dashboard's `d`/`D` on a file row; when the dashboard stopped drawing file
-rows the diff moved to attachments. Use Embark `=` in the attachment search or
-history picker (`rsr/agent-attachments-submission-diff`). It acts on a stored inbox row of kind
+rows the diff moved to attachments. Use Embark `=` in the attachment search,
+including `@ended` (`rsr/agent-attachments-submission-diff`). It acts on a stored inbox row of kind
 `file` and refuses anything else. Without a prefix it diffs the newest two
 versions of the item, histories merged (`--submitted-versions`, oldest first,
 each history ordered by when it was last saved); `C-u` asks for any version of
@@ -1711,6 +1711,11 @@ an attachment and doesn't participate in attachment actions. `@agent` and
 `@terminal` narrow by kind; `TAB` or `/` on a typed workspace or folder name
 settles that level while keeping `@view`. `RET` on a live row calls
 `--show-terminal` with `SINGLE`, not a workspace switch with screen restore.
+`@ended` and `@view` are not combined: when `@ended` is settled, history
+takes precedence and the working-view rows are hidden, in rows, lookup, counts
+and chip projections alike. `@ended` typed where it is not offered (`all ›`, or
+below a workspace) still parses and shows nothing, so the hint line says it
+searches a workspace breadcrumb.
 
 `TAB` completes a level or filter, and `TAB` or `/` enters a child level (type
 `/` after a uniquely matching level name, except in `@workspace` mode where `/`
@@ -1722,7 +1727,8 @@ removes it (from `all › @workspace `, `DEL` returns to the full `all › ` sea
 up, past the workspace to `all ›`; `C-c .` toggles `@here`; `C-c k` opens a
 transient keymap (`rsr/agent-search--kind-key`) showing all filter letters,
 even with the footer hidden. It drops labels if they do not fit in two lines,
-marks active chips, only includes `s` at `all ›`, and `C-g` cancels without
+marks active chips, includes `s` only at `all ›` and `h` only at a workspace
+breadcrumb, and `C-g` cancels without
 leaving the minibuffer. The next letter toggles that filter; `C-c DEL` clears
 settled filters but leaves an unfinished `@` word. `C-c ?` toggles key hints
 for the search session (also across `C-c f` and return). Setting
@@ -1786,14 +1792,14 @@ workspaces and known projects) uses `rsr/agent-workspace--pick`.
 The live kill picker uses `agent-live-session` and keeps its own formatting
 and height. Workspace rows share marker formatting with the dashboard;
 `rsr/agent-workspace--ordered` puts unread workspaces first (preserving
-`used_seq` order) and the current workspace last. Workspace search, attachment
-history, and the sessionizer can opt into Vertico-posframe. `agent-attachment-choice`
+`used_seq` order) and the current workspace last. Workspace search (including
+`@ended` history) and the sessionizer can opt into Vertico-posframe. `agent-attachment-choice`
 is separate for the ordinary minibuffer prompts to choose what or where to
 attach. The repo does not manage the popup.
 
 **Previews are not visits.** `rsr/agent-sessions--pick` takes one optional
 `:preview (MODE . FN)` argument, where `MODE` is `auto` (Consult's default
-preview key, used by attachment history) or `on-demand` (`M-.`, used by
+preview key, used by the file prompt) or `on-demand` (`M-.`, used by
 the sessionizer and the live kill picker). `FN` displays
 the looked-up value using `rsr/agent-sessions--preview-file` for temporary file
 buffers. Workspace search uses the same preview state with a per-candidate
@@ -1812,15 +1818,20 @@ state restores the original frame configuration before the real selection or on
 abort. While a preview is displayed, `rsr/agent-keel--resize` also ignores the
 preview geometry so it cannot send a PTY resize to a live agent.
 
-**History is a separate completion category.** `rsr/agent-attachments-history`
-uses `--select-row` with `agent-attachment-history`: rows of ended workspaces
-with the selected name, with newest ended workspace breaking unread and
-visit-time ties. Embark `a` reattaches a row to
-the current workspace without removing the history row. `C-c D` asks before
-clearing the ended workspaces of that name, their folders and rows. The history
-picker omits actions that edit live attachments. `emacs-share history` is still
-backed by `rsr/agent-attachments--history-lines`, a tab-separated text view
-that also includes empty historical folders.
+**History is a filter at a workspace breadcrumb.** `C-c s h` starts at the
+current workspace with `@ended` (`@h`). It replaces the live rows with stored
+attachments of ended workspaces of that name; the newest ended workspace breaks
+unread and visit-time ties. The history snapshot is loaded once per name in the
+prompt, on entry to `@ended` or when projecting its chip count. It retains
+former owner and end date and combines with kind filters (`@ended @p` means
+historical plans). The completion category remains `agent-attachment`; only
+Embark's target type changes to `agent-attachment-history`, so live edit
+actions are not offered. `a` reattaches to the current workspace without
+removing the old row, `w` copies, and `=` diffs submitted versions. `C-c D`
+leaves the prompt and asks before clearing the breadcrumb name's ended
+workspaces, folders and rows. `emacs-share history` is still backed by
+`rsr/agent-attachments--history-lines`, a tab-separated text view that also
+includes empty historical folders.
 
 ## Editing
 

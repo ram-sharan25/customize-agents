@@ -7,9 +7,6 @@
 (declare-function consult--temporary-files "consult" ())
 (defvar consult--narrow)
 
-(defvar-local rsr/agent-sessions--picker-lookup nil
-  "Look up a displayed candidate's value in the active picker.")
-
 (defvar rsr/agent-sessions--previewing nil
   "Non-nil while a picker preview is on screen.")
 
@@ -178,31 +175,29 @@ value to preview.  With REQUIRE-MATCH nil, unmatched input is returned as text."
                      (plist-put (copy-sequence narrow) :predicate
                                 (lambda (label) (funcall predicate consult--narrow (funcall value label))))
                    narrow)))
-    (minibuffer-with-setup-hook
-        (lambda () (setq-local rsr/agent-sessions--picker-lookup value))
-      (if (rsr/agent-sessions--picker-consult-p)
-          (let* ((active (and rsr/agent-sessions-picker-preview preview))
-                 (mode (car active))
-                 (fn (cdr active))
-                 (rsr/agent-sessions--previewing rsr/agent-sessions--previewing))
-            (when active
-              (unless (and (memq mode '(auto on-demand)) (functionp fn))
-                (error "Invalid preview spec (expected (auto|on-demand . FN)): %S" preview)))
-            (apply #'consult--read candidates :prompt prompt :category category :lookup lookup
-                   :require-match require-match :default default :group group :annotate affix
-                   :sort nil :narrow narrow :state (and active (rsr/agent-sessions--preview-state fn))
-                   (when (and active (eq mode 'on-demand)) '(:preview-key "M-."))))
-        (let ((metadata `(metadata (category . ,category)
-                                   ,@(when group `((group-function . ,group)))
-                                   ,@(when affix `((affixation-function . ,(apply-partially #'mapcar affix))))
-                                   (display-sort-function . identity)
-                                   (cycle-sort-function . identity))))
-          (funcall lookup
-                   (completing-read
-                    prompt (lambda (input pred action)
-                             (if (eq action 'metadata) metadata
-                               (complete-with-action action candidates input pred)))
-                    nil require-match nil nil default)))))))
+    (if (rsr/agent-sessions--picker-consult-p)
+        (let* ((active (and rsr/agent-sessions-picker-preview preview))
+               (mode (car active))
+               (fn (cdr active))
+               (rsr/agent-sessions--previewing rsr/agent-sessions--previewing))
+          (when active
+            (unless (and (memq mode '(auto on-demand)) (functionp fn))
+              (error "Invalid preview spec (expected (auto|on-demand . FN)): %S" preview)))
+          (apply #'consult--read candidates :prompt prompt :category category :lookup lookup
+                 :require-match require-match :default default :group group :annotate affix
+                 :sort nil :narrow narrow :state (and active (rsr/agent-sessions--preview-state fn))
+                 (when (and active (eq mode 'on-demand)) '(:preview-key "M-."))))
+      (let ((metadata `(metadata (category . ,category)
+                                 ,@(when group `((group-function . ,group)))
+                                 ,@(when affix `((affixation-function . ,(apply-partially #'mapcar affix))))
+                                 (display-sort-function . identity)
+                                 (cycle-sort-function . identity))))
+        (funcall lookup
+                 (completing-read
+                  prompt (lambda (input pred action)
+                           (if (eq action 'metadata) metadata
+                             (complete-with-action action candidates input pred)))
+                  nil require-match nil nil default))))))
 
 (provide 'agent-sessions-picker)
 ;;; agent-sessions-picker.el ends here
