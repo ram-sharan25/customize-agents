@@ -1023,7 +1023,9 @@ dashboard has just been shown, however that happened (`switch-to-buffer',
   (dolist (buf (rsr/agent-sessions--dashboard-buffers))
     (when (and (buffer-local-value 'rsr/agent-sessions--dirty buf)
                (get-buffer-window buf t))
-      (condition-case-unless-debug err
+      ;; Plain `condition-case': this runs in redisplay, where the debugger
+      ;; must not be entered and a signal would remove the hook.
+      (condition-case err
           (with-current-buffer buf
             (rsr/agent-sessions--refresh))
         (error

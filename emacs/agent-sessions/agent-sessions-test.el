@@ -2501,20 +2501,30 @@ that, newest first; `other' is a scratch buffer to switch windows to."
 
 (ert-deftest rsr/agent-sessions-dirty-redraw-is-hooked-to-window-changes ()
   "The redraw of a dirty dashboard is on both window hooks, and costs nothing clean."
-  ;; `rsr/agent-session-setup' adds them; it is not run in a test Emacs.
-  (with-temp-buffer
-    (insert-file-contents (locate-library "agent-sessions.el"))
-    (dolist (hook '(window-buffer-change-functions window-configuration-change-hook))
-      (goto-char (point-min))
-      (should (search-forward (format "(add-hook '%s #'rsr/agent-sessions--redraw-dirty)"
-                                      hook)
-                              nil t))))
+  ;; Installed when agent-sessions.el loads, so a reload gets them too.
+  (dolist (hook '(window-buffer-change-functions window-configuration-change-hook))
+    (should (memq #'rsr/agent-sessions--redraw-dirty (symbol-value hook))))
   (rsr/agent-sessions-test--with-two-dashboards
     (setq draws nil)
     (rsr/agent-sessions--redraw-dirty)
     (set-window-buffer (selected-window) working)
     (rsr/agent-sessions--redraw-dirty)
     (should-not draws)))
+
+(ert-deftest rsr/agent-sessions-redraw-dirty-reports-errors-under-debug ()
+  "A failing redraw from the redisplay hook is reported even with `debug-on-error'."
+  (rsr/agent-sessions-test--with-two-dashboards
+    (rsr/agent-sessions--refresh-if-visible)
+    (rsr/agent-sessions--refresh-if-visible)
+    (with-current-buffer working (setq rsr/agent-sessions--dirty t))
+    (set-window-buffer (selected-window) working)
+    (let ((debug-on-error t) (messages nil))
+      (cl-letf (((symbol-function 'rsr/agent-sessions--refresh)
+                 (lambda (&rest _) (error "database is locked")))
+                ((symbol-function 'message)
+                 (lambda (&rest args) (push (apply #'format args) messages))))
+        (rsr/agent-sessions--redraw-dirty))
+      (should (seq-some (lambda (m) (string-match-p "database is locked" m)) messages)))))
 
 (ert-deftest rsr/agent-sessions-row-readers-are-right-while-hidden ()
   "Readers of the rendered rows redraw a stale hidden buffer before reading."

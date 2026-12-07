@@ -1002,7 +1002,7 @@ it runs, so one serves the whole burst."
   ;; A hidden dashboard is marked when it is drawn or next shown: showing it
   ;; runs `--mark-on-screen-soon' again, and a dirty one draws first.
   (dolist (buf (rsr/agent-sessions--dashboard-buffers))
-    (when (get-buffer-window buf 'visible)
+    (when (get-buffer-window buf t)
       (rsr/agent-sessions--mark-on-screen buf))))
 
 (defun rsr/agent-sessions-describe-mode ()
