@@ -27,9 +27,11 @@
           (rsr/agent-sessions--workspace-assignments nil)
           (rsr/agent-sessions--order nil)
           (rsr/agent-workspace-current nil)
-          (rsr/agent-workspace--current-name nil))
+          (rsr/agent-workspace--current-name nil)
+          (rsr/agent-sessions--hook-refresh-timer nil))
      (unwind-protect
          (progn ,@body)
+       (rsr/agent-sessions--cancel-hook-refresh)
        (when (sqlitep rsr/agent-sessions--db)
          (sqlite-close rsr/agent-sessions--db))
        (dolist (path (list db-file (concat db-file "-wal")
@@ -3762,6 +3764,229 @@ Returns (TRUENAME-COUNT HEAD-COUNT CONFIG-COUNT)."
                     (should-not rsr/agent-sessions--file-memo)))))
           (mapc #'kill-buffer (list buf1 buf2 dashboard))
           (delete-directory other-home t))))))
+
+(defun rsr/agent-hook-test--notify-event (id event &optional sid dir)
+  "Send hook EVENT for terminal ID with optional agent SID and CWD DIR."
+  (let ((file (make-temp-file "agent-hook-debounce-")))
+    (with-temp-file file
+      (insert (json-serialize
+               (let ((payload (make-hash-table :test 'equal)))
+                 (puthash "hook_event_name" event payload)
+                 (puthash "session_id" (or sid "sid-debounce") payload)
+                 (when dir (puthash "cwd" dir payload))
+                 payload))))
+    (rsr/agent-hook-notify id "claude" file)))
+
+(defun rsr/agent-hook-test--flush-timer ()
+  "Wait until any pending hook refresh timer has fired."
+  (let ((deadline (+ (float-time) 1.0)))
+    (while (and rsr/agent-sessions--hook-refresh-timer
+                (< (float-time) deadline))
+      (sleep-for 0.005))))
+
+(ert-deftest rsr/agent-hook-burst-coalesces-redraws ()
+  "A burst of hook events shares one wall-clock timer redraw."
+  (rsr/agent-sessions-test--with-temp-db
+    (let* ((dir (make-temp-file "hook-burst-" t))
+           (term (generate-new-buffer " *hook-burst-term*"))
+           (full (generate-new-buffer " *hook-burst-full*"))
+           (working (generate-new-buffer " *hook-burst-working*"))
+           (rsr/agent-sessions-buffer-name (buffer-name full))
+           (rsr/agent-sessions-working-view-buffer-name (buffer-name working))
+           (rsr/agent-session-id->buffer (make-hash-table :test 'equal))
+           (rsr/agent-sessions (make-hash-table :test 'equal))
+           (rsr/agent-session-notify-on-attention nil)
+           (rsr/agent-sessions-icons nil)
+           (redraws 0))
+      (unwind-protect
+          (progn
+            (with-current-buffer term
+              (setq-local rsr/agent-session-id "t-burst")
+              (setq default-directory (file-name-as-directory dir)))
+            (dolist (b (list full working))
+              (with-current-buffer b (rsr/agent-sessions-mode)))
+            (puthash "t-burst" term rsr/agent-session-id->buffer)
+            (cl-letf (((symbol-function 'rsr/agent-sessions--foreground-command)
+                       (lambda (_) "claude"))
+                      ((symbol-function 'rsr/agent-session--repo-info)
+                       (lambda (_) (list :repo "r" :repo-root dir :worktree-path dir)))
+                      ((symbol-function 'rsr/agent-sessions--detect-parent) #'ignore)
+                      ((symbol-function 'rsr/agent-orchestration--hydrate) #'ignore)
+                      ((symbol-function 'rsr/agent-orchestration-deliver) #'ignore)
+                      ((symbol-function 'rsr/agent-sessions--refresh)
+                       (lambda () (cl-incf redraws))))
+              ;; With delay bound to 0, two immediate events coalesce onto one timer.
+              (let ((rsr/agent-sessions-hook-refresh-delay 0))
+                (rsr/agent-hook-test--notify-event "t-burst" "PreToolUse" "sid-b" dir)
+                (rsr/agent-hook-test--notify-event "t-burst" "PostToolUse" "sid-b" dir)
+                (should (= 0 redraws))
+                (should (timerp rsr/agent-sessions--hook-refresh-timer))
+                ;; Wall-clock timer (not idle), calling a named symbol, not a lambda.
+                (should (memq rsr/agent-sessions--hook-refresh-timer timer-list))
+                (should-not (memq rsr/agent-sessions--hook-refresh-timer timer-idle-list))
+                (should (symbolp (timer--function rsr/agent-sessions--hook-refresh-timer)))
+                (rsr/agent-hook-test--flush-timer)
+                (should-not rsr/agent-sessions--hook-refresh-timer)
+                ;; 1 flush -> 2 buffers redrawn once each.
+                (should (= 2 redraws)))
+              ;; With a real delay, events arriving inside the window also share one redraw.
+              (setq redraws 0)
+              (let ((rsr/agent-sessions-hook-refresh-delay 0.03))
+                (rsr/agent-hook-test--notify-event "t-burst" "PreToolUse" "sid-b" dir)
+                (sleep-for 0.005)
+                (rsr/agent-hook-test--notify-event "t-burst" "PostToolUse" "sid-b" dir)
+                (should (= 0 redraws))
+                (rsr/agent-hook-test--flush-timer)
+                (should (= 2 redraws)))))
+        (mapc #'kill-buffer (list term full working))
+        (delete-directory dir t)))))
+
+(ert-deftest rsr/agent-hook-separate-events-beyond-delay-redraw-twice ()
+  "Events separated by more than the debounce delay each trigger a redraw."
+  (rsr/agent-sessions-test--with-temp-db
+    (let ((refreshes 0)
+          (rsr/agent-sessions-hook-refresh-delay 0.02))
+      (cl-letf (((symbol-function 'rsr/agent-sessions--refresh-if-visible)
+                 (lambda (&rest _) (cl-incf refreshes))))
+        (rsr/agent-hook-test--notify-event "missing" "PreToolUse")
+        (should (= 0 refreshes))
+        (sleep-for 0.04)
+        (should (= 1 refreshes))
+        (rsr/agent-hook-test--notify-event "missing" "PostToolUse")
+        (should (= 1 refreshes))
+        (sleep-for 0.04)
+        (should (= 2 refreshes))))))
+
+(ert-deftest rsr/agent-hook-steady-stream-is-capped ()
+  "A continuous stream of events cannot postpone redraws past the delay."
+  (rsr/agent-sessions-test--with-temp-db
+    (let ((refreshes 0)
+          (rsr/agent-sessions-hook-refresh-delay 0.02))
+      (cl-letf (((symbol-function 'rsr/agent-sessions--refresh-if-visible)
+                 (lambda (&rest _) (cl-incf refreshes))))
+        ;; 10 events at 10ms intervals (~100ms total): an uncapped debounce
+        ;; would stay at 0 until after the stream ends; capped at delay it
+        ;; fires mid-stream while still coalescing bursts.
+        (dotimes (_ 10)
+          (rsr/agent-hook-test--notify-event "missing" "PreToolUse")
+          (sleep-for 0.01))
+        (should (>= refreshes 1))
+        (rsr/agent-hook-test--flush-timer)
+        (should (>= refreshes 2))
+        (should (< refreshes 10))))))
+
+(ert-deftest rsr/agent-hook-synchronous-refresh-cancels-pending-timer ()
+  "Synchronous `--refresh-if-visible' and `--refresh-all' cancel pending hook timers."
+  (rsr/agent-sessions-test--with-temp-db
+    (let* ((full (generate-new-buffer " *sync-cancel-full*"))
+           (working (generate-new-buffer " *sync-cancel-working*"))
+           (rsr/agent-sessions-buffer-name (buffer-name full))
+           (rsr/agent-sessions-working-view-buffer-name (buffer-name working))
+           (redraws 0))
+      (unwind-protect
+          (progn
+            (dolist (b (list full working))
+              (with-current-buffer b (rsr/agent-sessions-mode)))
+            (cl-letf (((symbol-function 'rsr/agent-sessions--refresh)
+                       (lambda () (cl-incf redraws))))
+              ;; 1. `--refresh-if-visible' cancels the pending timer.
+              (let ((rsr/agent-sessions-hook-refresh-delay 0))
+                (rsr/agent-hook-test--notify-event "missing" "PreToolUse"))
+              (should (timerp rsr/agent-sessions--hook-refresh-timer))
+              (should (= 0 redraws))
+              (rsr/agent-sessions--refresh-if-visible)
+              (should-not rsr/agent-sessions--hook-refresh-timer)
+              (should (= 2 redraws))
+              (sleep-for 0.01)
+              (should (= 2 redraws))
+              ;; 2. `--refresh-all' also cancels the pending timer.
+              (setq redraws 0)
+              (let ((rsr/agent-sessions-hook-refresh-delay 0))
+                (rsr/agent-hook-test--notify-event "missing" "PostToolUse"))
+              (should (timerp rsr/agent-sessions--hook-refresh-timer))
+              (with-current-buffer full
+                (rsr/agent-sessions--refresh-all))
+              (should-not rsr/agent-sessions--hook-refresh-timer)
+              (should (= 2 redraws))
+              (sleep-for 0.01)
+              (should (= 2 redraws))))
+        (mapc #'kill-buffer (list full working))))))
+
+(ert-deftest rsr/agent-hook-side-effects-remain-synchronous ()
+  "Status, attention edge, log, unread, and mail delivery run before the redraw."
+  (rsr/agent-sessions-test--with-temp-db
+    (let* ((dir (make-temp-file "hook-sync-" t))
+           (term (generate-new-buffer " *hook-sync-term*"))
+           (rsr/agent-session-id->buffer (make-hash-table :test 'equal))
+           (rsr/agent-sessions (make-hash-table :test 'equal))
+           (rsr/agent-session-notify-on-attention t)
+           (rsr/agent-sessions-hook-refresh-delay 1.0)
+           (alerts 0)
+           (deliveries 0)
+           (redraws 0))
+      (unwind-protect
+          (progn
+            (with-current-buffer term
+              (setq-local rsr/agent-session-id "t-sync")
+              (setq default-directory (file-name-as-directory dir)))
+            (puthash "t-sync" term rsr/agent-session-id->buffer)
+            (let ((ws (rsr/agent-workspace--create "SyncWS" dir)))
+              (rsr/agent-workspace--working-view-set ws t)
+              (rsr/agent-workspace--set-current ws)
+              (rsr/agent-workspace--member-set "t-sync" ws)
+              (rsr/agent-attachments--attach (rsr/agent-attachments--owner 'session "t-sync")
+                                             'file (expand-file-name "note.md" dir)
+                                             "note" 'inbox))
+            (cl-letf (((symbol-function 'rsr/agent-sessions--foreground-command)
+                       (lambda (_) "claude"))
+                      ((symbol-function 'rsr/agent-session--repo-info)
+                       (lambda (_) (list :repo "r" :repo-root dir :worktree-path dir)))
+                      ((symbol-function 'rsr/agent-sessions--detect-parent) #'ignore)
+                      ((symbol-function 'rsr/agent-session--notify-attention)
+                       (lambda (&rest _) (cl-incf alerts)))
+                      ((symbol-function 'rsr/agent-orchestration-deliver)
+                       (lambda (&rest _) (cl-incf deliveries)))
+                      ((symbol-function 'rsr/agent-sessions--refresh-if-visible)
+                       (lambda (&rest _) (cl-incf redraws))))
+              (rsr/agent-hook-test--notify-event "t-sync" "UserPromptSubmit" "sid-sync" dir)
+              (should (eq 'running (plist-get (gethash "t-sync" rsr/agent-sessions) :status)))
+              (should (= 1 (caar (sqlite-select (rsr/agent-sessions--db)
+                                                "SELECT count(*) FROM sessions"))))
+              (should (= 1 (gethash (rsr/agent-attachments--owner 'session "sid-sync")
+                                    (rsr/agent-attachments--unread-table) 0)))
+              (rsr/agent-hook-test--notify-event "t-sync" "Stop" "sid-sync" dir)
+              (rsr/agent-hook-test--notify-event "t-sync" "Stop" "sid-sync" dir)
+              ;; All side effects happened immediately before the 1.0 s redraw timer fired.
+              (should (= 0 redraws))
+              (should (timerp rsr/agent-sessions--hook-refresh-timer))
+              (should (eq 'needs-attention
+                          (plist-get (gethash "t-sync" rsr/agent-sessions) :status)))
+              (should (= 1 alerts))
+              (should (= 3 deliveries))
+              (should (= 1 (gethash (rsr/agent-attachments--owner 'session "sid-sync")
+                                    (rsr/agent-attachments--unread-table) 0)))))
+        (kill-buffer term)
+        (delete-directory dir t)))))
+
+(ert-deftest rsr/agent-hook-reload-cancels-pending-timer ()
+  "Reloading `agent-sessions-base' or `agent-sessions-hooks' cancels a pending timer."
+  (let* ((dir (file-name-directory (locate-library "agent-sessions-hooks")))
+         (tm1 (run-at-time 10 nil #'ignore))
+         (tm2 nil))
+    (unwind-protect
+        (progn
+          (setq rsr/agent-sessions--hook-refresh-timer tm1)
+          (load (expand-file-name "agent-sessions-base.el" dir) nil t)
+          (should-not rsr/agent-sessions--hook-refresh-timer)
+          (should-not (memq tm1 timer-list))
+          (setq tm2 (run-at-time 10 nil #'ignore))
+          (setq rsr/agent-sessions--hook-refresh-timer tm2)
+          (load (expand-file-name "agent-sessions-hooks.el" dir) nil t)
+          (should-not rsr/agent-sessions--hook-refresh-timer)
+          (should-not (memq tm2 timer-list)))
+      (when (timerp tm1) (cancel-timer tm1))
+      (when (timerp tm2) (cancel-timer tm2))
+      (rsr/agent-sessions--cancel-hook-refresh))))
 
 (provide 'agent-sessions-test)
 ;;; agent-sessions-test.el ends here

@@ -35,6 +35,7 @@
           (rsr/agent-workspace--state-workspace nil)
           (rsr/agent-workspace--arrival-selection nil)
           (rsr/agent-workspace--screen-timer nil)
+          (rsr/agent-sessions--hook-refresh-timer nil)
           (rsr/agent-sessions--folders-loaded-p nil)
           (rsr/agent-sessions--folders nil)
           (rsr/agent-sessions--folder-assignments nil)
@@ -42,6 +43,7 @@
           (rsr/agent-sessions--order nil)
           (rsr/agent-sessions-icons nil))
      (unwind-protect (progn ,@body)
+       (rsr/agent-sessions--cancel-hook-refresh)
        (when rsr/agent-workspace--screen-timer
          (cancel-timer rsr/agent-workspace--screen-timer))
        (when (sqlitep rsr/agent-sessions--db) (sqlite-close rsr/agent-sessions--db))

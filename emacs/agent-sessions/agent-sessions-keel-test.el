@@ -327,6 +327,7 @@ backend, and tears everything down (panes, server, directory, database)."
           (rsr/agent-workspace--state-workspace nil)
           (rsr/agent-workspace--arrival-selection nil)
           (rsr/agent-workspace--screen-timer nil)
+          (rsr/agent-sessions--hook-refresh-timer nil)
           (rsr/agent-sessions--folders-loaded-p nil)
           (rsr/agent-sessions--folder-assignments nil)
           (rsr/agent-sessions--workspace-assignments nil)
@@ -362,6 +363,7 @@ backend, and tears everything down (panes, server, directory, database)."
              (kill-buffer b))))
        ;; Killing the panes asked for their terminals to be taken up again.
        (rsr/agent-keel-test--cancel-timers)
+       (rsr/agent-sessions--cancel-hook-refresh)
        (when rsr/agent-workspace--screen-timer
          (cancel-timer rsr/agent-workspace--screen-timer))
        (dolist (v rsr/agent-keel-test--viewers)
