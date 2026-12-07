@@ -1989,6 +1989,43 @@ folder as its default, and is still not nested under it."
           (should-not (buffer-live-p buf))
           (should-not (rsr/agent-keel-test--kills)))))))
 
+(ert-deftest rsr/agent-keel-forget-lost-ends-both-keys-of-a-refiled-pane ()
+  ;; A pane whose agent went with the owner is filed again under its shell
+  ;; key while the agent's row stays; forgetting it must end both, or the
+  ;; shell's row keeps its workspace alive with nothing to draw.
+  (rsr/agent-keel-test--with-ghostel
+    (rsr/agent-keel-test--with-fake-owner
+      (cl-letf (((symbol-function 'process-attributes) #'ignore))
+        (let* ((buf (rsr/agent-keel-test--open (rsr/agent-keel-test--repo dir)))
+               (id (buffer-local-value 'rsr/agent-session-id buf))
+               (oid (buffer-local-value 'rsr/agent-keel--id buf))
+               (ws (plist-get (rsr/agent-workspace--buffer-member buf) :workspace-id)))
+          (rsr/agent-keel-test--hook id "SessionStart" "sid-f")
+          (rsr/agent-keel-test--restart-owner)
+          (rsr/agent-workspace--register-terminal buf)
+          (should (rsr/agent-workspace--member "sid-f"))
+          (should (rsr/agent-workspace--member (rsr/agent-keel--owner-key oid)))
+          (rsr/agent-keel-forget-lost (car rsr/agent-keel--lost))
+          (should-not (rsr/agent-workspace--member "sid-f"))
+          (should-not (rsr/agent-workspace--member (rsr/agent-keel--owner-key oid)))
+          (should (plist-get (rsr/agent-workspace--get ws) :ended-at)))))))
+
+(ert-deftest rsr/agent-keel-kill-terminal-ends-both-keys-of-a-terminal ()
+  (rsr/agent-keel-test--with-ghostel
+    (rsr/agent-keel-test--with-fake-owner
+      (cl-letf (((symbol-function 'process-attributes) #'ignore))
+        (let* ((buf (rsr/agent-keel-test--open (rsr/agent-keel-test--repo dir)))
+               (id (buffer-local-value 'rsr/agent-session-id buf))
+               (oid (buffer-local-value 'rsr/agent-keel--id buf))
+               (ws (plist-get (rsr/agent-workspace--buffer-member buf) :workspace-id)))
+          (rsr/agent-keel-test--hook id "SessionStart" "sid-k")
+          (rsr/agent-workspace--member-set (rsr/agent-keel--owner-key oid) ws)
+          (should (rsr/agent-workspace--member "sid-k"))
+          (should (rsr/agent-keel-kill-terminal oid))
+          (should-not (rsr/agent-workspace--member "sid-k"))
+          (should-not (rsr/agent-workspace--member (rsr/agent-keel--owner-key oid)))
+          (should (plist-get (rsr/agent-workspace--get ws) :ended-at)))))))
+
 (ert-deftest rsr/agent-keel-owner-restart-of-an-agent-pane-hides-it-from-the-agent-lookup ()
   (rsr/agent-keel-test--with-ghostel
     (rsr/agent-keel-test--with-fake-owner

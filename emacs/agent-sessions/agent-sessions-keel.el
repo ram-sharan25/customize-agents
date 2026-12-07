@@ -662,15 +662,32 @@ global hook, not a buffer-local one, so that such a binding silences it."
       (cond ((and agent-sid (rsr/agent-workspace--member agent-sid)) agent-sid)
             ((rsr/agent-workspace--member shell-key) shell-key)))))
 
+(defun rsr/agent-keel--workspace-member-keys (owner-id &optional agent-sid)
+  "Return every existing membership key of OWNER-ID, durable AGENT-SID's first.
+A pane whose agent went with the owner can be filed again under its shell
+key while the agent's row stays, so a terminal may hold both."
+  (when (fboundp 'rsr/agent-workspace--member)
+    (seq-filter #'rsr/agent-workspace--member
+                (delete-dups (delq nil (list agent-sid (rsr/agent-keel--owner-key owner-id)))))))
+
+(defun rsr/agent-keel--end-members (keys title)
+  "End each workspace member of KEYS, passing its things up under TITLE.
+The owner has ended the terminal: a failure here must not turn it into a detach."
+  (dolist (key keys)
+    (condition-case err (rsr/agent-workspace--member-ended key title)
+      (error (message "keel: could not end %s: %s" key (error-message-string err))))))
+
 (defun rsr/agent-keel-kill-terminal (owner-id)
   "End the owner's terminal OWNER-ID and forget its row on confirmation.
 When the owner cannot answer, retain membership for the next reconciliation."
   (let* ((buf (rsr/agent-keel--buffer-for-owner-id owner-id))
          (row (rsr/agent-keel--log-row-for owner-id))
-         (key (unless rsr/agent-workspace--replacing
-                (or (and buf (fboundp 'rsr/agent-workspace--buffer-member)
-                         (plist-get (rsr/agent-workspace--buffer-member buf) :key))
-                    (rsr/agent-keel--workspace-member-key owner-id (plist-get row :agent-sid)))))
+         (keys (unless rsr/agent-workspace--replacing
+                 (delete-dups
+                  (delq nil (cons (and buf (fboundp 'rsr/agent-workspace--buffer-member)
+                                       (plist-get (rsr/agent-workspace--buffer-member buf) :key))
+                                  (rsr/agent-keel--workspace-member-keys
+                                   owner-id (plist-get row :agent-sid)))))))
          (title (or (and buf (fboundp 'rsr/agent-sessions--session-title)
                          (rsr/agent-sessions--session-title (list :buffer buf)))
                     (plist-get row :title) (and buf (buffer-name buf)) owner-id))
@@ -681,10 +698,7 @@ When the owner cannot answer, retain membership for the next reconciliation."
                      (signal (car err) (cdr err)))))))
     (when ended
       (rsr/agent-keel--mark-ended owner-id)
-      ;; The owner has ended it: a failure here must not turn this into a detach.
-      (when key
-        (condition-case err (rsr/agent-workspace--member-ended key title)
-          (error (message "keel: could not end %s: %s" key (error-message-string err))))))
+      (rsr/agent-keel--end-members keys title))
     ended))
 
 (defun rsr/agent-keel--on-kill ()
@@ -1209,14 +1223,14 @@ Its session has no buffer and the status `not-running'."
   "Forget the lost terminal LOST: its record ends and its dead pane goes.
 Nothing is sent to the owner, which no longer has the terminal."
   (let* ((owner-id (plist-get lost :owner-id))
-         (key (rsr/agent-keel--workspace-member-key owner-id (plist-get lost :agent-sid))))
+         (keys (rsr/agent-keel--workspace-member-keys owner-id (plist-get lost :agent-sid))))
     (rsr/agent-keel--mark-ended owner-id)
     (setq rsr/agent-keel--lost
           (seq-remove (lambda (l) (equal (plist-get l :owner-id) owner-id))
                       rsr/agent-keel--lost))
     (when-let* ((buf (rsr/agent-keel--buffer-for-owner-id owner-id)))
       (rsr/agent-keel--kill-dead-pane buf))
-    (when key (rsr/agent-workspace--member-ended key (or (plist-get lost :title) owner-id)))
+    (rsr/agent-keel--end-members keys (or (plist-get lost :title) owner-id))
     (rsr/agent-sessions--refresh-if-visible)))
 
 (defun rsr/agent-keel--kill-dead-pane (buf)
