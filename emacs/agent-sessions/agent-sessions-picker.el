@@ -120,7 +120,7 @@ Return (INDEX . ENTRIES), where each entry is (unique-label . value)."
                   entries))))
 
 (cl-defun rsr/agent-sessions--pick (prompt choices category
-                                   &key group affix narrow preview default order empty-first
+                                   &key group affix narrow preview default order
                                    ignore-case (require-match t))
   "Read with PROMPT and completion CATEGORY and return the chosen value.
 CHOICES are (label . value) pairs or strings used as both.  Duplicate labels
@@ -129,7 +129,6 @@ GROUP maps a value to a group title.  AFFIX takes a label and value, and
 returns a (label prefix suffix) triple.  ORDER compares values stably
 within each group (or overall without GROUP).
 DEFAULT is a value to list first.
-EMPTY-FIRST selects the first entry on empty input without pinning a default.
 NARROW takes :keys and a :predicate called with the key and value.
 PREVIEW is (MODE . FN) with MODE `auto' or `on-demand' and FN taking the
 value to preview.  With REQUIRE-MATCH nil, unmatched input is returned as text."
@@ -160,9 +159,8 @@ value to preview.  With REQUIRE-MATCH nil, unmatched input is returned as text."
          (entry (lambda (label) (gethash (funcall key label) index)))
          (value (lambda (label) (cdr (funcall entry label))))
          (lookup (lambda (label &rest _)
-                   (if (and empty-first (equal label "") entries) (cdar entries)
-                     (if-let ((match (funcall entry label))) (cdr match)
-                       (unless require-match label)))))
+                   (if-let ((match (funcall entry label))) (cdr match)
+                     (unless require-match label))))
          (group (when group (lambda (label transform)
                               (if transform label (funcall group (funcall value label))))))
          (affix (when affix (lambda (label) (funcall affix label (funcall value label)))))
