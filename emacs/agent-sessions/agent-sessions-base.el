@@ -999,12 +999,17 @@ nil, or an app that is not installed, opens them with `browse-url'."
 
 (defun rsr/agent-sessions--refresh-if-visible (&optional skip)
   "Refresh every open dashboard buffer other than SKIP.
-Cancels any pending deferred hook redraw."
+Cancels any pending deferred hook redraw.  A failure in one buffer is
+reported via `message' so the other dashboard buffer still redraws."
   (rsr/agent-sessions--cancel-hook-refresh)
   (dolist (buf (rsr/agent-sessions--dashboard-buffers))
     (unless (eq buf skip)
-      (with-current-buffer buf
-        (rsr/agent-sessions--refresh)))))
+      (condition-case err
+          (with-current-buffer buf
+            (rsr/agent-sessions--refresh))
+        (error
+         (message "agent-sessions: redraw failed in %s: %s"
+                  (buffer-name buf) (error-message-string err)))))))
 
 (defun rsr/agent-sessions--refresh-all ()
   "Refresh the current dashboard buffer and every other open one.

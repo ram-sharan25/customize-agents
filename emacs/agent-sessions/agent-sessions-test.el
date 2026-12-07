@@ -4118,5 +4118,40 @@ SCHEDULED-SYM is bound to the list of scheduled timer plists (newest first)."
           (should (= 1 refreshes))
           (should-not rsr/agent-sessions--hook-refresh-timer))))))
 
+(ert-deftest rsr/agent-hook-flush-surfaces-error-and-redraws-other-buffer ()
+  "An error redrawing one dashboard buffer is surfaced and does not skip the other."
+  (rsr/agent-sessions-test--with-temp-db
+    (let* ((full (generate-new-buffer " *hook-err-full*"))
+           (working (generate-new-buffer " *hook-err-working*"))
+           (rsr/agent-sessions-buffer-name (buffer-name full))
+           (rsr/agent-sessions-working-view-buffer-name (buffer-name working))
+           (rsr/agent-sessions-hook-refresh-delay 0.05)
+           (working-redraws 0)
+           messages)
+      (unwind-protect
+          (progn
+            (dolist (b (list full working))
+              (with-current-buffer b (rsr/agent-sessions-mode)))
+            (cl-letf* ((orig-msg (symbol-function 'message))
+                       ((symbol-function 'message)
+                        (lambda (fmt &rest args)
+                          (when fmt (push (apply #'format fmt args) messages))
+                          (apply orig-msg fmt args)))
+                       ((symbol-function 'rsr/agent-sessions--refresh)
+                        (lambda ()
+                          (if (eq (current-buffer) full)
+                              (error "boom")
+                            (cl-incf working-redraws)))))
+              (rsr/agent-hook-test--with-fake-clock advance _scheduled
+                (rsr/agent-hook-test--notify-event "missing" "PreToolUse")
+                (funcall advance 50)
+                (should-not rsr/agent-sessions--hook-refresh-timer)
+                (should (= 1 working-redraws))
+                (should (seq-find (lambda (m)
+                                    (and (string-search (buffer-name full) m)
+                                         (string-search "boom" m)))
+                                  messages)))))
+        (mapc #'kill-buffer (list full working))))))
+
 (provide 'agent-sessions-test)
 ;;; agent-sessions-test.el ends here
