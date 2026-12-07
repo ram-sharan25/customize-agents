@@ -269,52 +269,61 @@ The `@' column already names the branch unless it is set to show folders."
                            (plist-get entry :session)))))
     (rsr/agent-sessions--detail (format "  (%s)" branch))))
 
+(defun rsr/agent-sessions--short-local-path (path limit)
+  "Shorten the absolute or `~' PATH to LIMIT columns with `…'.
+Keeps the root and as many trailing components as fit, always at least the
+last one; a last component that alone overflows keeps only its end."
+  (if (<= (length path) limit)
+      path
+    (let* ((home-rel (string-prefix-p "~" path))
+           (root (if home-rel "~/" "/"))
+           (parts (split-string path "/" t))
+           (tail-parts (if home-rel (cdr parts) parts))
+           (last-part (car (last tail-parts)))
+           (many (cdr tail-parts))
+           ;; Room for the last component after the root (and `…/' if elided).
+           (room (- limit (length root) (if many 2 0))))
+      (when (> (length last-part) (max room 2))
+        (setq last-part (concat "…" (substring last-part
+                                               (- (length last-part)
+                                                  (max (1- room) 1))))))
+      (if (null many)
+          (concat root last-part)
+        (let ((acc last-part)
+              (rest (nreverse (butlast tail-parts)))
+              (done nil))
+          (while (and rest (not done))
+            (let ((candidate (concat (car rest) "/" acc)))
+              (if (<= (+ (length root) 2 (length candidate)) limit)
+                  (setq acc candidate
+                        rest (cdr rest))
+                (setq done t))))
+          (concat root (if rest "…/" "") acc))))))
+
 (defun rsr/agent-sessions--short-path (dir &optional max-len)
   "Abbreviate DIR (`~/' for home) and shorten long paths with `…'.
 Keeps the root (`~' or `/') and as many trailing components as fit within
-MAX-LEN (default 36), always keeping at least the last component."
-  (let* ((limit (or max-len 36))
-         (abbr (directory-file-name (abbreviate-file-name dir))))
-    (if (<= (length abbr) limit)
-        abbr
-      (let* ((home-rel (string-prefix-p "~/" abbr))
-             (abs (string-prefix-p "/" abbr))
-             (prefix (cond (home-rel "~") (abs "") (t nil)))
-             (parts (split-string abbr "/" t))
-             (tail-parts (if home-rel (cdr parts) parts)))
-        (if (or (null prefix) (<= (length tail-parts) 1))
-            abbr
-          (let ((acc (car (last tail-parts)))
-                (rest (nreverse (butlast tail-parts)))
-                (done nil))
-            (while (and rest (not done))
-              (let ((candidate (concat (car rest) "/" acc)))
-                (if (<= (+ (length prefix) 3 (length candidate)) limit)
-                    (progn
-                      (setq acc candidate)
-                      (setq rest (cdr rest)))
-                  (setq done t))))
-            (concat prefix "/…/" acc)))))))
-
-(defun rsr/agent-sessions--keel-cwds ()
-  "Hash table of keel owner id to cwd from one `list' call, memoized per redraw."
-  (rsr/agent-sessions--memoize 'keel-cwds nil
-    (let ((table (make-hash-table :test #'equal)))
-      (dolist (tm (rsr/agent-keel-list))
-        (when-let* ((id (alist-get 'id tm))
-                    (cwd (alist-get 'cwd tm)))
-          (puthash id cwd table)))
-      table)))
+MAX-LEN (default 36), always keeping at least the last component.  A remote
+DIR keeps its TRAMP prefix (`/ssh:host:') and is not abbreviated, so no
+connection is opened."
+  (let ((limit (or max-len 36))
+        (remote (file-remote-p dir)))
+    (if remote
+        (let ((local (directory-file-name (or (file-local-name dir) "/"))))
+          (concat remote
+                  (rsr/agent-sessions--short-local-path
+                   (if (string-empty-p local) "/" local)
+                   (max 8 (- limit (length remote))))))
+      (rsr/agent-sessions--short-local-path
+       (directory-file-name (abbreviate-file-name dir)) limit))))
 
 (defun rsr/agent-sessions--terminal-cwd (buf)
   "Current directory of plain terminal BUF, or nil.
-For keel panes, reads from the owner's `list' reply once per redraw via
-`rsr/agent-sessions--memoize', falling back to BUF's `default-directory'."
+Reads BUF's `default-directory' only: no owner call, so a render never waits.
+A keel pane's is kept current by the minute `rsr/agent-keel--sync'."
   (when (buffer-live-p buf)
-    (or (and (rsr/agent-keel-pane-p buf)
-             (when-let* ((id (buffer-local-value 'rsr/agent-keel--id buf)))
-               (gethash id (rsr/agent-sessions--keel-cwds))))
-        (buffer-local-value 'default-directory buf))))
+    (let ((dir (buffer-local-value 'default-directory buf)))
+      (and (stringp dir) (not (string-empty-p dir)) dir))))
 
 (defun rsr/agent-sessions--row-part-path (entry _ctx)
   "Abbreviated current directory for a plain terminal ENTRY, or nil."
@@ -346,18 +355,30 @@ The agent goes last: the title is what tells rows apart."
   "Ordered list of functions that build the body of a dashboard session row.
 Each function is called with (ENTRY CONTEXT), where ENTRY is the session
 entry plist and CONTEXT is a plist (including `:suppress-parent-note'), and
-returns a string or nil.  Functions accepting a single ENTRY argument are also
-supported.  The row body is the concatenation of all non-nil return values."
+returns a string or nil.  The row body is the concatenation of all non-nil
+return values.  A function that signals contributes nothing to the row."
   :type '(repeat function)
   :group 'rsr/agent-sessions)
+
+(defvar rsr/agent-sessions--failed-row-parts nil
+  "Row parts that already signalled, so each is reported once, not per redraw.")
+
+(defun rsr/agent-sessions--call-row-part (fn entry ctx)
+  "Call row part FN with ENTRY and CTX; a signal yields nil, logged once."
+  (condition-case err
+      (funcall fn entry ctx)
+    (error
+     (unless (memq fn rsr/agent-sessions--failed-row-parts)
+       (push fn rsr/agent-sessions--failed-row-parts)
+       (message "agent-sessions: row part %S failed: %s"
+                fn (error-message-string err)))
+     nil)))
 
 (defun rsr/agent-sessions--render-row-parts (entry ctx)
   "Concatenate the non-nil strings from `rsr/agent-sessions-row-parts' for ENTRY and CTX."
   (mapconcat (lambda (fn)
-               (or (if (eql (cdr (func-arity fn)) 1)
-                       (funcall fn entry)
-                     (funcall fn entry ctx))
-                   ""))
+               (let ((part (rsr/agent-sessions--call-row-part fn entry ctx)))
+                 (if (stringp part) part "")))
              rsr/agent-sessions-row-parts
              ""))
 
