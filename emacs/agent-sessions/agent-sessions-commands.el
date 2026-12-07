@@ -555,7 +555,8 @@ everything in it."
       (list (rsr/agent-attachments--owner 'session (plist-get member :key))))))
 
 (defun rsr/agent-sessions--inbox-owner-label (owner)
-  "Return a short name for attachment OWNER: an agent's title, a folder or workspace name."
+  "Return a short name for attachment OWNER.
+It is an agent's title, a folder or a workspace name."
   (let ((key (cdr owner)))
     (pcase (car owner)
       ('session (or (car (seq-keep (lambda (e)
@@ -642,8 +643,9 @@ placement, or the background rule; this constructor never uses point."
 (defun rsr/agent-sessions--goto-terminal-row (buf)
   "Move each dashboard's point to the row for terminal BUF, if it has one.
 Creating a terminal re-renders the dashboards that are shown (a hidden one
-is marked dirty and given the id to move to when it is drawn), and that render restores point
-to the section it was on — the worktree or repo heading `+' was pressed on —
+is marked dirty and given the id to move to when it is drawn), and that render
+restores point to the section it was on — the worktree or repo heading `+'
+was pressed on —
 so a row that did not exist before it has to be sought out afterwards.  Both
 the full dashboard and the working view are tried: the one `+' was pressed in
 may be either, and a workspace the working view does not show leaves its
@@ -1017,8 +1019,8 @@ type's; both types follow to the session or the shell."
 
 (defun rsr/agent-sessions--org-store-link (&optional _interactive)
   "Store a link for the dashboard row at point, or for the session around point.
-A session row (or a terminal buffer) stores an `agent-session:' resume link for an agent and an
-`agent-terminal:' link for a shell."
+A session row (or a terminal buffer) stores an `agent-session:' resume link
+for an agent and an `agent-terminal:' link for a shell."
   (cond
    (t
     (let ((terminal (current-buffer)))
