@@ -135,10 +135,17 @@
       (rsr/agent-sessions--folder-delete fa)
       (funcall assert-sync)
       (should-not (plist-get (car (rsr/agent-sessions--workspace-members-cached a)) :folder-id))
-      ;; --folder-delete also handles nil assignment map safely.
+      ;; --folder-delete also handles nil assignment map safely, invalidating
+      ;; the cache so `assert-sync' reloads fresh from SQLite.
       (let ((rsr/agent-sessions--folder-assignments nil))
         (rsr/agent-sessions--folder-delete fb))
+      (should-not rsr/agent-sessions--folders-loaded-p)
       (funcall assert-sync)
+      ;; --load-folders guards on both assignment maps being hash tables.
+      (let ((rsr/agent-sessions--folder-assignments nil))
+        (should rsr/agent-sessions--folders-loaded-p)
+        (rsr/agent-sessions--load-folders)
+        (should (hash-table-p rsr/agent-sessions--folder-assignments)))
       ;; --member-remove
       (rsr/agent-workspace--member-remove "m1")
       (funcall assert-sync)
@@ -1429,13 +1436,20 @@ The fixture's own handle is closed before BODY, as a previous Emacs leaves it."
 
 (ert-deftest rsr/agent-workspace-changeover-converts-a-v3-database ()
   (rsr/agent-workspace-test--with-v3 nil
-    (let* ((db (rsr/agent-sessions--db))
+    (let* ((rsr/agent-sessions--folders-loaded-p t)
+           (rsr/agent-sessions--folder-assignments (make-hash-table))
+           (rsr/agent-sessions--workspace-assignments (make-hash-table))
+           (db (rsr/agent-sessions--db))
            (root (rsr/agent-workspace-test--place "@ROOT@" places))
            (plans (concat "file:" (rsr/agent-workspace-test--place "@PLANS@" places)))
            (file (rsr/agent-workspace-test--place "@FILE@" places))
            (live (rsr/agent-workspace--live))
            (w (plist-get (car live) :id))
            (ws (number-to-string w)))
+      ;; Changeover drops stale pre-v4 caches, including --workspace-assignments.
+      (should-not rsr/agent-sessions--folders-loaded-p)
+      (should-not rsr/agent-sessions--folder-assignments)
+      (should-not rsr/agent-sessions--workspace-assignments)
       ;; One live workspace, named after the repository folder, at its home.
       (should (equal '("repo") (mapcar (lambda (p) (plist-get p :name)) live)))
       (should (equal root (plist-get (car live) :home)))
