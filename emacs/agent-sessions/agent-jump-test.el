@@ -461,7 +461,7 @@ knowing all four.  Agents A1 and A2 are in F."
 (ert-deftest rsr/agent-jump-history-dashboard-and-working-view-delegate ()
   (rsr/agent-jump-test--with-tree
     (let (calls)
-      (cl-letf (((symbol-function 'rsr/agent-attachments-history) (lambda (name) (push (list 'history name) calls)))
+      (cl-letf (((symbol-function 'rsr/agent-search) (lambda (owner filters) (push (list owner filters) calls)))
                 ((symbol-function 'rsr/agent-sessions-working-view-pick) (lambda () (push 'working-pick calls)))
                 ((symbol-function 'rsr/agent-sessions-working-view) (lambda () (push 'working-sidebar calls)))
                 ((symbol-function 'rsr/agent-sessions-list) (lambda () (push 'dashboard calls))))
@@ -470,7 +470,7 @@ knowing all four.  Agents A1 and A2 are in F."
         (let ((current-prefix-arg '(4)))
           (call-interactively #'rsr/agent-jump-working-view))
         (rsr/agent-jump-dashboard))
-      (should (equal '(dashboard working-sidebar working-pick (history "W")) calls)))))
+      (should (equal (list 'dashboard 'working-sidebar 'working-pick (list ws '(ended))) calls)))))
 
 (ert-deftest rsr/agent-jump-working-view-picker-lists-groups-affixes-previews-and-jumps ()
   "C-c s v lists working-view members in folder order, then previews and jumps."
@@ -780,5 +780,7 @@ beside; from a file it joins the current workspace, and nothing is asked."
     (rsr/agent-attachments--attach ws 'plan "file:/zz/past/" "Past plan")
     (rsr/agent-workspace--end w)
     (setq rsr/agent-workspace-current (rsr/agent-workspace--create "W"))
-    (let ((picker (rsr/agent-attachments-test--inspect-picker (rsr/agent-jump-history))))
-      (should (equal '("Past plan") (plist-get picker :candidates))))))
+    (let ((picker (rsr/agent-attachments-test--inspect-search
+                   (keymap-lookup rsr/agent-jump-map "h"))))
+      (should (equal "W › @ended " (plist-get picker :prompt)))
+      (should (equal '("Past plan") (rsr/agent-attachments-test--labels picker))))))

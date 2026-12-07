@@ -1479,7 +1479,6 @@ the same kind and target.  Derived rows are attachments, so none come with the
 
 (declare-function nerd-icons-octicon "nerd-icons" (icon &rest args))
 (defvar embark-keymap-alist)
-(defvar embark-transformer-alist)
 (defvar embark-default-action-overrides)
 (defvar embark-multitarget-actions)
 (defvar embark-around-action-hooks)
@@ -1553,8 +1552,9 @@ the same kind and target.  Derived rows are attachments, so none come with the
                       (nerd-icons-octicon (concat "nf-oct-" (plist-get kind :icon)) :face 'shadow))
                      (t (plist-get kind :key))))
          (sender (plist-get row :from-key))
-         (owner (and (plist-get row :owner-kind)
-                     (rsr/agent-attachments--owner-name (rsr/agent-attachments--row-owner row)))))
+         (owner (or (plist-get row :former-owner)
+                    (and (plist-get row :owner-kind)
+                         (rsr/agent-attachments--owner-name (rsr/agent-attachments--row-owner row))))))
     (list candidate (concat icon " ")
           (concat
            (propertize (concat "  " (rsr/agent-attachments--target-annotation (plist-get row :target)))
@@ -1615,44 +1615,6 @@ the same kind and target.  Derived rows are attachments, so none come with the
   (when row
     (when-let ((fn (plist-get (rsr/agent-attachments--kind (plist-get row :kind)) :preview)))
       (funcall fn row))))
-
-(defun rsr/agent-attachments--select-row (prompt rows category &optional commands)
-  "Read a row of ROWS with PROMPT and completion CATEGORY.
-COMMANDS are (KEY . FUNCTION) bindings that leave the prompt to run FUNCTION,
-including when there is no candidate.  Return nil if no row was selected."
-  (let* ((groups rsr/agent-attachments--picker-groups)
-         (choices (cl-loop for group in groups
-                           nconc (cl-loop for row in rows
-                                          when (eq (plist-get group :kind)
-                                                   (rsr/agent-attachments--group-kind row))
-                                          collect (cons (propertize (rsr/agent-attachments--candidate-title row)
-                                                                    'rsr/agent-attachment-row row)
-                                                        row))))
-         (map (make-sparse-keymap))
-         (leave (make-symbol "attachment-picker-action")))
-    (pcase-dolist (`(,key . ,command) commands)
-      (keymap-set map key (lambda () (interactive) (throw leave command))))
-    (let ((selected
-           (catch leave
-             (minibuffer-with-setup-hook
-                 (lambda ()
-                   (when commands (use-local-map (make-composed-keymap map (current-local-map)))))
-               (rsr/agent-sessions--pick
-                prompt choices category :ignore-case t
-                :order #'rsr/agent-attachments--picker-before-p
-                :group (lambda (row)
-                         (rsr/agent-attachments--group-title (rsr/agent-attachments--group-kind row)))
-                :affix #'rsr/agent-attachments--affix
-                :preview (and choices (cons 'auto #'rsr/agent-attachments--preview))
-                :narrow (list :keys (mapcar (lambda (g) (cons (aref (plist-get g :key) 0)
-                                                            (plist-get g :group)))
-                                           groups)
-                              :predicate
-                              (lambda (key row)
-                                (let ((kind (rsr/agent-attachments--kind (plist-get row :kind))))
-                                  (or (and (eq key ?b) (rsr/agent-attachments--inbox-p row))
-                                      (and kind (eq key (aref (plist-get kind :key) 0))))))))))))
-      (if (functionp selected) (progn (funcall selected) nil) selected))))
 
 (defun rsr/agent-attachments--attach-picked (owner kind)
   (when-let ((thing (rsr/agent-attachments--read-new-item kind owner)))
@@ -1804,20 +1766,10 @@ Inbox items are dismissed.  Nothing a row points at is touched."
   "a" #'rsr/agent-attachments-history-add
   "w" #'rsr/agent-attachments-copy-target)
 
-(defun rsr/agent-attachments--embark-target (category candidate)
-  "Carry CANDIDATE's row through quitting the minibuffer for an Embark action.
-Embark passes the string directly to non-interactive action functions."
-  (cons category
-        (if-let ((row (and rsr/agent-sessions--picker-lookup
-                           (funcall rsr/agent-sessions--picker-lookup candidate))))
-            (propertize candidate 'rsr/agent-attachment-row row)
-          candidate)))
-
 (with-eval-after-load 'embark
   (dolist (pair '((agent-attachment . rsr/agent-attachments-action-map)
                   (agent-attachment-history . rsr/agent-attachments-history-action-map)))
     (setf (alist-get (car pair) embark-keymap-alist) (cdr pair)
-          (alist-get (car pair) embark-transformer-alist) #'rsr/agent-attachments--embark-target
           (alist-get (car pair) embark-default-action-overrides) #'rsr/agent-attachments-visit))
   (dolist (action '(rsr/agent-attachments-remove rsr/agent-attachments-move-row rsr/agent-attachments-relabel))
     (add-to-list 'embark-multitarget-actions action)
@@ -1948,20 +1900,6 @@ Return (WORKSPACE-ID FOLDER-ID NAME) triples."
   (when (y-or-n-p (format "Clear the history of %s? " name))
     (rsr/agent-workspace--history-clear name)
     (message "History of %s cleared" name)))
-
-(defun rsr/agent-attachments-history (name)
-  "Pick an attachment from the history of ended workspaces named NAME."
-  (interactive (list (plist-get (rsr/agent-workspace--get (rsr/agent-workspace--require-current)) :name)))
-  (let ((dates (make-hash-table :test #'eql))
-        (rows (rsr/agent-attachments--history name)))
-    (dolist (workspace (rsr/agent-workspace--history name))
-      (puthash (plist-get workspace :id) (rsr/agent-attachments--ended-date workspace) dates))
-    (dolist (row rows)
-      (nconc row (list :ended-on (gethash (plist-get row :workspace-id) dates))))
-    (when-let ((row (rsr/agent-attachments--select-row
-                     (format "%s (history) › " name) rows 'agent-attachment-history
-                     `(("C-c D" . ,(lambda () (rsr/agent-attachments-history-clear name)))))))
-      (rsr/agent-attachments-visit row))))
 
 (defun rsr/agent-attachments--history-lines (name)
   "The history of NAME as tab-separated lines, oldest workspace first, in a string.
