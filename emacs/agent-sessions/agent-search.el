@@ -83,7 +83,7 @@ PIECES are (TYPE START END), offsets used by the structural editor."
 (cl-defstruct (rsr/agent-search--tree (:conc-name rsr/agent-search--tree-))
   (paths (make-hash-table :test #'equal)) (owners (make-hash-table :test #'equal))
   (children (make-hash-table :test #'equal)) (below (make-hash-table :test #'equal))
-  (types (make-hash-table :test #'equal)) (scopes (make-hash-table :test #'equal)))
+  (labels (make-hash-table :test #'equal)) (scopes (make-hash-table :test #'equal)))
 (defvar rsr/agent-search--tree nil)
 
 (defun rsr/agent-search--build-tree ()
@@ -106,10 +106,11 @@ PIECES are (TYPE START END), offsets used by the structural editor."
                                      for (type . title) = (rsr/agent-attachments--owner-label child)
                                      ;; Reserve the grammar's separator and root name.
                                      for name = (replace-regexp-in-string "[›\n]" " " title)
-                                     do (puthash child type (rsr/agent-search--tree-types tree))
-                                     collect (cons (cond ((and (null parent) (equal name "all")) "all (workspace)")
-                                                         ((string-prefix-p "@" name) (format "'%s'" name))
-                                                         (t name)) child))))
+                                     for label = (cond ((and (null parent) (equal name "all")) "all (workspace)")
+                                                       ((string-prefix-p "@" name) (format "'%s'" name))
+                                                       (t name))
+                                     do (puthash child (cons type label) (rsr/agent-search--tree-labels tree))
+                                     collect (cons label child))))
                       (dolist (pair (cdr (rsr/agent-sessions--picker-index choices #'identity)))
                         (let ((path (append prefix (list (car pair)))) (o (cdr pair)))
                           (puthash path o (rsr/agent-search--tree-owners tree))
@@ -139,6 +140,11 @@ PIECES are (TYPE START END), offsets used by the structural editor."
   (and (null (rsr/agent-search--path input))
        (memq 'workspace (rsr/agent-search--filters input))))
 
+(defun rsr/agent-search--candidate-suffix (ordinal)
+  "Return an invisible suffix for duplicate candidate ORDINAL.
+The characters survive property-free lookup without adding searchable digits."
+  (propertize (make-string (1- ordinal) ?\u2063) 'invisible t))
+
 (defun rsr/agent-search--workspace-candidates (paths facts)
   "Build ordered workspace candidates and index for the root scope."
   (let* ((live (rsr/agent-workspace--live))
@@ -161,7 +167,9 @@ PIECES are (TYPE START END), offsets used by the structural editor."
              (value (list :workspace ws :summary (gethash id summaries) :path path
                           :search-unread-p (gethash owner facts))))
         (push (cons (concat name hidden) value) choices)))
-    (pcase-let ((`(,index . ,entries) (rsr/agent-sessions--picker-index (nreverse choices) #'downcase)))
+    (pcase-let ((`(,index . ,entries)
+                 (rsr/agent-sessions--picker-index (nreverse choices) #'downcase
+                                                  #'rsr/agent-search--candidate-suffix)))
       (dolist (entry entries)
         (put-text-property 0 (length (car entry)) 'rsr/agent-search-value (cdr entry) (car entry)))
       (cons index (mapcar #'car entries)))))
@@ -186,16 +194,18 @@ PIECES are (TYPE START END), offsets used by the structural editor."
             (puthash (gethash (list (car path)) (rsr/agent-search--tree-owners tree)) t facts))
           (while path (cl-incf (gethash path counts 0)) (setq path (butlast path)))))
       (dolist (child children)
-        (let* ((path (gethash child paths)) (name (car (last path)))
-               (type (gethash child (rsr/agent-search--tree-types tree)))
+        (let* ((path (gethash child paths))
+               (label (gethash child (rsr/agent-search--tree-labels tree)))
+               (type (car label))
                (entry (and (eq (car child) 'session) (rsr/agent-attachments--session-entry (cdr child))))
                (jump (and entry (rsr/agent-attachments--session-thing
                                  (plist-get entry :session) (plist-get entry :title))))
+               (hidden (concat " " type " " (string-join path " ")
+                               (when jump (concat " " (plist-get jump :target)))))
                (value (list :level child :path path :jump jump :type type :count (gethash path counts 0))))
-          (push (cons name value) levels)
-          (push (cons (concat name (propertize (concat " " type " " (string-join path " ")
-                                                        (when jump (concat " " (plist-get jump :target))))
-                                               'invisible t)) value) choices)))
+          ;; Keep the editable breadcrumb unique, not the displayed title.
+          (push (cons (car (last path)) value) levels)
+          (push (cons (concat (cdr label) (propertize hidden 'invisible t)) value) choices)))
       (dolist (group rsr/agent-attachments--picker-groups)
         (dolist (row (seq-sort #'rsr/agent-attachments--picker-before-p
                                (seq-filter (lambda (r) (eq (rsr/agent-attachments--group-kind r)
@@ -206,7 +216,9 @@ PIECES are (TYPE START END), offsets used by the structural editor."
                  (label (concat (rsr/agent-attachments--candidate-title row)
                                 (propertize hidden 'invisible t))))
             (push (cons label row) choices))))
-      (pcase-let ((`(,index . ,entries) (rsr/agent-sessions--picker-index (nreverse choices) #'downcase)))
+      (pcase-let ((`(,index . ,entries)
+                   (rsr/agent-sessions--picker-index (nreverse choices) #'downcase
+                                                    #'rsr/agent-search--candidate-suffix)))
         (dolist (entry entries)
           (let ((s (car entry)) (v (cdr entry)))
             (put-text-property 0 (length s) 'rsr/agent-search-value v s)

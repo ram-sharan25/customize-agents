@@ -15,6 +15,7 @@
 (defvar vertico-cycle)
 (defvar vertico-preselect)
 (declare-function vertico--goto "vertico" (index))
+(declare-function vertico--display-string "vertico" (str))
 (declare-function vertico--update "vertico" (&optional interruptible))
 (defvar embark-confirm-act-all)
 (defvar embark-target-finders)
@@ -153,6 +154,48 @@
                               (should (eq row (rsr/agent-search--value s))) (plist-get row :id))) cands)))
         (should (= 2 (length (delete-dups ids))))))))
 
+(ert-deftest rsr/agent-search-duplicate-titles-display-and-select-independently ()
+  (skip-unless (require 'consult nil t))
+  (skip-unless (require 'vertico nil t))
+  (rsr/agent-search-test--tree
+    (let ((title "workspace-search") (prefix "A › ")
+          (completion-styles '(basic)) (rsr/agent-sessions-picker-preview t)
+          (consult-preview-key 'any) checked previewed)
+      (rsr/agent-attachments--attach ws 'worktree "file:checkout/" title)
+      (rsr/agent-attachments--attach ws 'plan "file:plan/" title)
+      ;; These two also share all hidden search text, but not attachment IDs.
+      (rsr/agent-attachments--attach ws 'file "file:twin" title)
+      (rsr/agent-attachments--attach ws 'file "file:twin" title 'inbox)
+      (cl-letf (((symbol-function 'rsr/agent-attachments--preview)
+                 (lambda (row) (setq previewed row))))
+        (dotimes (index 4)
+          (let (expected chosen)
+            (rsr/agent-search-test--run-prompt
+             (lambda () (setq chosen (rsr/agent-search--read (concat prefix title))))
+             `(("<f6>" . ,(lambda () (interactive)
+                            (should (= (length vertico--candidates) 4))
+                            (should (equal (mapcar #'vertico--display-string vertico--candidates)
+                                           (make-list 4 title)))
+                            (should (= 4 (length (delete-dups (mapcar #'substring-no-properties
+                                                                     vertico--candidates)))))
+                            (let* ((candidate (nth vertico--index vertico--candidates))
+                                   (row (rsr/agent-search--value candidate))
+                                   (full (concat prefix (substring-no-properties candidate))))
+                              (should (eq row (rsr/agent-search--lookup full)))
+                              (should (eq row previewed))
+                              ;; Embark passes a prefixed raw target for one row,
+                              ;; and propertized fields when acting on all.
+                              (dolist (target (list full candidate))
+                                (let ((result (rsr/agent-search--embark 'agent-attachment target)))
+                                  (should (eq (car result) 'agent-attachment))
+                                  (should (eq row (get-text-property 0 'rsr/agent-attachment-row (cdr result))))))
+                              (setq expected row)))))
+             (concat "<f5> " (apply #'concat (make-list index "C-n ")) "<f6> RET"))
+            (should expected)
+            (should (eq chosen expected))
+            (push (plist-get chosen :id) checked))))
+      (should (= 4 (length (delete-dups checked)))))))
+
 (ert-deftest rsr/agent-search-special-and-duplicate-level-names ()
   (rsr/agent-search-test--tree
     (let* ((root (rsr/agent-attachments--owner 'workspace (rsr/agent-workspace--create "all")))
@@ -172,7 +215,11 @@
                                     (rsr/agent-search--scope-candidates parent))))
           (should (string-empty-p (rsr/agent-search--field i)))
           (should (equal owner (rsr/agent-search--scope-owner (rsr/agent-search--scope path))))
-          (should (equal owner (plist-get (rsr/agent-search--value candidate) :level))))))))
+          (should (equal owner (plist-get (rsr/agent-search--value candidate) :level)))
+          (when (memq owner (cdr folders))
+            (should (string-prefix-p "one two" candidate))
+            (should-not (text-property-not-all (length "one two") (length candidate)
+                                               'invisible t candidate))))))))
 
 (ert-deftest rsr/agent-search-hidden-matches-and-affixation ()
   (rsr/agent-search-test--tree
@@ -1911,7 +1958,7 @@
           (rsr/agent-sessions-picker-preview t)
           (consult-preview-key 'any)
           (restore (symbol-function 'set-window-configuration))
-          (pixels 0) (restores 0) readings)
+          (pixels 0) restored-prompts readings)
       ;; A TTY window has no pixel scroll. Model that part of the GUI window
       ;; API only: Posframe still hides the window, and real Consult previews
       ;; restore a real window configuration (which sets vscroll back to 0).
@@ -1925,11 +1972,13 @@
                  (lambda (_ value &optional pixelwise) (setq pixels (if pixelwise value (* value 16)))))
                 ((symbol-function 'set-window-configuration)
                  (lambda (&rest args)
-                   (when (active-minibuffer-window) (cl-incf restores))
+                   (when-let ((mini (active-minibuffer-window)))
+                     (with-current-buffer (window-buffer mini)
+                       (cl-pushnew (minibuffer-prompt) restored-prompts :test #'equal)))
                    (setq pixels 0)
                    (apply restore args))))
         (dolist (reader '(plain search file workspace))
-          (setq readings nil restores 0 pixels 0)
+          (setq readings nil restored-prompts nil pixels 0)
           (rsr/agent-search-test--run-prompt
            (pcase reader
              ('plain (lambda () (completing-read "Plain: " '("alpha" "alpine"))))
@@ -1937,15 +1986,17 @@
              ('file (lambda () (rsr/agent-search--read "A › @plan Repo")))
              ('workspace (lambda () (call-interactively #'rsr/agent-workspace-switch))))
            `(("<f6>" . ,(lambda () (interactive)
-                          (push (cons (minibuffer-prompt) (window-vscroll (active-minibuffer-window)))
+                          (push (list (minibuffer-prompt) (window-vscroll (active-minibuffer-window))
+                                      (member (minibuffer-prompt) restored-prompts))
                                 readings))))
            (pcase reader
              ('file "<f5> C-c f a <f6> l <f6> C-n <f6> C-g C-g")
              ('workspace "<f5> <f6> M-. C-n M-. <f6> C-g")
              (_ "<f5> a <f6> l <f6> C-n <f6> C-g")))
-          (unless (eq reader 'plain) (should (> restores 0)))
           (let ((prompt (pcase reader ('plain "Plain: ") ('file "repo › find file: ") (_ "Search: "))))
-            (should (equal readings (make-list (if (eq reader 'workspace) 2 3) (cons prompt 100))))))))))
+            (should (eq (not (null (nth 2 (car readings)))) (not (eq reader 'plain))))
+            (should (equal (mapcar (lambda (sample) (seq-take sample 2)) readings)
+                           (make-list (if (eq reader 'workspace) 2 3) (list prompt 100))))))))))
 
 (defun rsr/agent-search-test--many-files (&optional search)
   "Read many candidates in a file prompt, or ordinary prompt if not SEARCH."

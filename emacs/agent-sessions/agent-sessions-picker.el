@@ -109,8 +109,9 @@ and restores pre-prompt windows, parameters, point and buffer lists on return."
            (set-marker point nil)
            (setq rsr/agent-sessions--previewing nil)))))))
 
-(defun rsr/agent-sessions--picker-index (choices key)
+(defun rsr/agent-sessions--picker-index (choices key &optional suffix)
   "Index CHOICES by KEY of their labels, adding suffixes to duplicates.
+SUFFIX, if given, formats the suffix for each ordinal starting at 2.
 Return (INDEX . ENTRIES), where each entry is (unique-label . value)."
   (let ((index (make-hash-table :test #'equal))
         (reserved (make-hash-table :test #'equal))
@@ -122,7 +123,8 @@ Return (INDEX . ENTRIES), where each entry is (unique-label . value)."
                     (let* ((base (car entry)) (label base) (n 1))
                       (while (or (gethash (funcall key label) index)
                                  (and (> n 1) (gethash (funcall key label) reserved)))
-                        (setq label (concat base (format " (%d)" (cl-incf n)))))
+                        (cl-incf n)
+                        (setq label (concat base (if suffix (funcall suffix n) (format " (%d)" n)))))
                       (puthash (funcall key label) (cons label (cdr entry)) index)))
                   entries))))
 

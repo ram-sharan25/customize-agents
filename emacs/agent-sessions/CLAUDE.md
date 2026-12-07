@@ -1755,9 +1755,12 @@ receives it as an absolute file target. Opening a child does not stamp the
 folder's `visited_at` or `read_at`.
 
 Child levels are under Go to, then Inbox and the kinds in registry order. Each
-attachment group sorts by unread, then most recently opened. Search keeps the
-`agent-attachment` completion category; Embark actions receive the row via a
-candidate property, not by parsing a label. `k`, `m`, and `l` are Embark
+attachment group sorts by unread, then most recently opened. Search rows keep
+the same title when it repeats; if the hidden search text also matches, an
+invisible suffix keeps the rows distinct even after completion strips text
+properties. Editable breadcrumbs still disambiguate like-named levels. Search
+keeps the `agent-attachment` completion category; Embark actions receive the
+row via a candidate property, not by parsing a label. `k`, `m`, and `l` are Embark
 multi-target actions; all editing is validated and written in a single SQLite
 transaction with one refresh. Remove confirms
 once; move and relabel only ask for their shared destination or label (apart
