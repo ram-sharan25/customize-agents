@@ -135,7 +135,7 @@ A live row still comes only from a live buffer, and a buffer whose terminal is
 gone makes no live row. A not-running row is the one other kind: it comes from
 `keel_terminals`, read into memory (`rsr/agent-keel--lost`) at startup and when
 the sync sees the owner restarted,
-never by the render path querying the database. Its glyph `◌` and its face say it is not running, and `RET` opens
+never by the render path querying `keel_terminals` per row. Its glyph `◌` and its face say it is not running, and `RET` opens
 nothing. `R` on a not-running row restarts it through
 `rsr/agent-keel--restore-job`; on a folder heading or a workspace heading it
 restarts every not-running row under it, two seconds apart; elsewhere it is the
@@ -150,9 +150,15 @@ pending cancels it, and `C-x k` on a dead pane keeps its row.
 One store, not three files, because the log forced the issue: it is
 append-heavy, queried by recency, and unbounded, so the old rewrite-the-file
 approach didn't fit it — and once a database existed, a second and third
-persistence format was pure cost. Notes and order are still read through their
-hash tables; **the render path must never query the database.** Load once,
-write on change.
+persistence format was pure cost. Notes, workflow states, manual order, folders, and workspace membership are
+read through their in-memory tables (loaded once, updated or invalidated on
+write); **the render path must never run per-row or per-group database queries
+or spawn subprocesses.** A fixed handful of cheap queries once per redraw is
+allowed — specifically `rsr/agent-workspace--live` (live workspaces),
+`rsr/agent-workspace--working-view` (working-view workspace ids), and
+`rsr/agent-attachments--unread-table` (grouped unread inbox counts) — because
+multiple Emacs instances share the SQLite file and reading those three fresh
+per redraw reflects writes another Emacs made.
 
 Two consequences of persisting things keyed by identity: a note keyed on a
 session id outlives the session that had it (nothing prunes it — a stale row
@@ -806,7 +812,7 @@ nothing can resume a bare shell.
 
 So there are two structures, and they answer different questions. The hash table
 is the working copy, keyed the way mail is addressed, and it is what the render
-path reads — the render path must never query the database. The `mail` table is
+path reads — the render path runs no per-row or per-group database queries. The `mail` table is
 the record; `rsr/agent-orchestration--hydrate` copies unread rows into the working
 copy at the two moments a session's durable identity becomes known: a hook event
 (which is also how a session restored with `R` gets its mail back, attached to
@@ -973,8 +979,8 @@ prints rather than done quietly.
 same `:branched-from` slot a `b`-branch uses, so the existing nesting renders it
 under its parent (same worktree) or tags it `↳ from …` (elsewhere), and its task
 becomes the row's title override. The only addition is the `✉N` badge, which
-reads the in-memory mailbox — the render path stays off the database, as the
-rule above requires.
+reads the in-memory mailbox — no per-row database query on the render path, as
+the rule above requires.
 
 **An exploration child is opened by Emacs.** The `explore-session` skill
 (`skills/explore-session/`) spins one tangent off into a new terminal through
@@ -1481,7 +1487,7 @@ A restarted shell has a new owner too, so `--take-lost-place` also moves its
 note and workflow state from the old owner's key (or, older, its terminal
 id) to the new owner's.
 
-**The dashboard tree is workspaces, folders, rows.** `--build-tree` groups live and lost entries by their member's workspace id (`--workspace-assignments` loaded by `--load-folders`; rendering never writes a member), ordered manually or by workspace recency (`used_seq`). Workspace headings carry `● ` when current, ` [view]` when in the working view, ` !` when any row needs attention, and ` ✉N` for unread inbox rows across the workspace, its folders, and its members. Folder headings carry ` ✉N` for the folder's own unread items (the ones an agent's closing passes up) and its members', so `y` has a visible target. A render reads every unread inbox count in one grouped query (`rsr/agent-attachments--unread-table`, bound as `rsr/agent-sessions--unread-table`), not one per row. Empty folders are shown dimmed; session rows carry ` ✉N` for unread inbox items and no file/link subsections. A live terminal whose member row is missing from every live workspace is not drawn as a row; the full dashboard ends with a `no workspace: TITLE, …` line so the miss is visible (rendering still writes nothing).
+**The dashboard tree is workspaces, folders, rows.** `--build-tree` groups live and lost entries by their member's workspace id (`--workspace-assignments` loaded by `--load-folders`; rendering never writes a member), ordered manually or by workspace recency (`used_seq`). Workspace headings carry `● ` when current, ` [view]` when in the working view, ` !` when any row needs attention, and ` ✉N` for unread inbox rows across the workspace, its folders, and its members. Folder headings carry ` ✉N` for the folder's own unread items (the ones an agent's closing passes up) and its members', so `y` has a visible target. Workspace summaries and folder unread counts read membership from the same loaded member maps (`--workspace-members-cached` over `--workspace-assignments` and `--folder-assignments`), so one redraw reads membership from one place with zero `members` queries. A redraw runs only three fixed queries — `rsr/agent-workspace--live`, `rsr/agent-workspace--working-view` (bound once per refresh as `rsr/agent-sessions--working-view-ids`), and `rsr/agent-attachments--unread-table` (bound as `rsr/agent-sessions--unread-table`) — never per-row or per-group queries. Empty folders are shown dimmed; session rows carry ` ✉N` for unread inbox items and no file/link subsections. A live terminal whose member row is missing from every live workspace is not drawn as a row; the full dashboard ends with a `no workspace: TITLE, …` line so the miss is visible (rendering still writes nothing).
 
 **The working view shares the mode.** `rsr/agent-sessions-working-view` (`C-u C-c s v`) opens `*agent-sessions: working*` through `rsr/agent-sessions--open-buffer` with buffer-local `rsr/agent-sessions--view-filter` set to `'working`; `V` (`rsr/agent-sessions-toggle-dashboard-view`) toggles the sidebar between `*Agent Sessions*` and `*agent-sessions: working*` through `--open-buffer`, preserving `magit-section-ident` point when present. `rsr/agent-sessions-working-view-pick` (`C-c s v`, in `agent-sessions-commands.el`) presents `--working-view-entries` (in `agent-sessions-render.el`, sharing `--visible-nodes` and `--ordered-folder-entries` with `--refresh`) in one `rsr/agent-sessions--pick` call (`agent-working-view`), grouped by workspace and folder, with dashboard icons/faces and status, attention, and unread markers, plus on-demand (`M-.`) pane preview, jumping via `rsr/agent-sessions--show-terminal` (`SINGLE`). `rsr/agent-sessions--refresh` filters `--build-tree`'s workspace nodes via `--visible-nodes` against `rsr/agent-workspace--working-view` and inserts `"No workspace in the working view; W on a workspace adds it\n"` when none match (and "No active sessions." when no live workspace exists at all). `M-n`/`M-p` on a workspace heading there swap only among the workspaces the buffer draws (`--group-at-point` filters its key list by the working view; `--merge-order` keeps the hidden ones' slots), so a move is always visible. `rsr/agent-sessions--refresh-if-visible` refreshes both `*Agent Sessions*` and `*agent-sessions: working*`. The on-screen mark (`--mark-on-screen-soon`/`-now`) and the point `+` leaves on the new row (`--goto-terminal-row`) cover both buffers (`rsr/agent-sessions--dashboard-buffers`); the keel pane order for a split set still follows the full dashboard's rows. A command that changes what both show (titles, state, notes, sort, order, folders) ends in `rsr/agent-sessions--refresh-all`: this buffer, then the other one.
 
@@ -1502,8 +1508,11 @@ entry points go through `rsr/agent-sessions-share-attach` (and
 function that saves a sent file's versions. Historical records without a terminal
 can still reach the repository adapter (`rsr/agent-workspace--ensure-member`,
 `--for-home`); starting a live terminal uses the placement rules above.
-The caches the dashboard draws from are dropped by every write to the store
-(`rsr/agent-attachments--changed`), so the render path still never queries.
+The caches the dashboard draws from are updated or dropped on every write
+(`rsr/agent-attachments--changed`, `--folders-invalidate`, and member
+write-throughs), so the render path runs no per-row or per-group queries (only
+the three fixed per-redraw reads of live workspaces, the working view, and
+grouped unread counts).
 
 **The changeover from schema 3 runs once, on the user's live file, so it is
 careful.** It runs only after a copy, taken with `VACUUM INTO` on the open
