@@ -369,6 +369,9 @@ PIECES are (TYPE START END), offsets used by the structural editor."
 (defconst rsr/agent-search--file-limit 20000
   "Maximum number of file candidates shown.")
 
+(defvar rsr/agent-search--files-truncated nil
+  "Non-nil when the most recent `--folder-files' listing exceeded the limit.")
+
 (defun rsr/agent-search--walk-files (folder limit)
   "List up to LIMIT files below FOLDER, without descending symlinked dirs."
   (let* ((dirs (list folder)) (tail dirs) (count 0) files)
@@ -393,7 +396,10 @@ PIECES are (TYPE START END), offsets used by the structural editor."
 
 (defun rsr/agent-search--folder-files (folder)
   "List files relative to FOLDER, honoring Git ignores inside a checkout."
-  (let ((default-directory folder) files)
+  (let* ((default-directory folder)
+         (limit rsr/agent-search--file-limit)
+         (probe (1+ limit))
+         files)
     (when (locate-dominating-file folder ".git")
       (setq files
             (condition-case nil
@@ -405,7 +411,7 @@ PIECES are (TYPE START END), offsets used by the structural editor."
                                               "ls-files" "-z" "-co" "--exclude-standard" "--"))
                       (goto-char (point-min))
                       (let ((seen (make-hash-table :test 'equal)) (start (point)) result)
-                        (while (and (< (hash-table-count seen) rsr/agent-search--file-limit)
+                        (while (and (< (hash-table-count seen) probe)
                                     (search-forward "\0" nil t))
                           (let ((name (buffer-substring-no-properties start (1- (point)))))
                             (setq start (point))
@@ -415,10 +421,11 @@ PIECES are (TYPE START END), offsets used by the structural editor."
                               (push name result))))
                         (nreverse result)))))
               (file-error nil))))
-    (unless files (setq files (rsr/agent-search--walk-files folder rsr/agent-search--file-limit)))
-    (when (>= (length files) rsr/agent-search--file-limit)
-      (message "Showing first %d files" rsr/agent-search--file-limit))
-    files))
+    (unless files (setq files (rsr/agent-search--walk-files folder probe)))
+    (setq rsr/agent-search--files-truncated (> (length files) limit))
+    (if rsr/agent-search--files-truncated
+        (seq-take files limit)
+      files)))
 
 (defun rsr/agent-search--find-file ()
   "Find a file inside the selected folder attachment."
@@ -430,16 +437,21 @@ PIECES are (TYPE START END), offsets used by the structural editor."
                     (car (rsr/agent-attachments--file-parts target))))
          (folder (and path (not (file-remote-p path)) (file-directory-p path)
                       (file-name-as-directory (expand-file-name path))))
+         (rsr/agent-search--files-truncated nil)
          (files (and folder (rsr/agent-search--folder-files folder))))
     (unless row (user-error "Narrow to one row first"))
     (unless folder
       (if (and path (not (file-remote-p path)) (not (file-exists-p path)))
-          (user-error "Folder is missing: %s" path)
+          (if (or (memq (plist-get row :kind) '(codebase worktree))
+                  (string-suffix-p "/" path))
+              (user-error "Folder is missing: %s" path)
+            (user-error "Missing: %s" path))
         (user-error "This row is not a folder")))
     (unless files (user-error "No files in %s" folder))
     ;; Unwind the search reader and its preview before switching prompts.
     (throw 'rsr/agent-search--find-file
            (list :find-directory folder :files files :row row
+                 :truncated rsr/agent-search--files-truncated
                  :line (minibuffer-contents-no-properties)
                  :point (- (point) (minibuffer-prompt-end))))))
 
@@ -470,10 +482,15 @@ PIECES are (TYPE START END), offsets used by the structural editor."
     (setq-local embark-default-action-overrides
                 (cons '(file . find-file) embark-default-action-overrides))))
 
-(defun rsr/agent-search--read-file (folder files)
-  "Choose a file in FOLDER from relative FILES, returning its absolute path."
+(defun rsr/agent-search--read-file (folder files &optional truncated)
+  "Choose a file in FOLDER from relative FILES, returning its absolute path.
+When TRUNCATED (or `rsr/agent-search--files-truncated') is non-nil, mark the
+prompt as showing only the first `rsr/agent-search--file-limit' entries."
   (let* ((name (file-name-nondirectory (directory-file-name folder)))
-         (prompt (format "%s › find file: " (if (string-empty-p name) folder name)))
+         (label (if (string-empty-p name) folder name))
+         (prompt (if (or truncated rsr/agent-search--files-truncated)
+                     (format "%s › find file (first %d): " label rsr/agent-search--file-limit)
+                   (format "%s › find file: " label)))
          (candidate
           (minibuffer-with-setup-hook (:append (lambda () (rsr/agent-search--file-setup folder)))
             (rsr/agent-sessions--pick
@@ -610,12 +627,15 @@ PIECES are (TYPE START END), offsets used by the structural editor."
   (let ((value (rsr/agent-search--read-prompt line nil)))
     (while (and (consp value) (plist-get value :find-directory))
       (setq value (if-let ((file (condition-case err
-                                    (rsr/agent-search--read-file (plist-get value :find-directory)
-                                                                 (plist-get value :files))
-                                  (quit
-                                   (when (bound-and-true-p embark--run-after-command-functions)
-                                     (signal (car err) (cdr err)))
-                                   nil))))
+                                     (let ((rsr/agent-search--files-truncated
+                                            (plist-get value :truncated)))
+                                       (rsr/agent-search--read-file
+                                        (plist-get value :find-directory)
+                                        (plist-get value :files)))
+                                   (quit
+                                    (when (bound-and-true-p embark--run-after-command-functions)
+                                      (signal (car err) (cdr err)))
+                                    nil))))
                       (list :file file)
                     (rsr/agent-search--read-prompt (plist-get value :line) value))))
     value))
