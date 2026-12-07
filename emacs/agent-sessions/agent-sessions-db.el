@@ -1134,7 +1134,9 @@ Runs inside the caller's transaction, on DB only; see the commentary above."
     (sqlite-execute db "UPDATE meta SET value = '4' WHERE key = 'schema_version'")
     ;; A running Emacs reloading this file holds the old stores' caches.
     (dolist (cache '(rsr/agent-sessions--folders-loaded-p rsr/agent-sessions--folders
-                     rsr/agent-sessions--folder-assignments rsr/agent-sessions--shared-files
+                     rsr/agent-sessions--folder-assignments
+                     rsr/agent-sessions--workspace-assignments
+                     rsr/agent-sessions--shared-files
                      rsr/agent-sessions--shared-links rsr/agent-sessions--registered-folders
                      rsr/agent-sessions--shared-paths
                      rsr/agent-sessions--notes rsr/agent-sessions--order))
