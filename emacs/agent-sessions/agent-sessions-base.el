@@ -983,9 +983,14 @@ nil, or an app that is not installed, opens them with `browse-url'."
 (defvar rsr/agent-sessions--hook-refresh-timer nil
   "Pending `rsr/agent-sessions--schedule-hook-refresh' timer, if any.")
 
+(defun rsr/agent-sessions--hook-refresh-pending-p ()
+  "Return non-nil when a deferred hook redraw timer is currently live."
+  (and (timerp rsr/agent-sessions--hook-refresh-timer)
+       (memq rsr/agent-sessions--hook-refresh-timer timer-list)))
+
 (defun rsr/agent-sessions--cancel-hook-refresh ()
   "Cancel any pending hook-driven dashboard redraw."
-  (when (timerp rsr/agent-sessions--hook-refresh-timer)
+  (when (rsr/agent-sessions--hook-refresh-pending-p)
     (cancel-timer rsr/agent-sessions--hook-refresh-timer))
   (setq rsr/agent-sessions--hook-refresh-timer nil))
 

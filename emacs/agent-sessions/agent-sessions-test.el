@@ -3988,5 +3988,32 @@ Returns (TRUENAME-COUNT HEAD-COUNT CONFIG-COUNT)."
       (when (timerp tm2) (cancel-timer tm2))
       (rsr/agent-sessions--cancel-hook-refresh))))
 
+(ert-deftest rsr/agent-hook-cancelled-timer-reschedules ()
+  "A hook timer cancelled from outside does not freeze subsequent hook redraws."
+  (rsr/agent-sessions-test--with-temp-db
+    (let ((refreshes 0)
+          first second)
+      (cl-letf (((symbol-function 'rsr/agent-sessions--refresh-if-visible)
+                 (lambda (&rest _) (cl-incf refreshes))))
+        (let ((rsr/agent-sessions-hook-refresh-delay 10))
+          (rsr/agent-hook-test--notify-event "missing" "PreToolUse")
+          (setq first rsr/agent-sessions--hook-refresh-timer)
+          (should (timerp first))
+          (should (memq first timer-list))
+          ;; Cancel from outside (e.g. `list-timers' or `cancel-function-timers'):
+          ;; the cancelled object is still `timerp', only no longer in `timer-list'.
+          (cancel-timer first)
+          (should (timerp first))
+          (should-not (memq first timer-list)))
+        (let ((rsr/agent-sessions-hook-refresh-delay 0))
+          (rsr/agent-hook-test--notify-event "missing" "PostToolUse")
+          (setq second rsr/agent-sessions--hook-refresh-timer)
+          (should (timerp second))
+          (should-not (eq second first))
+          (should (memq second timer-list))
+          (rsr/agent-hook-test--flush-timer)
+          (should (= 1 refreshes))
+          (should-not rsr/agent-sessions--hook-refresh-timer))))))
+
 (provide 'agent-sessions-test)
 ;;; agent-sessions-test.el ends here

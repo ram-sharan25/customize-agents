@@ -34,7 +34,7 @@ typing cannot starve redraws."
 Events arriving while a redraw is already pending share it, so a burst
 coalesces into one redraw and a steady stream redraws at most once per
 delay after its first pending event."
-  (unless (timerp rsr/agent-sessions--hook-refresh-timer)
+  (unless (rsr/agent-sessions--hook-refresh-pending-p)
     (setq rsr/agent-sessions--hook-refresh-timer
           (run-at-time (max 0 (or rsr/agent-sessions-hook-refresh-delay 0))
                        nil #'rsr/agent-sessions--flush-hook-refresh))))
