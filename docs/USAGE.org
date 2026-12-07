@@ -114,7 +114,7 @@ For an entire filtered list, use =M-x embark-act-all= (or =C-. A=), then =k= to 
 
 * Workspace history
 
-When a workspace ends, its folders and attachments become history for that name; a new workspace of the same name starts empty. =C-c s h= opens the =NAME (history) ›= picker. Candidates show their former owner and end date. Within each kind, unread and recently opened rows come first; remaining ties follow newest ended workspace first. =RET= opens; Embark =a= attaches the item to the current workspace again (leaving history intact), =w= copies, and ~=~ diffs. =C-c D= clears history for this name after asking; live workspaces are untouched. =emacs-share history= prints the history for an agent, including empty folders.
+When a workspace ends, its folders and attachments become history for that name; a new workspace of the same name starts empty. =C-c s h= opens the search at =NAME › @ended =. At a workspace breadcrumb, type =@h= and press =TAB= (or press =C-c k h=) to add the same filter. Combine it with kind filters: =@ended @p= shows historical plans. Remove =@ended= to search live attachments again. Rows show their former owner and end date. Within each group, unread items come first, then most recently opened; ties favor the newest ended workspace. =RET= opens; Embark =a= attaches the item to the current workspace again (leaving history intact), =w= copies, and ~=~ diffs submitted versions. =C-c D= clears history for the name in the breadcrumb after asking; live workspaces are untouched. =emacs-share history= prints the history for an agent, including empty folders.
 
 * Panes and the =C-b= keys
 
