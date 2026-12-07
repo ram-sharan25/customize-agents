@@ -293,21 +293,24 @@ indentation conveys the relationship."
        (rsr/agent-sessions--session-note-keys session)
        (concat base indent "    ")))))
 
-(defun rsr/agent-sessions--insert-entries (entries)
-  "Insert ENTRIES, nesting any branched session under its parent when present.
+(defun rsr/agent-sessions--nest-entries (entries)
+  "Return ENTRIES in drawn order as a list of (ENTRY DEPTH NESTED).
 A session whose `:branched-from' parent id matches another entry in ENTRIES is
-rendered indented directly beneath that parent (one extra level per hop);
-entries whose parent isn't in this list render at the top level.
+placed directly beneath that parent (one extra level per hop); entries whose
+parent isn't in this list sit at the top level.  NESTED is non-nil for a row
+placed under its parent.
 
 The parent/child graph is built and walked by unique entry `:id' (never by
 the shared agent session id) and a session is never made its own parent, so
 duplicate session ids and reference cycles cannot cause infinite recursion; a
-visited set and a final safety-net pass guarantee each entry renders exactly
-once."
+visited set and a final safety-net pass guarantee each entry appears exactly
+once.  This is the one copy of the rule: `rsr/agent-sessions--insert-entries'
+draws from it and `rsr/agent-sessions--display-order' reads the same order."
   (let ((by-sid (make-hash-table :test 'equal))    ; agent-session-id -> entries
         (children (make-hash-table :test 'equal))  ; parent entry :id -> child entries
         (parent-of (make-hash-table :test 'equal)) ; entry :id -> t when it has a parent
-        (roots nil))
+        (roots nil)
+        (out nil))
     ;; Index sid -> list of entries (a session id can appear in more than one
     ;; terminal — notably a just-forked child briefly shares its parent's id
     ;; until the fork mints a new one).
@@ -335,13 +338,20 @@ once."
       (cl-labels ((emit (e depth nested)
                     (unless (gethash (plist-get e :id) visited)
                       (puthash (plist-get e :id) t visited)
-                      (rsr/agent-sessions--insert-session e depth nested)
+                      (push (list e depth nested) out)
                       (dolist (c (reverse (gethash (plist-get e :id) children)))
                         (emit c (1+ depth) t)))))
         (dolist (r roots) (emit r 0 nil))
         ;; Safety net: any entry not reached from a root (e.g. a mutual cycle)
-        ;; still renders, at top level.
-        (dolist (e entries) (emit e 0 nil))))))
+        ;; still appears, at top level.
+        (dolist (e entries) (emit e 0 nil))))
+    (nreverse out)))
+
+(defun rsr/agent-sessions--insert-entries (entries)
+  "Insert ENTRIES, nesting any branched session under its parent when present.
+The order and depths are `rsr/agent-sessions--nest-entries'."
+  (pcase-dolist (`(,e ,depth ,nested) (rsr/agent-sessions--nest-entries entries))
+    (rsr/agent-sessions--insert-session e depth nested)))
 
 (defun rsr/agent-sessions--entry-created (entry)
   "ENTRY's buffer creation time, or nil for a buffer registered before the
@@ -622,6 +632,28 @@ Workspaces are in manual order, else most recently used first (`used_at')."
        (rsr/agent-sessions--folder-sessions-scope
         workspace-id (plist-get folder :id))
        #'rsr/agent-sessions--entry-order-key members))))
+
+(defun rsr/agent-sessions--display-order ()
+  "Return every live-workspace entry in the order the full dashboard draws it.
+Computed from data, not read from a buffer, so it is right with no dashboard
+buffer, or one that is hidden and stale: workspaces in `--build-tree' order, in
+each the sessions in no folder, then each folder, each in
+`--ordered-folder-entries' order with a branched session under its parent
+(`--nest-entries').  Not-running rows are included; a terminal with no member
+row is not drawn, so it is not here."
+  (rsr/agent-sessions--with-file-memo
+    (rsr/agent-sessions--sync-db-caches)
+    (let (out)
+      (dolist (node (rsr/agent-sessions--build-tree
+                     (rsr/agent-sessions--live-entries))
+                    (nreverse out))
+        (let ((ws-id (plist-get (plist-get node :workspace) :id))
+              (entries (plist-get node :entries)))
+          (dolist (folder (cons (list :id nil) (plist-get node :folders)))
+            (dolist (item (rsr/agent-sessions--nest-entries
+                           (rsr/agent-sessions--ordered-folder-entries
+                            folder entries ws-id)))
+              (push (car item) out))))))))
 
 (defun rsr/agent-sessions--insert-folder (folder entries &optional workspace-id home)
   "Render FOLDER containing live ENTRIES within its workspace.

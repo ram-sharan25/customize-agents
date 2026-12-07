@@ -2290,6 +2290,102 @@ Emacs 29 names the prompt builder `project--keymap-prompt'; 30 renamed it
                                                  (rsr/agent-sessions--icon 'workspace)))
                          :family)))))
 
+;;; The dashboard's order, from data
+
+(defmacro rsr/agent-sessions-test--with-ordered-dashboard (&rest body)
+  "Run BODY over two workspaces whose terminals have every ordering input.
+Binds `dashboard' (a rendered full dashboard in its own buffer, not shown),
+`ids' (the session ids in creation order, newest first in the buffer
+creation) and `entries'.  Workspace 1 has an older and a newer terminal, a
+folder holding one, and a terminal branched from the older; workspace 2 has
+one."
+  (declare (indent 0) (debug t))
+  `(rsr/agent-sessions-test--with-temp-db
+     (let* ((root1 (make-temp-file "order-repo1-" t))
+            (root2 (make-temp-file "order-repo2-" t))
+            (dashboard (generate-new-buffer " *order-dashboard*"))
+            (rsr/agent-sessions-buffer-name (buffer-name dashboard))
+            (rsr/agent-sessions-icons nil)
+            (rsr/agent-sessions--states nil)
+            (rsr/agent-sessions--notes nil)
+            (bufs nil)
+            (make (lambda (id root created &optional parent)
+                    (let ((buf (generate-new-buffer (format " *order-%s*" id))))
+                      (with-current-buffer buf
+                        (setq-local rsr/agent-session--created-at created))
+                      (push buf bufs)
+                      (list :id id :title id
+                            :session (list :buffer buf :agent-session-id id
+                                           :agent-type "claude" :status 'stopped
+                                           :repo "repo" :repo-root root
+                                           :worktree "repo" :worktree-name "repo"
+                                           :branch "main" :worktree-path root
+                                           :branched-from (and parent (cons parent "p")))))))
+            (entries nil))
+       (unwind-protect
+           (progn
+             (setq entries
+                   (list (funcall make "w1-new" root1 '(2 0 0 0))
+                         (funcall make "w1-old" root1 '(1 0 0 0))
+                         (funcall make "w1-fold" root1 '(3 0 0 0))
+                         (funcall make "w1-child" root1 '(4 0 0 0) "w1-old")
+                         (funcall make "w2-one" root2 '(5 0 0 0))))
+             (let* ((ws1 (rsr/agent-workspace--for-home root1))
+                    (ws2 (rsr/agent-workspace--for-home root2))
+                    (folder (rsr/agent-sessions--folder-create "F" ws1)))
+               (dolist (id '("w1-new" "w1-old" "w1-fold" "w1-child"))
+                 (rsr/agent-workspace--member-set id ws1))
+               (rsr/agent-workspace--member-set "w2-one" ws2)
+               (rsr/agent-sessions--folder-set
+                (plist-get (nth 2 entries) :session) (plist-get folder :id)))
+             (with-current-buffer dashboard (rsr/agent-sessions-mode))
+             (cl-letf (((symbol-function 'rsr/agent-sessions--live-entries)
+                        (lambda () (copy-sequence entries))))
+               ,@body))
+         (mapc #'kill-buffer (cons dashboard bufs))
+         (delete-directory root1 t)
+         (delete-directory root2 t)))))
+
+(defun rsr/agent-sessions-test--rendered-ids (dashboard)
+  "The session ids of DASHBOARD's rows, drawn again, in buffer order."
+  (with-current-buffer dashboard
+    (rsr/agent-sessions--refresh)
+    (mapcar #'cdr (rsr/agent-sessions--row-locations))))
+
+(ert-deftest rsr/agent-sessions-display-order-equals-the-rendered-rows ()
+  "The order read from data is the order the dashboard draws, in each rule."
+  (rsr/agent-sessions-test--with-ordered-dashboard
+    (let ((order (lambda () (mapcar (lambda (e) (plist-get e :id))
+                                    (rsr/agent-sessions--display-order)))))
+      ;; Creation time, a branch under its parent, the folder after the
+      ;; folderless rows.
+      (should (equal (funcall order) (rsr/agent-sessions-test--rendered-ids dashboard)))
+      (should (equal (funcall order)
+                     '("w2-one" "w1-old" "w1-child" "w1-new" "w1-fold")))
+      ;; A manual order in the workspace's own rows.
+      (let ((ws1 (rsr/agent-workspace--for-home root1)))
+        (puthash (rsr/agent-sessions--sessions-scope (format "%s" ws1) "")
+                 (list (buffer-name (plist-get (plist-get (nth 0 entries) :session) :buffer))
+                       (buffer-name (plist-get (plist-get (nth 1 entries) :session) :buffer)))
+                 (rsr/agent-sessions--order-table)))
+      (should (equal (funcall order) '("w2-one" "w1-new" "w1-old" "w1-child" "w1-fold")))
+      (should (equal (funcall order) (rsr/agent-sessions-test--rendered-ids dashboard)))
+      ;; A manual order of the workspaces.
+      (puthash rsr/agent-sessions--workspaces-scope
+               (list (rsr/agent-sessions--workspace-key
+                      (rsr/agent-workspace--get (rsr/agent-workspace--for-home root1))))
+               (rsr/agent-sessions--order-table))
+      (should (equal (funcall order) '("w1-new" "w1-old" "w1-child" "w1-fold" "w2-one")))
+      (should (equal (funcall order) (rsr/agent-sessions-test--rendered-ids dashboard))))))
+
+(ert-deftest rsr/agent-sessions-display-order-needs-no-dashboard-buffer ()
+  "With no dashboard buffer at all the order still comes out."
+  (rsr/agent-sessions-test--with-ordered-dashboard
+    (kill-buffer dashboard)
+    (should (equal (mapcar (lambda (e) (plist-get e :id))
+                           (rsr/agent-sessions--display-order))
+                   '("w2-one" "w1-old" "w1-child" "w1-new" "w1-fold")))))
+
 ;;; Which agent is on screen beside the dashboard
 
 (defmacro rsr/agent-sessions-test--with-on-screen (&rest body)

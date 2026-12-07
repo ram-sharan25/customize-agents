@@ -327,6 +327,24 @@
       (should (eq (window-buffer left) a))
       (should (= 2 (length (window-list nil 'nomini)))))))
 
+(ert-deftest rsr/agent-keel-repo-terminals-follow-the-data-order-without-a-dashboard ()
+  "The group's order is the computed dashboard order; a pane with no row follows."
+  (rsr/agent-keel-layout-test--with
+    (let* ((a (rsr/agent-keel-layout-test--pane "ta" "g1"))
+           (b (rsr/agent-keel-layout-test--pane "tb" "g1"))
+           (c (rsr/agent-keel-layout-test--pane "tc" "g1"))
+           (d (rsr/agent-keel-layout-test--pane "td" "g2"))
+           (entry (lambda (buf) (list :id (buffer-name buf) :session (list :buffer buf)))))
+      (with-current-buffer a (setq-local rsr/agent-session--created-at '(1 0 0 0)))
+      (with-current-buffer b (setq-local rsr/agent-session--created-at '(2 0 0 0)))
+      (with-current-buffer c (setq-local rsr/agent-session--created-at '(3 0 0 0)))
+      (should-not (get-buffer rsr/agent-sessions-buffer-name))
+      (cl-letf (((symbol-function 'rsr/agent-sessions--display-order)
+                 (lambda () (mapcar entry (list d c a)))))
+        (should (equal (list c a b) (rsr/agent-keel--repo-terminals "g1"))))
+      (cl-letf (((symbol-function 'rsr/agent-sessions--display-order) (lambda () nil)))
+        (should (equal (list a b c) (rsr/agent-keel--repo-terminals "g1")))))))
+
 (ert-deftest rsr/agent-keel-next-terminal-alone-says-so ()
   (rsr/agent-keel-layout-test--with
     (let ((a (rsr/agent-keel-layout-test--pane "ta" "g1"))

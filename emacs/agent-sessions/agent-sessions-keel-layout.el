@@ -26,7 +26,7 @@
 (declare-function rsr/agent-sessions--restore-row "agent-sessions")
 (declare-function rsr/agent-sessions--buffer-for-agent-session "agent-sessions")
 (declare-function rsr/agent-sessions--display-buffer-here "agent-sessions")
-(declare-function rsr/agent-sessions--row-locations "agent-sessions")
+(declare-function rsr/agent-sessions--display-order "agent-sessions-render")
 (declare-function rsr/agent-sessions--previewing-p "agent-sessions-picker")
 (declare-function rsr/agent-sessions-end-terminal "agent-sessions-commands" (buf))
 (declare-function rsr/agent-workspace--before-jump "agent-workspace")
@@ -223,22 +223,18 @@ Only bring the other panes of its split set when BRING-SET is non-nil."
 
 (defun rsr/agent-keel--repo-terminals (group)
   "The live panes of GROUP, in the dashboard's order.
-That is the order of their rows in the dashboard when it exists; a pane
-with no row there follows, oldest first."
+That order is computed from data (`rsr/agent-sessions--display-order'), so
+it is right with no dashboard buffer or a hidden one; a pane with no row
+follows, oldest first."
   (let* ((panes (sort (rsr/agent-keel--group-panes group)
                       (lambda (x y)
                         (time-less-p
                          (or (buffer-local-value 'rsr/agent-session--created-at x) 0)
                          (or (buffer-local-value 'rsr/agent-session--created-at y) 0)))))
-         (dash (and (boundp 'rsr/agent-sessions-buffer-name)
-                    (get-buffer rsr/agent-sessions-buffer-name)))
-         (listed (and dash
-                      (with-current-buffer dash
-                        (delete-dups
-                         (seq-filter (lambda (b) (memq b panes))
-                                     (mapcar (lambda (row)
-                                               (gethash (cdr row) rsr/agent-session-id->buffer))
-                                             (rsr/agent-sessions--row-locations))))))))
+         (listed (delete-dups
+                  (seq-filter (lambda (b) (memq b panes))
+                              (mapcar (lambda (e) (plist-get (plist-get e :session) :buffer))
+                                      (rsr/agent-sessions--display-order))))))
     (append listed (seq-difference panes listed))))
 
 (defun rsr/agent-keel--last-used-in (group)
