@@ -347,9 +347,13 @@ and navigation reads that. Any future consumer of "what state is this row in"
 belongs on that list, not on a second lookup.
 
 **Row order must not depend on anything that changes while a session runs.**
-The dashboard re-renders on *every* hook event, so ordering by `:updated-at`
-made two concurrently busy sessions swap places several times a second — the
-row you were aiming at moved out from under point. The default order therefore
+Hook events coalesce redraws through a short wall-clock timer
+(`rsr/agent-sessions-hook-refresh-delay`), so a burst of events (such as a
+tool call's `PreToolUse` and `PostToolUse`) shares one redraw rather than
+re-rendering on every single event; rapid turns still redraw many times a
+minute, so ordering by `:updated-at` made two concurrently busy sessions swap
+places under the cursor — the row you were aiming at moved out from under
+point. The default order therefore
 uses only keys that never change: buffer creation time, then buffer name as a
 deterministic final tie-break (hash iteration order must never leak into the
 layout), so a row never moves on its own. `S`
@@ -504,6 +508,21 @@ builds) so nothing persists across calls, reloads, or tests. This is only sound
 because nothing inside a binder waits for process output, sleeps, or runs user
 hooks or timers that could create or rename directories; nested binders share
 the outer table, so never wrap a long or waiting operation in `with-file-memo`.
+
+**Hook events coalesce redraws, not side effects.** `rsr/agent-hook-notify`
+still updates status, attention notifications, mail delivery, keel state, and
+the session log synchronously on each hook, and schedules one wall-clock
+`run-at-time` timer (`rsr/agent-sessions--schedule-hook-refresh`, capped at
+`rsr/agent-sessions-hook-refresh-delay`, default 0.05 s) rather than calling
+`rsr/agent-sessions--refresh-if-visible` synchronously. A wall-clock timer is
+used rather than an idle timer so typing or continuous events cannot starve
+redraws, and events arriving while one is pending share it so a steady stream
+still redraws at most once per delay after its first pending event. Interactive
+commands and keys still redraw synchronously via `--refresh-if-visible` and
+`--refresh-all` (keeping `--goto-terminal-row` and test callers unchanged), and
+those synchronous paths — as well as module reloads — cancel any pending hook
+timer. The timer passes `#'rsr/agent-sessions--flush-hook-refresh` directly, not
+a lambda over dynamic variables.
 
 **Back to the last agent: `C-c i l`, because `previous-buffer` can't see agents.**
 `previous-buffer` walks every buffer, shells and files included.
