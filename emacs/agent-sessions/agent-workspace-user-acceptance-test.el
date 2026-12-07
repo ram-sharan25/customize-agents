@@ -562,6 +562,8 @@ ones, F's too, and one can be attached again."
                   (rsr/agent-workspace--member-set "keel:w1" w)
                   (rsr/agent-sessions-list)
                   (rsr/agent-sessions-working-view)
+                  (rsr/agent-sessions-test--show (get-buffer rsr/agent-sessions-buffer-name)
+                                                (get-buffer "*agent-sessions: working*"))
                   (should (string-match-p "^\\(● \\)?repo" (rsr/agent-acceptance-test--text rsr/agent-sessions-buffer-name)))
                   ;; The last rows of W go.
                   (dolist (m (rsr/agent-workspace--members w))
@@ -671,6 +673,8 @@ a workspace changes only what is shown."
                     ((symbol-function 'message) #'ignore))
             (rsr/agent-sessions-list)
             (rsr/agent-sessions-working-view)
+            (rsr/agent-sessions-test--show (get-buffer rsr/agent-sessions-buffer-name)
+                                                (get-buffer "*agent-sessions: working*"))
             (let ((work (get-buffer "*agent-sessions: working*"))
                   (full (get-buffer rsr/agent-sessions-buffer-name))
                   (n 0))

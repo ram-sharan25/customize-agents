@@ -7,6 +7,15 @@
   (list :id (concat "test-" subject) :from "sender" :from-label "sender"
         :type type :subject subject :body "" :files "" :report "" :read nil))
 
+;; Dashboards no window shows are not drawn (they are marked dirty), so a test
+;; that counts or reads redraws puts the buffers in windows first.
+(defun rsr/agent-sessions-test--show (&rest buffers)
+  "Show BUFFERS side by side in the only windows of the selected frame."
+  (delete-other-windows)
+  (switch-to-buffer (car buffers))
+  (dolist (buf (cdr buffers))
+    (set-window-buffer (split-window-right) buf)))
+
 (defmacro rsr/agent-sessions-test--with-temp-db (&rest body)
   "Run BODY with an isolated agent-sessions database."
   (declare (indent 0) (debug t))
@@ -2386,6 +2395,210 @@ one."
                            (rsr/agent-sessions--display-order))
                    '("w2-one" "w1-old" "w1-child" "w1-new" "w1-fold")))))
 
+;;; Hidden dashboards are not drawn
+
+(defmacro rsr/agent-sessions-test--with-two-dashboards (&rest body)
+  "Run BODY with the full dashboard `dashboard' shown and `working' hidden.
+Both are drawn once.  `draws' collects the name of every buffer drawn after
+that, newest first; `other' is a scratch buffer to switch windows to."
+  (declare (indent 0) (debug t))
+  `(rsr/agent-sessions-test--with-ordered-dashboard
+     (let* ((working (generate-new-buffer " *order-working*"))
+            (other (generate-new-buffer " *order-other*"))
+            (rsr/agent-sessions-working-view-buffer-name (buffer-name working))
+            (draws nil)
+            (real (symbol-function 'rsr/agent-sessions--refresh)))
+       (unwind-protect
+           (save-window-excursion
+             (delete-other-windows)
+             (with-current-buffer working
+               (rsr/agent-sessions-mode)
+               (setq rsr/agent-sessions--view-filter 'working))
+             (switch-to-buffer dashboard)
+             (dolist (buf (list dashboard working))
+               (with-current-buffer buf (funcall real)))
+             (cl-letf (((symbol-function 'rsr/agent-sessions--refresh)
+                        (lambda () (push (buffer-name) draws) (funcall real))))
+               ,@body))
+         (kill-buffer working)
+         (kill-buffer other)))))
+
+(ert-deftest rsr/agent-sessions-hidden-dashboard-is-marked-dirty-not-drawn ()
+  "A redraw reaches the shown dashboard; the hidden one waits, marked dirty."
+  (rsr/agent-sessions-test--with-two-dashboards
+    (rsr/agent-sessions--refresh-if-visible)
+    (should (equal draws (list (buffer-name dashboard))))
+    (should-not (buffer-local-value 'rsr/agent-sessions--dirty dashboard))
+    (should (buffer-local-value 'rsr/agent-sessions--dirty working))
+    ;; Again: the visible one is drawn every time, the hidden one not at all.
+    (setq draws nil)
+    (rsr/agent-sessions--refresh-if-visible)
+    (rsr/agent-sessions--refresh-if-visible)
+    (should (equal draws (list (buffer-name dashboard) (buffer-name dashboard))))
+    ;; With both shown, both are drawn and neither is dirty.
+    (set-window-buffer (split-window-right) working)
+    (setq draws nil)
+    (rsr/agent-sessions--refresh-if-visible)
+    (should (equal (sort draws #'string<)
+                   (sort (list (buffer-name dashboard) (buffer-name working)) #'string<)))
+    (should-not (buffer-local-value 'rsr/agent-sessions--dirty working))))
+
+(ert-deftest rsr/agent-sessions-refresh-all-leaves-the-hidden-one-dirty ()
+  "A command ending in `--refresh-all' draws its buffer and queues the hidden one."
+  (rsr/agent-sessions-test--with-two-dashboards
+    (with-current-buffer dashboard (rsr/agent-sessions--refresh-all))
+    (should (equal draws (list (buffer-name dashboard))))
+    (should (buffer-local-value 'rsr/agent-sessions--dirty working))
+    ;; Showing it draws it first, once.
+    (setq draws nil)
+    (set-window-buffer (selected-window) working)
+    (rsr/agent-sessions--redraw-dirty)
+    (should (equal draws (list (buffer-name working))))
+    (rsr/agent-sessions--redraw-dirty)
+    (should (= 1 (length draws)))))
+
+(ert-deftest rsr/agent-sessions-dirty-dashboard-is-drawn-once-when-shown ()
+  "However a dirty dashboard comes into a window, it is drawn once, then left."
+  (dolist (path '(set-window-buffer switch-to-buffer winner restore-configuration
+                  open-buffer toggle-view))
+    (rsr/agent-sessions-test--with-two-dashboards
+      (let ((rsr/agent-sessions-display-side nil)
+            (wc nil))
+        (cl-letf (((symbol-function 'pop-to-buffer)
+                   (lambda (buf &rest _) (set-window-buffer (selected-window) buf)))
+                  ((symbol-function 'display-buffer-in-side-window) #'ignore))
+          (rsr/agent-sessions--refresh-if-visible)
+          (should (buffer-local-value 'rsr/agent-sessions--dirty working))
+          (setq draws nil)
+          (pcase path
+            ('set-window-buffer (set-window-buffer (selected-window) working))
+            ('switch-to-buffer (switch-to-buffer working))
+            ('winner
+             ;; The window held `working' before it was hidden; undo goes back.
+             (set-window-buffer (selected-window) working)
+             (setq wc (current-window-configuration))
+             (set-window-buffer (selected-window) dashboard)
+             (rsr/agent-sessions--refresh-if-visible)
+             (setq draws nil)
+             (set-window-configuration wc))
+            ('restore-configuration
+             (set-window-buffer (split-window-right) working)
+             (setq wc (current-window-configuration))
+             (delete-other-windows)
+             (rsr/agent-sessions--refresh-if-visible)
+             (setq draws nil)
+             (set-window-configuration wc))
+            ('open-buffer
+             (rsr/agent-sessions--open-buffer (buffer-name working) 'working))
+            ('toggle-view
+             (with-current-buffer dashboard (rsr/agent-sessions-toggle-dashboard-view))))
+          ;; What the hooks do at the next redisplay, run twice to show it is once.
+          (rsr/agent-sessions--redraw-dirty)
+          (rsr/agent-sessions--redraw-dirty)
+          (should (equal (list path draws)
+                         (list path (list (buffer-name working)))))
+          (should-not (buffer-local-value 'rsr/agent-sessions--dirty working)))))))
+
+(ert-deftest rsr/agent-sessions-dirty-redraw-is-hooked-to-window-changes ()
+  "The redraw of a dirty dashboard is on both window hooks, and costs nothing clean."
+  ;; `rsr/agent-session-setup' adds them; it is not run in a test Emacs.
+  (with-temp-buffer
+    (insert-file-contents (locate-library "agent-sessions.el"))
+    (dolist (hook '(window-buffer-change-functions window-configuration-change-hook))
+      (goto-char (point-min))
+      (should (search-forward (format "(add-hook '%s #'rsr/agent-sessions--redraw-dirty)"
+                                      hook)
+                              nil t))))
+  (rsr/agent-sessions-test--with-two-dashboards
+    (setq draws nil)
+    (rsr/agent-sessions--redraw-dirty)
+    (set-window-buffer (selected-window) working)
+    (rsr/agent-sessions--redraw-dirty)
+    (should-not draws)))
+
+(ert-deftest rsr/agent-sessions-row-readers-are-right-while-hidden ()
+  "Readers of the rendered rows redraw a stale hidden buffer before reading."
+  (rsr/agent-sessions-test--with-two-dashboards
+    (rsr/agent-sessions--refresh-if-visible)
+    ;; New data arrives while `working' is hidden and dirty.
+    (let ((added (list :id "w2-late" :title "w2-late"
+                       :session (list :buffer (car (last (buffer-list)))
+                                      :agent-session-id "w2-late" :agent-type "claude"
+                                      :status 'running :repo "repo"
+                                      :repo-root root2 :worktree "repo"
+                                      :worktree-name "repo" :branch "main"
+                                      :worktree-path root2))))
+      (push added entries)
+      (rsr/agent-workspace--member-set "w2-late" (rsr/agent-workspace--for-home root2))
+      (rsr/agent-workspace--working-view-set (rsr/agent-workspace--for-home root2) t)
+      (rsr/agent-sessions--refresh-if-visible)
+      (should (buffer-local-value 'rsr/agent-sessions--dirty working))
+      ;; `goto-session-id' (keel and `emacs-agent' acceptance helpers use it).
+      (with-current-buffer working
+        (should (rsr/agent-sessions--goto-session-id "w2-late"))
+        (should-not rsr/agent-sessions--dirty)
+        (should (eq 'running (cdr (assq (line-beginning-position)
+                                        (rsr/agent-sessions--rows))))))
+      ;; `N' / `P': the rows are those of a fresh draw.
+      (push added entries)
+      (setq entries (delete-dups entries))
+      (rsr/agent-sessions--refresh-if-visible)
+      (should (buffer-local-value 'rsr/agent-sessions--dirty working))
+      (with-current-buffer working
+        (goto-char (point-min))
+        (rsr/agent-sessions-next)
+        (should-not rsr/agent-sessions--dirty)
+        (should (assq (line-beginning-position) (rsr/agent-sessions--rows)))))))
+
+(ert-deftest rsr/agent-sessions-goto-terminal-row-waits-for-a-hidden-dashboard ()
+  "`+' leaves point on the new row of a shown dashboard now, of a hidden one on its draw."
+  (rsr/agent-sessions-test--with-two-dashboards
+    (let ((late (generate-new-buffer " *order-late*")))
+      (unwind-protect
+          (progn
+            (with-current-buffer late (setq-local rsr/agent-session-id "w1-late"))
+            (push (list :id "w1-late" :title "w1-late"
+                        :session (list :buffer late :agent-session-id "w1-late"
+                                       :agent-type "claude" :status 'stopped
+                                       :repo "repo" :repo-root root1 :worktree "repo"
+                                       :worktree-name "repo" :branch "main"
+                                       :worktree-path root1))
+                  entries)
+            (rsr/agent-workspace--member-set "w1-late" (rsr/agent-workspace--for-home root1))
+            (rsr/agent-workspace--working-view-set (rsr/agent-workspace--for-home root1) t)
+            (rsr/agent-sessions--refresh-if-visible)
+            (setq draws nil)
+            (rsr/agent-sessions--goto-terminal-row late)
+            (should-not draws)
+            (with-current-buffer dashboard
+              (should (equal "w1-late"
+                             (cdr (seq-find (lambda (r) (= (car r) (point)))
+                                            (rsr/agent-sessions--row-locations))))))
+            (should (equal "w1-late" (buffer-local-value 'rsr/agent-sessions--pending-goto working)))
+            (set-window-buffer (selected-window) working)
+            (rsr/agent-sessions--redraw-dirty)
+            (with-current-buffer working
+              (should-not rsr/agent-sessions--pending-goto)
+              (should (equal "w1-late"
+                             (cdr (seq-find (lambda (r) (= (car r) (point)))
+                                            (rsr/agent-sessions--row-locations)))))))
+        (kill-buffer late)))))
+
+(ert-deftest rsr/agent-sessions-on-screen-mark-skips-a-hidden-dashboard ()
+  "The mark is put on shown dashboards only, and on a hidden one when it is shown."
+  (rsr/agent-sessions-test--with-two-dashboards
+    (let ((marked nil))
+      (cl-letf (((symbol-function 'rsr/agent-sessions--mark-on-screen)
+                 (lambda (buf) (push buf marked))))
+        (rsr/agent-sessions--mark-on-screen-now)
+        (should (equal marked (list dashboard)))
+        (setq marked nil)
+        (set-window-buffer (split-window-right) working)
+        (rsr/agent-sessions--mark-on-screen-now)
+        (should (equal (sort (mapcar #'buffer-name marked) #'string<)
+                       (sort (list (buffer-name dashboard) (buffer-name working))
+                             #'string<)))))))
+
 ;;; Which agent is on screen beside the dashboard
 
 (defmacro rsr/agent-sessions-test--with-on-screen (&rest body)
@@ -2526,6 +2739,7 @@ The glyph stays on the heading alone."
             (set-window-buffer (next-window) a)
             (with-current-buffer working (rsr/agent-sessions--refresh))
             (set-window-buffer (next-window) b)
+            (set-window-buffer (split-window-below) working)
             (let (pending)
               (cl-letf (((symbol-function 'run-at-time)
                          (lambda (_time _repeat fn &rest args)
@@ -3012,6 +3226,7 @@ Each payload is camelCase with no event name, as agy sends it."
                   (work (get-buffer "*agent-sessions: working*")))
               (should (buffer-live-p full))
               (should (buffer-live-p work))
+              (rsr/agent-sessions-test--show full work)
               (with-current-buffer work
                 (should (eq rsr/agent-sessions--view-filter 'working))
                 (should (string-match-p "^V" (buffer-string)))
@@ -3054,6 +3269,8 @@ Each payload is camelCase with no event name, as agy sends it."
                      (lambda () (list ev))))
             (rsr/agent-sessions-list)
             (rsr/agent-sessions-working-view)
+            (rsr/agent-sessions-test--show (get-buffer rsr/agent-sessions-buffer-name)
+                                        (get-buffer "*agent-sessions: working*"))
             (with-current-buffer "*agent-sessions: working*"
               (goto-char (point-min))
               (rsr/agent-sessions-toggle-working-view)
@@ -3118,6 +3335,7 @@ Each payload is camelCase with no event name, as agy sends it."
            (refreshed nil))
       (dolist (b (list full working))
         (with-current-buffer b (rsr/agent-sessions-mode)))
+      (rsr/agent-sessions-test--show full working)
       (unwind-protect
           (cl-letf (((symbol-function 'rsr/agent-sessions--refresh)
                      (lambda () (push (buffer-name) refreshed)))
@@ -3168,6 +3386,8 @@ Each payload is camelCase with no event name, as agy sends it."
                     ((symbol-function 'rsr/agent-sessions--live-entries) #'ignore))
             (rsr/agent-sessions-list)
             (rsr/agent-sessions-working-view)
+            (rsr/agent-sessions-test--show (get-buffer rsr/agent-sessions-buffer-name)
+                                        (get-buffer "*agent-sessions: working*"))
             (with-current-buffer rsr/agent-sessions-working-view-buffer-name
               (should-not (string-match-p "^Focus" (buffer-string))))
             (with-current-buffer rsr/agent-sessions-buffer-name
@@ -3246,6 +3466,8 @@ Each payload is camelCase with no event name, as agy sends it."
                                    entries))))
             (rsr/agent-sessions-list)
             (rsr/agent-sessions-working-view)
+            (rsr/agent-sessions-test--show (get-buffer rsr/agent-sessions-buffer-name)
+                                        (get-buffer "*agent-sessions: working*"))
             (with-current-buffer "*agent-sessions: working*"
               (goto-char (point-min))
               (search-forward "KillMe")
@@ -4224,6 +4446,7 @@ than `rsr/agent-sessions--flush-hook-refresh' pass through to the real
               (setq default-directory (file-name-as-directory dir)))
             (dolist (b (list full working))
               (with-current-buffer b (rsr/agent-sessions-mode)))
+            (rsr/agent-sessions-test--show full working)
             (puthash "t-burst" term rsr/agent-session-id->buffer)
             (cl-letf (((symbol-function 'rsr/agent-sessions--foreground-command)
                        (lambda (_) "claude"))
@@ -4277,6 +4500,7 @@ than `rsr/agent-sessions--flush-hook-refresh' pass through to the real
           (progn
             (dolist (b (list full working))
               (with-current-buffer b (rsr/agent-sessions-mode)))
+            (rsr/agent-sessions-test--show full working)
             (cl-letf (((symbol-function 'rsr/agent-sessions--refresh)
                        (lambda () (cl-incf redraws))))
               (rsr/agent-hook-test--notify-event "missing" "PreToolUse")
@@ -4352,6 +4576,7 @@ than `rsr/agent-sessions--flush-hook-refresh' pass through to the real
           (progn
             (dolist (b (list full working))
               (with-current-buffer b (rsr/agent-sessions-mode)))
+            (rsr/agent-sessions-test--show full working)
             (cl-letf (((symbol-function 'rsr/agent-sessions--refresh)
                        (lambda () (cl-incf redraws))))
               (rsr/agent-hook-test--with-fake-clock advance nil
@@ -4505,6 +4730,7 @@ than `rsr/agent-sessions--flush-hook-refresh' pass through to the real
           (progn
             (dolist (b (list full working))
               (with-current-buffer b (rsr/agent-sessions-mode)))
+            (rsr/agent-sessions-test--show full working)
             (cl-letf* ((orig-msg (symbol-function 'message))
                        ((symbol-function 'message)
                         (lambda (fmt &rest args)

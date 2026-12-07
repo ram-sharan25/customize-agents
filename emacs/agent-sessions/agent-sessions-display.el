@@ -266,6 +266,7 @@ one.  Return nil when point is not on a session row or no other row exists."
 (defun rsr/agent-sessions--goto-session-id (id)
   "Move point to the dashboard row for session ID and return non-nil.
 Return nil without moving point when ID is no longer displayed."
+  (rsr/agent-sessions--ensure-fresh)
   (let ((row (seq-find (lambda (candidate) (equal (cdr candidate) id))
                        (rsr/agent-sessions--row-locations))))
     (when row
@@ -302,6 +303,7 @@ fresh lookup: only the render path knows the displayed status."
   "Move point to the next/previous row (DIRECTION is `next' or `prev').
 When PREDICATE is non-nil, only rows whose status satisfies it are considered.
 Hidden session rows remain candidates."
+  (rsr/agent-sessions--ensure-fresh)
   (let* ((cur (line-beginning-position))
          (positions (mapcar #'car
                             (if predicate

@@ -152,6 +152,10 @@ the keel adoption at startup, and starting the Emacs server
   ;; window runs only the second hook.
   (add-hook 'window-buffer-change-functions #'rsr/agent-sessions--mark-on-screen-soon)
   (add-hook 'window-configuration-change-hook #'rsr/agent-sessions--mark-on-screen-soon)
+  ;; A dashboard whose redraw was skipped while hidden is drawn when shown; the
+  ;; second hook catches a window configuration restored (`winner-undo').
+  (add-hook 'window-buffer-change-functions #'rsr/agent-sessions--redraw-dirty)
+  (add-hook 'window-configuration-change-hook #'rsr/agent-sessions--redraw-dirty)
   ;; Establish current before tracking.  Wait for terminal adoption before
   ;; touching the saved screen; for other backends just wait for startup.
   (when (rsr/agent-workspace--startup-begin)

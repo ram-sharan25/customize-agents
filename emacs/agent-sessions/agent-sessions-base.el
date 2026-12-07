@@ -994,14 +994,35 @@ when `rsr/agent-sessions--schedule-hook-refresh' is available."
 ;; losing the redraw it was waiting to run.
 (rsr/agent-sessions--reload-hook-refresh)
 
-(defun rsr/agent-sessions--refresh-if-visible (&optional skip)
-  "Refresh every open dashboard buffer other than SKIP.
-Cancels any pending deferred hook redraw.  When `debug-on-error' is nil,
-a failure in one buffer is reported via `message' so the other dashboard
-buffer still redraws."
-  (rsr/agent-sessions--cancel-hook-refresh)
+(defvar-local rsr/agent-sessions--dirty nil
+  "Non-nil in a dashboard buffer whose text is older than the data.
+Set when a redraw is skipped because no window shows the buffer; cleared by
+the next `rsr/agent-sessions--refresh'.  Showing a dirty buffer redraws it
+first (`rsr/agent-sessions--redraw-dirty'), and a reader of its rows made
+while it is hidden redraws it (`rsr/agent-sessions--ensure-fresh').")
+
+(defvar-local rsr/agent-sessions--pending-goto nil
+  "Session id point should move to when this dirty buffer is next drawn.
+Left by `rsr/agent-sessions--goto-terminal-row' for a buffer it did not draw.")
+
+(declare-function rsr/agent-sessions--refresh "agent-sessions-render")
+
+(defun rsr/agent-sessions--ensure-fresh ()
+  "Redraw the current dashboard buffer when it is stale (dirty), else do nothing.
+For a reader of the rendered rows that may run while the buffer is hidden."
+  (when rsr/agent-sessions--dirty
+    (rsr/agent-sessions--refresh)))
+
+(defun rsr/agent-sessions--redraw-dirty (&rest _)
+  "Redraw each dirty dashboard buffer that now has a window.
+For `window-buffer-change-functions' and `window-configuration-change-hook',
+which run at every buffer switch and window change: the check is a buffer
+lookup and one flag read per dashboard, and nothing is drawn unless a stale
+dashboard has just been shown, however that happened (`switch-to-buffer',
+`C-x b', `winner-undo', a window configuration restored)."
   (dolist (buf (rsr/agent-sessions--dashboard-buffers))
-    (unless (eq buf skip)
+    (when (and (buffer-local-value 'rsr/agent-sessions--dirty buf)
+               (get-buffer-window buf t))
       (condition-case-unless-debug err
           (with-current-buffer buf
             (rsr/agent-sessions--refresh))
@@ -1009,9 +1030,29 @@ buffer still redraws."
          (message "agent-sessions: redraw failed in %s: %s"
                   (buffer-name buf) (error-message-string err)))))))
 
+(defun rsr/agent-sessions--refresh-if-visible (&optional skip)
+  "Refresh every open dashboard buffer other than SKIP that a window shows.
+A buffer no window shows is marked dirty instead and drawn when it is next
+shown (`rsr/agent-sessions--redraw-dirty').  Cancels any pending deferred hook
+redraw.  When `debug-on-error' is nil, a failure in one buffer is reported via
+`message' so the other dashboard buffer still redraws."
+  (rsr/agent-sessions--cancel-hook-refresh)
+  (dolist (buf (rsr/agent-sessions--dashboard-buffers))
+    (unless (eq buf skip)
+      (if (not (get-buffer-window buf t))
+          (with-current-buffer buf
+            (setq rsr/agent-sessions--dirty t))
+        (condition-case-unless-debug err
+            (with-current-buffer buf
+              (rsr/agent-sessions--refresh))
+          (error
+           (message "agent-sessions: redraw failed in %s: %s"
+                    (buffer-name buf) (error-message-string err))))))))
+
 (defun rsr/agent-sessions--refresh-all ()
-  "Refresh the current dashboard buffer and every other open one.
-For a command that changes what both dashboard buffers show."
+  "Refresh the current dashboard buffer; mark any other one that is hidden dirty.
+For a command that changes what both dashboard buffers show: the other one is
+drawn now when a window shows it, else when it is next shown."
   (rsr/agent-sessions--cancel-hook-refresh)
   (rsr/agent-sessions--with-file-memo
     (rsr/agent-sessions--refresh)

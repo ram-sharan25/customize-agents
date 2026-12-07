@@ -532,6 +532,31 @@ reschedule it (`rsr/agent-sessions--reload-hook-refresh`) so a pending redraw is
 not dropped. The timer passes `#'rsr/agent-sessions--flush-hook-refresh`
 directly, not a lambda over dynamic variables.
 
+**A dashboard no window shows is not drawn; it is marked dirty and drawn when
+shown.** `rsr/agent-sessions--refresh-if-visible` (the end of every hook redraw
+and of most commands) redraws only the dashboard buffers a window shows
+(`get-buffer-window` over all frames) and sets the buffer-local
+`rsr/agent-sessions--dirty` on the others; `--refresh-all` draws its own buffer
+and does the same for the other. `--refresh` clears the flag, so a buffer drawn
+by `--open-buffer` or `V` before it is displayed is not drawn again.
+`rsr/agent-sessions--redraw-dirty` is on `window-buffer-change-functions` and
+`window-configuration-change-hook` (`rsr/agent-session-setup`): per dashboard
+it reads one flag, and only a dirty one that has just got a window is drawn, so
+`switch-to-buffer`, `C-x b`, `winner-undo` and a restored configuration all show
+current rows without going through `--open-buffer`. Anything that reads a
+dashboard's rendered rows must be right for a hidden buffer: `--goto-row`
+(`N`/`P`) and `--goto-session-id` (so `--row-locations` and `--rows` too, via
+callers) call `rsr/agent-sessions--ensure-fresh` first, which redraws a dirty
+current buffer; `--goto-terminal-row` leaves a hidden dirty one's target in
+`rsr/agent-sessions--pending-goto`, which the draw that shows it applies; the
+on-screen mark (`--mark-on-screen-now`) covers only shown dashboards, and a
+hidden one gets it from its own draw or from the show that runs
+`--mark-on-screen-soon`; keel's pane order and `--group-at-point` read data
+(`--display-order`, `--build-tree`), and `emacs-agent` verbs read the registry,
+none a buffer. A new reader of `--row-status`, `--row-buffers` or section
+positions must `ensure-fresh` or read data. A test that counts or reads redraws
+puts the buffers in windows first (`rsr/agent-sessions-test--show`).
+
 **Back to the last agent: `C-c i l`, because `previous-buffer` can't see agents.**
 `previous-buffer` walks every buffer, shells and files included.
 `rsr/agent-sessions-visit-last-agent` goes by agent instead. Its record is the
@@ -592,7 +617,9 @@ never breaks a set: it closes a window, not a membership.
 
 A group is a label: the headings, the mode line, where a new shell starts, the
 reach of `C-b n` / `C-b p` (terminals of the workspace, in the dashboard's row
-order). It owns no window, and nothing is saved per group. `C-b s` is the
+order, computed from data by `rsr/agent-sessions--display-order`, never read
+from a buffer's text, so it is right with no dashboard or a hidden one; a pane
+with no row follows, oldest first). It owns no window, and nothing is saved per group. `C-b s` is the
 workspace switch, not a chooser of groups.
 
 `window-combination-limit` is forced to `t` in the splits and the puts. A set
@@ -1489,7 +1516,7 @@ id) to the new owner's.
 
 **The dashboard tree is workspaces, folders, rows.** `--build-tree` groups live and lost entries by their member's workspace id (`--workspace-assignments` loaded by `--load-folders`; rendering never writes a member), ordered manually or by workspace recency (`used_seq`). Workspace headings carry `● ` when current, ` [view]` when in the working view, ` !` when any row needs attention, and ` ✉N` for unread inbox rows across the workspace, its folders, and its members. Folder headings carry ` ✉N` for the folder's own unread items (the ones an agent's closing passes up) and its members', so `y` has a visible target. Workspace summaries and folder unread counts read membership from the same loaded member maps (`--workspace-members-cached` over `--workspace-assignments` and `--folder-assignments`, grouped once per redraw as `--members-by-workspace`), so one redraw reads membership from one place with zero `members` queries. A warm redraw runs only four fixed queries — `PRAGMA data_version` (which SQLite bumps when another connection commits, dropping stale load-once caches via `--sync-db-caches`), `rsr/agent-workspace--live`, `rsr/agent-workspace--working-view` (bound once per refresh as `rsr/agent-sessions--working-view-ids`), and `rsr/agent-attachments--unread-table` (bound as `rsr/agent-sessions--unread-table`) — never per-row or per-group queries; a load-once cache dropped by a write or a `data_version` bump reloads on the next redraw. Empty folders are shown dimmed; session rows carry ` ✉N` for unread inbox items and no file/link subsections. A live terminal whose member row is missing from every live workspace is not drawn as a row; the full dashboard ends with a `no workspace: TITLE, …` line so the miss is visible (rendering still writes nothing).
 
-**The working view shares the mode.** `rsr/agent-sessions-working-view` (`C-u C-c s v`) opens `*agent-sessions: working*` through `rsr/agent-sessions--open-buffer` with buffer-local `rsr/agent-sessions--view-filter` set to `'working`; `V` (`rsr/agent-sessions-toggle-dashboard-view`) toggles the sidebar between `*Agent Sessions*` and `*agent-sessions: working*` through `--open-buffer`, preserving `magit-section-ident` point when present. `rsr/agent-sessions-working-view-pick` (`C-c s v`, in `agent-sessions-commands.el`) presents `--working-view-entries` (in `agent-sessions-render.el`, sharing `--visible-nodes` and `--ordered-folder-entries` with `--refresh`) in one `rsr/agent-sessions--pick` call (`agent-working-view`), grouped by workspace and folder, with dashboard icons/faces and status, attention, and unread markers, plus on-demand (`M-.`) pane preview, jumping via `rsr/agent-sessions--show-terminal` (`SINGLE`). `rsr/agent-sessions--refresh` filters `--build-tree`'s workspace nodes via `--visible-nodes` against `rsr/agent-workspace--working-view` and inserts `"No workspace in the working view; W on a workspace adds it\n"` when none match (and "No active sessions." when no live workspace exists at all). `M-n`/`M-p` on a workspace heading there swap only among the workspaces the buffer draws (`--group-at-point` filters its key list by the working view; `--merge-order` keeps the hidden ones' slots), so a move is always visible. `rsr/agent-sessions--refresh-if-visible` refreshes both `*Agent Sessions*` and `*agent-sessions: working*`. The on-screen mark (`--mark-on-screen-soon`/`-now`) and the point `+` leaves on the new row (`--goto-terminal-row`) cover both buffers (`rsr/agent-sessions--dashboard-buffers`); the keel pane order for a split set still follows the full dashboard's rows. A command that changes what both show (titles, state, notes, order, folders) ends in `rsr/agent-sessions--refresh-all`: this buffer, then the other one.
+**The working view shares the mode.** `rsr/agent-sessions-working-view` (`C-u C-c s v`) opens `*agent-sessions: working*` through `rsr/agent-sessions--open-buffer` with buffer-local `rsr/agent-sessions--view-filter` set to `'working`; `V` (`rsr/agent-sessions-toggle-dashboard-view`) toggles the sidebar between `*Agent Sessions*` and `*agent-sessions: working*` through `--open-buffer`, preserving `magit-section-ident` point when present. `rsr/agent-sessions-working-view-pick` (`C-c s v`, in `agent-sessions-commands.el`) presents `--working-view-entries` (in `agent-sessions-render.el`, sharing `--visible-nodes` and `--ordered-folder-entries` with `--refresh`) in one `rsr/agent-sessions--pick` call (`agent-working-view`), grouped by workspace and folder, with dashboard icons/faces and status, attention, and unread markers, plus on-demand (`M-.`) pane preview, jumping via `rsr/agent-sessions--show-terminal` (`SINGLE`). `rsr/agent-sessions--refresh` filters `--build-tree`'s workspace nodes via `--visible-nodes` against `rsr/agent-workspace--working-view` and inserts `"No workspace in the working view; W on a workspace adds it\n"` when none match (and "No active sessions." when no live workspace exists at all). `M-n`/`M-p` on a workspace heading there swap only among the workspaces the buffer draws (`--group-at-point` filters its key list by the working view; `--merge-order` keeps the hidden ones' slots), so a move is always visible. `rsr/agent-sessions--refresh-if-visible` refreshes whichever of `*Agent Sessions*` and `*agent-sessions: working*` a window shows and marks the other dirty (see "A dashboard no window shows is not drawn"). The on-screen mark (`--mark-on-screen-soon`/`-now`) and the point `+` leaves on the new row (`--goto-terminal-row`) cover both buffers (`rsr/agent-sessions--dashboard-buffers`); the keel pane order follows the full dashboard's order from data (`--display-order`), not its text. A command that changes what both show (titles, state, notes, order, folders) ends in `rsr/agent-sessions--refresh-all`: this buffer, then the other one if shown, else dirty.
 
 **Alerts are gated by the working view, mail is not.** The attention path asks
 `rsr/agent-workspace--alerts-p` about the workspace of the agent whose status

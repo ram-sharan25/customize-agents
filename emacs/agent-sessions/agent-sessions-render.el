@@ -15,6 +15,9 @@
 (require 'agent-sessions-shared)
 
 (defvar rsr/agent-sessions--view-filter)
+(defvar rsr/agent-sessions--dirty)
+(defvar rsr/agent-sessions--pending-goto)
+(declare-function rsr/agent-sessions--goto-session-id "agent-sessions-display")
 
 (defface rsr/agent-session-needs-attention
   '((t :inherit warning :weight bold :extend t
@@ -741,6 +744,7 @@ Each item is a plist (:entry ENTRY :workspace WS :folder FOLDER :unread N)."
 
 (defun rsr/agent-sessions--refresh ()
   (interactive)
+  (setq rsr/agent-sessions--dirty nil)
   (rsr/agent-sessions--with-file-memo
     (rsr/agent-sessions--sync-db-caches)
     (rsr/agent-sessions--load-folders)
@@ -827,6 +831,10 @@ Each item is a plist (:entry ENTRY :workspace WS :folder FOLDER :unread N)."
               (goto-char (max start (1- end)))
               (beginning-of-line))
             (move-to-column column))))
+      ;; A `+' pressed in the other dashboard, while this one was hidden.
+      (when-let ((id rsr/agent-sessions--pending-goto))
+        (setq rsr/agent-sessions--pending-goto nil)
+        (rsr/agent-sessions--goto-session-id id))
       (when win
         (set-window-point win (point))
         (when wstart
@@ -991,7 +999,11 @@ it runs, so one serves the whole burst."
 (defun rsr/agent-sessions--mark-on-screen-now ()
   "The update `rsr/agent-sessions--mark-on-screen-soon' schedules."
   (setq rsr/agent-sessions--on-screen-timer nil)
-  (mapc #'rsr/agent-sessions--mark-on-screen (rsr/agent-sessions--dashboard-buffers)))
+  ;; A hidden dashboard is marked when it is drawn or next shown: showing it
+  ;; runs `--mark-on-screen-soon' again, and a dirty one draws first.
+  (dolist (buf (rsr/agent-sessions--dashboard-buffers))
+    (when (get-buffer-window buf 'visible)
+      (rsr/agent-sessions--mark-on-screen buf))))
 
 (defun rsr/agent-sessions-describe-mode ()
   "Show the dashboard's help in the window beside it.
