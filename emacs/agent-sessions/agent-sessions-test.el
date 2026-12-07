@@ -117,6 +117,66 @@
        (kill-buffer other)
        (delete-directory directory t)))))
 
+(defun rsr/agent-hook-test--empty-cwd (agent-type payload-json)
+  "Notify PAYLOAD-JSON as AGENT-TYPE into terminal \"term\"; return its entry.
+The terminal's directory is not Emacs's own, so a payload whose empty `cwd'
+were read as `default-directory' would be turned away."
+  (rsr/agent-sessions-test--with-temp-db
+    (let* ((directory (make-temp-file "agent-hook-empty-cwd-" t))
+           (term (generate-new-buffer " *agent-hook-empty-cwd*"))
+           (payload-file (make-temp-file "agent-hook-payload-"))
+           (rsr/agent-session-id->buffer (make-hash-table :test 'equal))
+           (rsr/agent-sessions (make-hash-table :test 'equal))
+           (rsr/agent-session-notify-on-attention nil))
+      (unwind-protect
+          (progn
+            (with-current-buffer term
+              (setq-local rsr/agent-session-id "term")
+              (setq default-directory (file-name-as-directory directory)))
+            (puthash "term" term rsr/agent-session-id->buffer)
+            (with-temp-file payload-file (insert payload-json))
+            (cl-letf (((symbol-function 'rsr/agent-sessions--foreground-command)
+                       (lambda (_) agent-type))
+                      ((symbol-function 'rsr/agent-session--repo-info)
+                       (lambda (_) (list :repo "repo" :repo-root directory)))
+                      ((symbol-function 'rsr/agent-sessions--log-update) #'ignore)
+                      ((symbol-function 'rsr/agent-orchestration--hydrate) #'ignore)
+                      ((symbol-function 'rsr/agent-orchestration-deliver) #'ignore)
+                      ((symbol-function 'rsr/agent-sessions--refresh-if-visible)
+                       #'ignore)
+                      ((symbol-function 'rsr/agent-sessions--schedule-hook-refresh)
+                       #'ignore))
+              (rsr/agent-hook-notify "term" agent-type payload-file))
+            (copy-sequence (gethash "term" rsr/agent-sessions)))
+        (when (file-exists-p payload-file) (delete-file payload-file))
+        (kill-buffer term)
+        (delete-directory directory t)))))
+
+(ert-deftest rsr/agent-hook-agy-empty-cwd-reaches-its-terminal ()
+  ;; agy's real payload: camelCase keys, `cwd' "" and no workspace paths.
+  (let ((pre (rsr/agent-hook-test--empty-cwd
+              "agy"
+              (concat "{\"hook_event_name\":\"PreInvocation\","
+                      "\"conversationId\":\"agy-conv\",\"cwd\":\"\","
+                      "\"workspacePaths\":[],"
+                      "\"transcriptPath\":\"/tmp/agy-transcript.jsonl\"}")))
+        (stop (rsr/agent-hook-test--empty-cwd
+               "agy"
+               "{\"hook_event_name\":\"Stop\",\"conversationId\":\"agy-conv\",\"cwd\":\"\"}")))
+    (should (equal "agy" (plist-get pre :agent-type)))
+    (should (eq 'running (plist-get pre :status)))
+    (should (equal "agy-conv" (plist-get pre :agent-session-id)))
+    (should (equal "/tmp/agy-transcript.jsonl" (plist-get pre :transcript-path)))
+    (should (equal "agy" (plist-get stop :agent-type)))
+    (should (eq 'needs-attention (plist-get stop :status)))))
+
+(ert-deftest rsr/agent-hook-claude-empty-cwd-does-not-misroute ()
+  (let ((session (rsr/agent-hook-test--empty-cwd
+                  "claude"
+                  "{\"hook_event_name\":\"UserPromptSubmit\",\"session_id\":\"c1\",\"cwd\":\"\"}")))
+    (should (equal "claude" (plist-get session :agent-type)))
+    (should (eq 'running (plist-get session :status)))))
+
 (defun rsr/agent-hook-test--swap (old-event foreground)
   "Notify a claude event into a terminal whose pi last sent OLD-EVENT.
 FOREGROUND is the program the terminal reports running.  Return the

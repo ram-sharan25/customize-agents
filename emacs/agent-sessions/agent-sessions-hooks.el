@@ -146,6 +146,16 @@ dashboard for good; its own resume menu brings it back."
                 (equal agent-type
                        (rsr/agent-sessions--foreground-command buf))))))
 
+(defun rsr/agent-sessions--payload-string (payload &rest keys)
+  "The first non-empty string PAYLOAD holds under any of KEYS, else nil.
+An empty string counts as absent: agy sends `\"cwd\": \"\"' for a session
+with no workspace, and reading that as a path made it Emacs's own directory."
+  (and payload
+       (seq-some (lambda (key)
+                   (let ((value (gethash key payload)))
+                     (and (stringp value) (not (string-empty-p value)) value)))
+                 keys)))
+
 (defun rsr/agent-sessions--follow-agent-dir (buf canonical-cwd)
   "Non-nil when CANONICAL-CWD, a hook's `cwd', is where BUF's agent runs.
 That is the directory BUF's terminal was opened in."
@@ -166,7 +176,7 @@ directory matches PAYLOAD's `cwd'; return nil rather than guess if ambiguous."
                         (and payload (gethash "conversation_id" payload))
                         (and payload (gethash "conversationId" payload))
                         (and payload (gethash "thread_id" payload))))
-         (cwd (and payload (gethash "cwd" payload)))
+         (cwd (rsr/agent-sessions--payload-string payload "cwd"))
          (canonical-cwd (and cwd (ignore-errors
                                    (rsr/agent-sessions--canonical-path cwd))))
          (direct (gethash transport-id rsr/agent-session-id->buffer))
@@ -288,7 +298,8 @@ to the terminal that actually owns the event."
                                (and existing (plist-get existing :agent-session-id))))
          ;; Path to this session's transcript (Claude includes it on every
          ;; hook, notably SessionStart). Used to auto-detect fork parentage.
-         (transcript-path (or (and payload (gethash "transcript_path" payload))
+         (transcript-path (or (rsr/agent-sessions--payload-string
+                               payload "transcript_path" "transcriptPath")
                               (and existing (plist-get existing :transcript-path))))
          ;; Claude leaves the submitted text rendered in its composer while a
          ;; turn starts and sometimes after it stops.  Remember the hook's
