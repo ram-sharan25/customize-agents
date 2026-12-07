@@ -263,8 +263,7 @@ The characters survive property-free lookup without adding searchable digits."
   "Return a predicate for working-view rows in SCOPE with FILTERS."
   (let* ((owner (rsr/agent-search--scope-owner scope))
          (path (gethash owner (rsr/agent-search--tree-paths rsr/agent-search--tree)))
-         (kinds (rsr/agent-search--attachment-kinds filters))
-         (kinds (if (and (not owner) (memq 'workspace filters)) (cons 'workspace kinds) kinds)))
+         (kinds (rsr/agent-search--attachment-kinds filters)))
     (lambda (v)
       (let* ((parent (plist-get v :parent-path))
              (session (plist-get v :path)))
@@ -468,6 +467,37 @@ Without SETTLED, an unscanned list counts 0: typing `@' must not scan the disk."
 A fuzzy match on parent directories should not preempt Create workspace."
   (when-let ((label (plist-get value :project-label)))
     (if (string-search "/" query) label (file-name-nondirectory label))))
+
+(defun rsr/agent-search--project-name-tier (value query)
+  "Rank project VALUE for QUERY.
+0 is a name containing it, 1 a name matching it fuzzily, 2 a path only."
+  (let* ((name (downcase (file-name-nondirectory (or (plist-get value :project-label) ""))))
+         (words (split-string (downcase query) " " t)))
+    (cond ((null words) 0)
+          ((cl-every (lambda (w) (string-search w name)) words) 0)
+          ((cl-every (lambda (w) (let ((i 0))
+                                   (and (cl-every (lambda (c) (setq i (cl-position c name :start i))
+                                                    (and i (setq i (1+ i))))
+                                                  w)
+                                        t)))
+                     words)
+           1)
+          (t 2))))
+
+(defun rsr/agent-search--project-rank (rows query)
+  "Stably order project ROWS so name matches for QUERY precede path-only ones.
+A query containing `/' is a path and keeps ROWS as they are."
+  (if (or (not (consp rows)) (string-search "/" query)
+          (string-empty-p (string-trim query))
+          (not (cl-some (lambda (s) (plist-get (rsr/agent-search--value s) :project)) rows)))
+      rows
+    (let ((tiers (mapcar (lambda (s)
+                           (cons s (let ((v (rsr/agent-search--value s)))
+                                     (if (plist-get v :project)
+                                         (rsr/agent-search--project-name-tier v query)
+                                       0))))
+                         rows)))
+      (mapcar #'car (sort tiers (lambda (a b) (< (cdr a) (cdr b))))))))
 
 (defun rsr/agent-search--project-affix ()
   (list (list (rsr/agent-workspace--picker-icon 'folder "P ") "")))
@@ -718,6 +748,8 @@ NAVIGATION keeps Go to rows in ordinary search, but not in projections."
                                   (string-prefix-p "@" field)
                                   (rsr/agent-search--filter (substring field 1))) "" field))
               (result (complete-with-action action source match-arg pred)))
+         (when (and (eq action t) (rsr/agent-search--project-mode-p input))
+           (setq result (rsr/agent-search--project-rank result actual)))
          (when (and create (or (not pred) (funcall pred create)))
            (cond ((string-empty-p field)
                   (setq result (if (rsr/agent-search--workspace-name-match-p actual source)
@@ -1380,6 +1412,9 @@ prompt as showing only the first `rsr/agent-search--file-limit' entries."
   (let* ((dsf (and (bound-and-true-p vertico--metadata)
                    (completion-metadata-get vertico--metadata 'display-sort-function)))
          (sorted (if dsf (funcall dsf candidates) candidates))
+         ;; The flex style orders by score over the whole path; names come first.
+         (sorted (rsr/agent-search--project-rank
+                  sorted (rsr/agent-search--field (rsr/agent-search--input))))
          (create (cl-find-if (lambda (s) (plist-get (rsr/agent-search--value s) :create-workspace))
                              sorted)))
     (if (not create)

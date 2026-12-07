@@ -2198,6 +2198,20 @@
                 (should (= 2 scans)))))
         (delete-directory root t)))))
 
+(ert-deftest rsr/agent-search-project-name-matches-rank-before-path-only ()
+  (let* ((rows (mapcar (lambda (p)
+                         (propertize p 'rsr/agent-search-value
+                                     (list :project p :project-label (directory-file-name p))))
+                       '("~/src/apps/other-service/" "~/src/api/" "~/src/rapid/")))
+         (names (lambda (q) (mapcar (lambda (s) (file-name-nondirectory
+                                                 (plist-get (rsr/agent-search--value s) :project-label)))
+                                    (rsr/agent-search--project-rank rows q)))))
+    ;; Name containing the text, then a fuzzy name match, then path only.
+    (should (equal (funcall names "api") '("api" "rapid" "other-service")))
+    ;; A query with a slash is a path: keep the given order.
+    (should (equal (funcall names "src/api") '("other-service" "api" "rapid")))
+    (should (equal (funcall names "") '("other-service" "api" "rapid")))))
+
 (ert-deftest rsr/agent-search-project-ret-order-actions-and-hints ()
   (rsr/agent-search-test--tree
     (let* ((root (make-temp-file "agent-search-project-" t))
@@ -2506,6 +2520,21 @@
                ,@body))
          (kill-buffer agent)
          (kill-buffer shell)))))
+
+(ert-deftest rsr/agent-search-view-wins-over-project-and-workspace-rows ()
+  (rsr/agent-search-test--with-view
+    (save-window-excursion
+      (set-window-buffer (selected-window) shell)
+      (cl-letf (((symbol-function 'rsr/agent-search--known-projects)
+                 (lambda () (ert-fail "@view scanned for projects"))))
+        (let* ((snap (rsr/agent-search--snapshot "all › @view "))
+               (rsr/agent-search--tree (plist-get snap :tree))
+               (view (rsr/agent-search-test--rows "all › @view ")))
+          (should view)
+          (should-not (cl-some (lambda (v) (plist-get v :project)) view))
+          (dolist (line '("all › @project @view " "all › @view @project "
+                          "all › @workspace @view " "all › @view @workspace "))
+            (should (equal view (rsr/agent-search-test--rows line)))))))))
 
 (ert-deftest rsr/agent-search-view-rows-follow-dashboard-and-filter-by-kind-and-level ()
   (rsr/agent-search-test--with-view

@@ -1794,7 +1794,10 @@ already-known projects. The list is cached for the prompt, does not run git
 or load Projectile, and omits checkouts of a repository already open as a
 workspace, including linked worktrees. `@workspace @project` keeps both kinds
 and still offers the Create workspace row. Like `@workspace`, `@project` is
-offered only at `all ›` and is ignored once `@view` or `@ended` is settled.
+offered only at `all ›` and is ignored once `@view` or `@ended` is settled
+(`@workspace` too under `@view`). Project rows rank by name: a name containing the
+typed text first, then a fuzzy name match, then a match on the path only; a
+query with `/` keeps the path order.
 The live kill picker uses `agent-live-session` and keeps its own formatting
 and height. Workspace rows share marker formatting with the dashboard;
 `rsr/agent-workspace--ordered` puts unread workspaces first (preserving
