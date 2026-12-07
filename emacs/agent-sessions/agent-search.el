@@ -271,8 +271,6 @@ Do not load Projectile or probe remote directories during listing."
              (null (rsr/agent-search--scope-project-index scope)))
     (rsr/agent-sessions--with-file-memo
       (let ((seen (make-hash-table :test #'equal)) choices)
-        (dolist (home (rsr/agent-search--tree-workspace-homes rsr/agent-search--tree))
-          (puthash home t seen))
         (dolist (known (rsr/agent-search--known-projects))
           (let* ((dir (file-name-as-directory (expand-file-name known)))
                  (key (if (file-remote-p dir) dir
@@ -286,7 +284,8 @@ Do not load Projectile or probe remote directories during listing."
                      ;; Separate the project key from identical workspace names.
                      (candidate (concat (replace-regexp-in-string "[›\n]" " " label)
                                         (rsr/agent-search--candidate-suffix 2))))
-                (push (cons candidate (list :project dir :project-label label)) choices)))))
+                (push (cons candidate (list :project dir :project-label label :project-key key))
+                      choices)))))
         (pcase-let ((`(,index . ,entries)
                      (rsr/agent-sessions--picker-index (nreverse choices) #'downcase
                                                       #'rsr/agent-search--candidate-suffix)))
@@ -295,6 +294,13 @@ Do not load Projectile or probe remote directories during listing."
           (setf (rsr/agent-search--scope-project-index scope) index
                 (rsr/agent-search--scope-projects scope) (mapcar #'car entries)))))))
 
+(defun rsr/agent-search--project-visible-p (value filters)
+  "Non-nil when project row VALUE shows under FILTERS.
+With `@workspace' also set, the workspace row stands for an open project."
+  (not (and (memq 'workspace filters)
+            (member (plist-get value :project-key)
+                    (rsr/agent-search--tree-workspace-homes rsr/agent-search--tree)))))
+
 (defun rsr/agent-search--project-matches-p (filters)
   (and (memq 'project filters) (not (memq 'inbox filters)) (not (memq 'unread filters))))
 
@@ -302,7 +308,10 @@ Do not load Projectile or probe remote directories during listing."
   (when (and (rsr/agent-search--project-mode-p input)
              (rsr/agent-search--project-matches-p (rsr/agent-search--filters input)))
     (rsr/agent-search--project-scope scope)
-    (rsr/agent-search--scope-projects scope)))
+    (let ((filters (rsr/agent-search--filters input)))
+      (seq-filter (lambda (s) (rsr/agent-search--project-visible-p
+                               (rsr/agent-search--value s) filters))
+                  (rsr/agent-search--scope-projects scope)))))
 
 (defun rsr/agent-search--first-project (line)
   (when-let* (((stringp line))
@@ -317,12 +326,20 @@ Do not load Projectile or probe remote directories during listing."
   (when (and (rsr/agent-search--project-mode-p input)
              (rsr/agent-search--project-matches-p (rsr/agent-search--filters input)))
     (rsr/agent-search--project-scope scope)
-    (gethash (downcase field) (rsr/agent-search--scope-project-index scope))))
+    (let ((entry (gethash (downcase field) (rsr/agent-search--scope-project-index scope))))
+      (and entry (rsr/agent-search--project-visible-p
+                  (cdr entry) (rsr/agent-search--filters input))
+           entry))))
 
-(defun rsr/agent-search--project-row-count (scope filters)
-  ;; Pending chip completion prepared this snapshot; affixation only reads it.
+(defun rsr/agent-search--project-row-count (scope filters &optional settled)
+  "Count project rows FILTERS leave in root SCOPE, scanning if needed.
+Without SETTLED, an unscanned list counts 0: typing `@' must not scan the disk."
   (if (rsr/agent-search--project-matches-p filters)
-      (length (rsr/agent-search--scope-projects scope))
+      (progn
+        (when settled (rsr/agent-search--project-scope scope))
+        (cl-count-if (lambda (s) (rsr/agent-search--project-visible-p
+                                  (rsr/agent-search--value s) filters))
+                     (rsr/agent-search--scope-projects scope)))
     0))
 
 (defun rsr/agent-search--project-match-label (value query)
@@ -405,8 +422,6 @@ NAVIGATION keeps Go to rows in ordinary search, but not in projections."
 (defun rsr/agent-search--source (input field)
   (if (string-prefix-p "@" field)
       (let ((chips (rsr/agent-search--chips input)))
-        (unless (rsr/agent-search--path input)
-          (rsr/agent-search--project-scope (rsr/agent-search--cached-scope nil)))
         (if-let ((key (and (= (length field) 2) (rsr/agent-search--filter (substring field 1)))))
             (seq-filter (lambda (s) (eq key (plist-get (rsr/agent-search--value s) :chip))) chips)
           chips))
@@ -573,9 +588,10 @@ NAVIGATION keeps Go to rows in ordinary search, but not in projections."
 (defvar rsr/agent-search--affix-input nil
   "Input parsed by the completion table for non-Consult filter rows.")
 
-(defun rsr/agent-search--project-count (scope filters)
-  "Count rows that FILTERS would leave in SCOPE."
-  (+ (rsr/agent-search--project-row-count scope filters)
+(defun rsr/agent-search--project-count (scope filters &optional settled)
+  "Count rows that FILTERS would leave in SCOPE.
+SETTLED is non-nil when `project' is already a chosen filter."
+  (+ (rsr/agent-search--project-row-count scope filters settled)
      (if-let ((pred (rsr/agent-search--scope-filter scope filters)))
          (cl-count-if pred (rsr/agent-search--scope-candidates scope)) 0)
      (if-let ((facts (and (memq 'workspace filters) (rsr/agent-search--scope-workspace-facts scope))))
@@ -593,7 +609,7 @@ NAVIGATION keeps Go to rows in ordinary search, but not in projections."
                  (cl-loop for (filter . _) in rsr/agent-search--filter-keys
                           unless (and (memq filter '(workspace project)) (rsr/agent-search--scope-owner scope))
                           collect (cons filter (rsr/agent-search--project-count
-                                                scope (cons filter key))))
+                                                scope (cons filter key) (memq 'project key))))
                  cache))))
 
 (defun rsr/agent-search--chip-affix (s filter input)
