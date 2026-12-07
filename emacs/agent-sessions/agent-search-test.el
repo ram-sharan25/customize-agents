@@ -1413,6 +1413,20 @@
         (if orig (keymap-set minibuffer-local-map key orig)
           (keymap-unset minibuffer-local-map key t))))))
 
+(defun rsr/agent-search-test--run-prompt (prompt probes keys)
+  "Run PROMPT via <f5>, with minibuffer PROBES and keyboard macro KEYS."
+  (let ((was-vertico vertico-mode))
+    (save-window-excursion
+      (with-temp-buffer
+        (switch-to-buffer (current-buffer))
+        (use-local-map (make-sparse-keymap))
+        (local-set-key [f5] (lambda () (interactive) (funcall prompt)))
+        (vertico-mode 1)
+        (unwind-protect
+            (rsr/agent-search-test--with-minibuffer-probes
+             probes (lambda () (execute-kbd-macro (kbd keys))))
+          (vertico-mode (if was-vertico 1 -1)))))))
+
 (ert-deftest rsr/agent-search-hints-by-state-and-no-refusing-keys ()
   (rsr/agent-search-test--tree
     (make-directory "plan-dir")
@@ -1663,11 +1677,10 @@
                  (lambda ()
                    ;; C-c k shows 2-line legend with active chip ✓, omits workspace below all ›; C-g cancels without closing minibuffer.
                    (execute-kbd-macro (kbd "<f5> C-c k C-g <f7> C-c k p C-c k b <f8> C-g"))
-                   (should (string-match-p "toggle: p plan ✓" legend-ov))
-                   (should (string-match-p "b inbox  u unread  \\. here" legend-ov))
-                   (should-not (string-match-p "s workspace" legend-ov))
-                   (let ((pos (string-match "p plan ✓" legend-ov)))
+                   (let ((pos (string-match "\\bp\\(?: plan \\)?✓" legend-ov)))
+                     (should pos)
                      (should (eq 'rsr/agent-search-hint-chip (get-text-property pos 'face legend-ov))))
+                   (should-not (string-match-p "s workspace" legend-ov))
                    (should (equal after-cancel-line "A › @plan "))
                    (should-not (string-match-p "toggle:" after-cancel-ov))
                    (should (equal after-toggle-line "A › @inbox "))
@@ -1710,11 +1723,142 @@
                    (should-not (string-match-p "RET open" ov-restored-hidden))
                    (should (string-match-p "RET open" ov-shown))
                    (should rsr/agent-search-key-hints)
-                   ;; Defcustom nil disables hints for good.
+                   ;; Nil starts every session hidden; C-c ? can show it again.
                    (let ((rsr/agent-search-key-hints nil))
-                     (execute-kbd-macro (kbd "<f5> <f10> C-g"))
-                     (should-not (string-match-p "RET open" ov-defcustom-off)))))
+                     (setq ov-shown nil)
+                     (execute-kbd-macro (kbd "<f5> <f10> C-c ? <f9> C-g <f5> <f6> C-g"))
+                     (should-not (string-match-p "RET open" ov-defcustom-off))
+                     (should (string-match-p "RET open" ov-shown))
+                     (should-not (string-match-p "RET open" ov-hidden)))))
               (vertico-mode (if was-vertico 1 -1)))))))))
+
+(declare-function vertico-buffer-mode "vertico-buffer" (&optional arg))
+(declare-function vertico-posframe-get-size "vertico-posframe" (buffer))
+(defvar vertico-buffer-display-action)
+(defvar vertico-posframe-mode)
+(defvar vertico-posframe-size-function)
+
+(defun rsr/agent-search-test--many-files (&optional search)
+  "Read many candidates in a file prompt, or ordinary prompt if not SEARCH."
+  (let ((files (cl-loop for i below 65 collect (format "file-%03d" i))))
+    (if search (rsr/agent-search--read-file default-directory files)
+      (completing-read "Ordinary: " files))))
+
+(defun rsr/agent-search-test--display-rows ()
+  "Return the visible-text rows after the prompt, including any hints."
+  (cdr (split-string (overlay-get vertico--candidates-ov 'before-string) "\n")))
+
+(ert-deftest rsr/agent-search-hints-fit-a-full-vertico-buffer-page ()
+  (skip-unless (require 'vertico-buffer nil t))
+  (let ((vertico-buffer-display-action '(display-buffer-same-window))
+        (rsr/agent-search-key-hints t)
+        (rsr/agent-sessions-picker-preview nil)
+        result)
+    (unwind-protect
+        (progn
+          (vertico-buffer-mode 1)
+          (dolist (search '(t nil))
+            (rsr/agent-search-test--run-prompt
+             (lambda () (rsr/agent-search-test--many-files search))
+             `(("<f6>" . ,(lambda ()
+                             (interactive)
+                             (let* ((win (overlay-get vertico--candidates-ov 'window))
+                                    (rows (butlast (rsr/agent-search-test--display-rows))))
+                               (should (= vertico--total 65))
+                               (should (= vertico--index 64))
+                               (should (= (1- (window-body-height win)) (length rows)))
+                               (should (cl-some (lambda (s) (string-match-p "file-064" s)) rows))
+                               (should (eq search (string-prefix-p "RET visit" (car (last rows)))))
+                               (setq result t)))))
+             "<f5> M-> <f6> C-g"))
+          (should result))
+      (vertico-buffer-mode -1))))
+
+(ert-deftest rsr/agent-search-hints-fit-posframe-size-function-before-display ()
+  (skip-unless (require 'vertico-posframe nil t))
+  (let* ((vertico-posframe-mode t)
+         (rsr/agent-search-key-hints t)
+         (rsr/agent-sessions-picker-preview nil)
+         (vertico-count 10)
+         (size-calls 0)
+         (vertico-posframe-size-function
+          (lambda (buffer)
+            (should-not (minibufferp (window-buffer (selected-window))))
+            (cl-incf size-calls)
+            ;; Reuse regular sizing like the centered picker, then supply
+            ;; width and height small enough to exercise both bounds.
+            (let ((size (with-current-buffer buffer (vertico-posframe-get-size buffer))))
+              (plist-put size :width 17)
+              (plist-put size :min-width 17)
+              (plist-put size :height 7)
+              (plist-put size :min-height 7))))
+         last-page)
+    ;; Use the real posframe display method and sizing dispatch. Only its GUI
+    ;; side effects are stubbed; the candidate overlay is produced normally.
+    (cl-letf (((symbol-function 'vertico-posframe-mode-workable-p) (lambda () t))
+              ((symbol-function 'vertico-posframe--handle-minibuffer-window) #'ignore)
+              ((symbol-function 'vertico-posframe--minibuffer-exit-hook) #'ignore)
+              ((symbol-function 'posframe-show)
+               (lambda (buf &rest opts)
+                 (with-current-buffer buf
+                   (let ((rows (butlast (rsr/agent-search-test--display-rows))))
+                     (should (= 17 (plist-get opts :width)))
+                     (should (= (1- (plist-get opts :height)) (length rows)))
+                     (should (= vertico-count 10))
+                     (should (= vertico--total 65))
+                     (should (<= (string-width (car (last rows))) 16))
+                     (should (string-suffix-p "…" (car (last rows))))
+                     (when (= vertico--index 64)
+                       (setq last-page (cl-some (lambda (s) (string-match-p "file-064" s)) rows))))))))
+      (rsr/agent-search-test--run-prompt
+       (lambda () (rsr/agent-search-test--many-files t)) nil "<f5> M-> C-g"))
+    (should last-page)
+    (should (> size-calls 0))))
+
+(ert-deftest rsr/agent-search-kind-key-shows-all-keys-with-hidden-hints ()
+  (rsr/agent-search-test--tree
+    (let ((rsr/agent-search-key-hints nil)
+          (rsr/agent-sessions-picker-preview nil)
+          (watch (lambda (&rest _)
+                   (when (and (bound-and-true-p rsr/agent-search--active)
+                              rsr/agent-search--kind-key-active)
+                     (let* ((rows (butlast (rsr/agent-search-test--display-rows)))
+                            (legend (string-join (last rows 2) " ")))
+                       (should (cl-every (lambda (s) (<= (string-width s) 61)) (last rows 2)))
+                       (should (equal (split-string legend " " t)
+                                      '("p✓" "c" "w" "a" "t" "g" "n" "i" "r" "f" "o" "b" "u" "." "s" "C-g")))
+                       (setq-local rsr/agent-search-test--legend-seen t))))))
+      (cl-letf (((symbol-function 'rsr/agent-search--popup-size) (lambda () '(61 . 6))))
+        (advice-add 'vertico--display-candidates :after watch)
+        (unwind-protect
+            (rsr/agent-search-test--run-prompt
+             (lambda () (rsr/agent-search "all › @plan "))
+             `(("<f6>" . ,(lambda ()
+                             (interactive)
+                             (should (bound-and-true-p rsr/agent-search-test--legend-seen))
+                             (should-not rsr/agent-search--hints-p)
+                             (should-not rsr/agent-search--kind-key-active)
+                             (should-not (member "p✓" (rsr/agent-search-test--display-rows)))
+                             (should (equal (minibuffer-contents-no-properties) "all › @plan @workspace ")))))
+             "<f5> C-c k s <f6> C-g")
+          (advice-remove 'vertico--display-candidates watch))))))
+
+(ert-deftest rsr/agent-search-unload-and-reload-leave-ordinary-vertico-working ()
+  (skip-unless (require 'vertico nil t))
+  (let ((after-unload nil) (after-reload nil))
+    (unwind-protect
+        (progn
+          (unload-feature 'agent-search t)
+          (should-not (advice-member-p 'rsr/agent-search--display-hints 'vertico--display-candidates))
+          (should-not (advice-member-p 'rsr/agent-search--arrange-with-hints 'vertico--arrange-candidates))
+          (rsr/agent-search-test--run-prompt
+           (lambda () (setq after-unload (rsr/agent-search-test--many-files))) nil "<f5> RET"))
+      (require 'agent-search))
+    (should (advice-member-p 'rsr/agent-search--display-hints 'vertico--display-candidates))
+    (rsr/agent-search-test--run-prompt
+     (lambda () (setq after-reload (rsr/agent-search-test--many-files))) nil "<f5> RET")
+    (should (equal "file-000" after-unload))
+    (should (equal after-unload after-reload))))
 
 (provide 'agent-search-test)
 ;;; agent-search-test.el ends here

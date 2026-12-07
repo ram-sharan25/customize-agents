@@ -10,7 +10,8 @@
   :type 'boolean :group 'rsr/agent-sessions)
 
 (defcustom rsr/agent-search-key-hints t
-  "Show key hints on the last row of the workspace search popup."
+  "Whether each workspace search session starts with key hints visible.
+`C-c ?' can show or hide them for the current session."
   :type 'boolean :group 'rsr/agent-sessions)
 
 (defface rsr/agent-search-level '((t :inherit rsr/agent-session-workspace :foreground "DeepSkyBlue"))
@@ -501,7 +502,11 @@ PIECES are (TYPE START END), offsets used by the structural editor."
 (declare-function vertico--window-width "vertico" ())
 (declare-function vertico-exit "vertico" (&optional arg))
 (declare-function vertico-posframe-mode-workable-p "vertico-posframe" ())
+(declare-function vertico-posframe-last-window "vertico-posframe" ())
 (defvar consult-preview-key)
+(defvar vertico--candidates-ov)
+(defvar vertico-count)
+(defvar vertico-posframe-size-function)
 (defvar vertico--input)
 (defvar vertico--index)
 (defvar vertico--candidates)
@@ -509,8 +514,6 @@ PIECES are (TYPE START END), offsets used by the structural editor."
 (defvar vertico--metadata)
 (defvar vertico-count-format)
 (defvar vertico-sort-override-function)
-(defvar vertico-posframe-width)
-(defvar vertico-posframe-min-width)
 (defvar orderless-matching-styles)
 (defvar embark-candidate-collectors)
 (defvar embark-default-action-overrides)
@@ -827,6 +830,12 @@ prompt as showing only the first `rsr/agent-search--file-limit' entries."
           (keymap-set map key (lambda () (interactive) (rsr/agent-search--toggle f))))))
     (keymap-set map "C-g" (lambda () (interactive) nil))
     (setq-local rsr/agent-search--kind-key-active t)
+    (when (bound-and-true-p vertico--input)
+      (pcase-let* ((`(,width . ,budget) (rsr/agent-search--popup-size))
+                   (filters (rsr/agent-search--filters (rsr/agent-search--input)))
+                   (lines (rsr/agent-search--kind-key-lines filters at-root width)))
+        (when (or (not lines) (and budget (< budget (length lines))))
+          (message "%s" (string-join (rsr/agent-search--kind-key-lines filters at-root 200) " ")))))
     (let ((buf (current-buffer)))
       (set-transient-map map nil
                          (lambda ()
@@ -929,12 +938,9 @@ prompt as showing only the first `rsr/agent-search--file-limit' entries."
             (append rest (list create))
           (cons create rest))))))
 
-(defconst rsr/agent-search--kind-key-rows
-  '(((plan . "plan") (codebase . "codebase") (worktree . "worktree")
-     (agent . "agent") (terminal . "terminal") (agenda . "agenda") (note . "note"))
-    ((issue . "issue") (pr . "pr") (file . "file") (other . "other")
-     (inbox . "inbox") (unread . "unread") (here . "here") (workspace . "workspace")))
-  "Filter keys and labels shown by `C-c k' on two lines.")
+(defconst rsr/agent-search--kind-key-order
+  '(plan codebase worktree agent terminal agenda note issue pr file other inbox unread here workspace)
+  "Display order of the `C-c k' legend.")
 
 (defun rsr/agent-search--find-file-row-p (row)
   "Non-nil when ROW can open `C-c f', without touching disk."
@@ -965,44 +971,75 @@ prompt as showing only the first `rsr/agent-search--file-limit' entries."
       line
     (truncate-string-to-width line (max 1 width) 0 nil (propertize "…" 'face 'shadow))))
 
-(defun rsr/agent-search--popup-width ()
-  "Return the available character width for the key hint line."
-  (let* ((posframe-win (cl-find-if (lambda (w) (frame-parent (window-frame w)))
-                                   (get-buffer-window-list nil nil t)))
-         (posframe-p (or posframe-win
-                         (and (fboundp 'vertico-posframe-mode-workable-p)
-                              (vertico-posframe-mode-workable-p))))
-         (win-width (cond (posframe-win (window-width posframe-win))
-                          ((fboundp 'vertico--window-width) (vertico--window-width))
-                          (t (window-width (minibuffer-window))))))
-    (max 20
-         (1- (if (and posframe-p (not posframe-win))
-                 (or (bound-and-true-p vertico-posframe-width)
-                     (bound-and-true-p vertico-posframe-min-width)
-                     (round (* (frame-width (or (window-frame (minibuffer-selected-window))
-                                                (selected-frame)))
-                               0.62)))
-               win-width)))))
+(defun rsr/agent-search--popup-size ()
+  "Return (WIDTH . ROWS) for hints, excluding the prompt from ROWS.
+ROWS is nil in the normal resizing minibuffer."
+  (cond
+   ((and (fboundp 'vertico-posframe-mode-workable-p)
+         (vertico-posframe-mode-workable-p))
+    (let* ((buf (current-buffer))
+           (size-fn vertico-posframe-size-function)
+           ;; Resolve the same sizing function in the same window as --show,
+           ;; including when there is no child frame on the first exhibit.
+           (win (vertico-posframe-last-window))
+           (frame (window-frame win))
+           (size (with-selected-window win (funcall size-fn buf)))
+           (child (cl-find-if (lambda (w) (eq (frame-parent (window-frame w)) frame))
+                              (get-buffer-window-list buf nil t)))
+           (width (max (or (plist-get size :min-width) 1)
+                       (or (plist-get size :width) (and child (window-body-width child)) 1)))
+           (height (and (plist-get size :height)
+                        (max (plist-get size :height) (or (plist-get size :min-height) 1)))))
+      (cons (max 1 (1- (min width (or (plist-get size :max-width) (frame-width frame))
+                           (frame-width frame))))
+            (max 0 (min vertico-count
+                        (1- (min (or height (frame-height frame))
+                                 (or (plist-get size :max-height) (frame-height frame))
+                                 (frame-height frame))))))))
+   ((when-let ((win (and (bound-and-true-p vertico--candidates-ov)
+                         (overlay-get vertico--candidates-ov 'window))))
+      (when (window-live-p win)
+        (cons (max 1 (1- (window-body-width win)))
+              (max 0 (min vertico-count (1- (window-body-height win))))))))
+   (t (cons (max 1 (1- (or (and (fboundp 'vertico--window-width) (vertico--window-width))
+                           (window-body-width (minibuffer-window))))) nil))))
 
-(defun rsr/agent-search--kind-key-lines (filters at-root)
-  "Return the two-line `C-c k' legend, marking active FILTERS with ✓."
-  (cl-labels ((fmt (entry)
-                (let* ((filter (car entry))
-                       (label (cdr entry))
-                       (key (or (cdr (assq filter rsr/agent-search--filter-keys)) "")))
-                  (if (memq filter filters)
-                      (propertize (format "%s %s ✓" key label) 'face 'rsr/agent-search-hint-chip)
-                    (rsr/agent-search--hint-item key label)))))
-    (let* ((sep (propertize "  " 'face 'shadow))
-           (row1 (mapconcat #'fmt (car rsr/agent-search--kind-key-rows) sep))
-           (entries2 (if at-root (cadr rsr/agent-search--kind-key-rows)
-                       (seq-remove (lambda (e) (eq (car e) 'workspace))
-                                   (cadr rsr/agent-search--kind-key-rows))))
-           (row2 (concat (mapconcat #'fmt entries2 sep)
-                         (propertize (if at-root "  " "    ") 'face 'shadow)
-                         (rsr/agent-search--hint-item "C-g" "cancel"))))
-      (list (concat (propertize "toggle: " 'face 'shadow) row1)
-            (concat (propertize "        " 'face 'shadow) row2)))))
+(defun rsr/agent-search--pack-legend (entries width sep &optional prefix)
+  "Pack ENTRIES with SEP and optional PREFIX into at most two WIDTH lines."
+  (let ((line (or prefix "")) rows)
+    (dolist (entry entries)
+      (let ((joined (concat line (unless (or (string-empty-p line) (eq line prefix)) sep) entry)))
+        (if (<= (string-width joined) width)
+            (setq line joined)
+          (push line rows)
+          (setq line entry))))
+    (when (and (not (cdr rows)) (<= (string-width line) width)
+               (or (not rows) (<= (string-width (car rows)) width)))
+      (nreverse (cons line rows)))))
+
+(defun rsr/agent-search--kind-key-lines (filters at-root width)
+  "Fit every `C-c k' key in WIDTH columns, marking active FILTERS."
+  (let ((entries (if at-root rsr/agent-search--kind-key-order
+                   (remq 'workspace rsr/agent-search--kind-key-order))))
+    (cl-labels ((format-keys (labels marks)
+                  (append
+                   (mapcar
+                    (lambda (filter)
+                      (let* ((label (symbol-name filter))
+                             (key (cdr (assq filter rsr/agent-search--filter-keys)))
+                             (active (memq filter filters))
+                             (text (if labels (rsr/agent-search--hint-item key label) key)))
+                        (if active
+                            (propertize (concat text (when marks (if labels " ✓" "✓")))
+                                        'face 'rsr/agent-search-hint-chip)
+                          (if labels text (propertize key 'face 'rsr/agent-search-hint-key)))))
+                    entries)
+                   (list (if labels (rsr/agent-search--hint-item "C-g" "cancel") "C-g")))))
+      (or (rsr/agent-search--pack-legend (format-keys t t) width "  "
+                                        (propertize "toggle: " 'face 'shadow))
+          (rsr/agent-search--pack-legend (format-keys nil t) width " ")
+          ;; In very narrow windows use adjacent letters and face-only marks.
+          (rsr/agent-search--pack-legend (format-keys nil nil) width "")))))
 
 (defun rsr/agent-search--common-hint-parts (input scope)
   "Return the filter/navigation/attach/hide tail for INPUT and SCOPE."
@@ -1100,31 +1137,63 @@ prompt as showing only the first `rsr/agent-search--file-limit' entries."
          (rsr/agent-search--common-hint-parts input scope)))
        (t (rsr/agent-search--common-hint-parts input scope))))))
 
+(defun rsr/agent-search--legend-p ()
+  (and rsr/agent-search--active rsr/agent-search--kind-key-active))
+
+(defun rsr/agent-search--hints-visible-p ()
+  (or (rsr/agent-search--legend-p)
+      (and rsr/agent-search--hints-p
+           (or rsr/agent-search--active rsr/agent-search--file-active))))
+
+(defun rsr/agent-search--legend-lines (width)
+  (let ((i (rsr/agent-search--input)))
+    (rsr/agent-search--kind-key-lines (rsr/agent-search--filters i)
+                                     (null (rsr/agent-search--path i)) width)))
+
 (defun rsr/agent-search--hint-display-lines (&optional width)
-  "Return the hint lines for the active prompt, truncated to WIDTH."
-  (when rsr/agent-search--hints-p
-    (let* ((w (or width (rsr/agent-search--popup-width)))
-           (lines (if (and rsr/agent-search--active rsr/agent-search--kind-key-active)
-                      (let ((i (rsr/agent-search--input)))
-                        (rsr/agent-search--kind-key-lines
-                         (rsr/agent-search--filters i)
-                         (null (rsr/agent-search--path i))))
-                    (list (mapconcat #'identity (rsr/agent-search--hint-parts)
-                                     (propertize "  " 'face 'shadow))))))
-      (mapcar (lambda (s) (rsr/agent-search--truncate-hint s w)) lines))))
+  "Return the hint lines for the active prompt, fitted to WIDTH."
+  (when (rsr/agent-search--hints-visible-p)
+    (let ((width (or width (car (rsr/agent-search--popup-size)))))
+      (if (rsr/agent-search--legend-p)
+          (rsr/agent-search--legend-lines width)
+        (list (rsr/agent-search--truncate-hint
+               (mapconcat #'identity (rsr/agent-search--hint-parts) "  ") width))))))
+
+(defun rsr/agent-search--arrange-with-hints (arrange)
+  "Reserve hint rows (including their separator) in fixed displays."
+  (let ((size (and (rsr/agent-search--hints-visible-p) (rsr/agent-search--popup-size))))
+    (if-let ((budget (cdr size)))
+        ;; Vertico computes the candidate page and updates its scroll position
+        ;; here.  Its actual count, selection and other prompts are unchanged.
+        (let* ((legend (and (rsr/agent-search--legend-p)
+                            (rsr/agent-search--legend-lines (car size))))
+               (vertico-count (max 0 (- budget 1 (max 1 (length legend))))))
+          (funcall arrange))
+      (funcall arrange))))
 
 (defun rsr/agent-search--display-hints (args)
   "Append key hint lines to Vertico's `vertico--candidates-ov' display list."
-  (let ((lines (car args)))
-    (if (and (or rsr/agent-search--active rsr/agent-search--file-active)
-             rsr/agent-search--hints-p)
-        (if-let ((hints (rsr/agent-search--hint-display-lines)))
-            (list (append lines (cons "\n" (mapcar (lambda (s) (concat s "\n")) hints))))
-          args)
-      args)))
+  (if (rsr/agent-search--hints-visible-p)
+      (pcase-let* ((`(,width . ,budget) (rsr/agent-search--popup-size))
+                   (lines (car args))
+                   (hints (rsr/agent-search--hint-display-lines width))
+                   ;; Extremely small fixed displays use the message from C-c k.
+                   (hints (if (and (rsr/agent-search--legend-p)
+                                   (or (not hints) (and budget (< budget (length hints)))))
+                              (and (not (eq budget 0))
+                                   (list (rsr/agent-search--truncate-hint "See *Messages*" width)))
+                            (unless (eq budget 0) hints))))
+        (list (append lines
+                      (when (and hints (or (not budget) (> (- budget (length lines)) (length hints))))
+                        '("\n"))
+                      (mapcar (lambda (s) (concat s "\n")) hints))))
+    args))
 
-(with-eval-after-load 'vertico
-  (advice-add 'vertico--display-candidates :filter-args #'rsr/agent-search--display-hints))
+(defun agent-search-unload-function ()
+  "Detach search's Vertico advice before unloading."
+  (advice-remove 'vertico--arrange-candidates #'rsr/agent-search--arrange-with-hints)
+  (advice-remove 'vertico--display-candidates #'rsr/agent-search--display-hints)
+  nil)
 
 (defun rsr/agent-search--setup ()
   (setq-local rsr/agent-search--active t completion-ignore-case t vertico-count-format nil
@@ -1263,4 +1332,10 @@ C-c f finds a file in the selected folder attachment."
               ((plist-get v :target) (rsr/agent-attachments-visit v)))))))
 
 (provide 'agent-search)
+
+(with-eval-after-load 'vertico
+  (when (featurep 'agent-search)
+    (advice-add 'vertico--arrange-candidates :around #'rsr/agent-search--arrange-with-hints)
+    (advice-add 'vertico--display-candidates :filter-args #'rsr/agent-search--display-hints)))
+
 ;;; agent-search.el ends here
