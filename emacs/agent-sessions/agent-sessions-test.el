@@ -3683,8 +3683,7 @@ Returns (TRUENAME-COUNT HEAD-COUNT CONFIG-COUNT)."
              (rsr/agent-session-id->buffer (make-hash-table :test 'equal))
              (rsr/agent-sessions (make-hash-table :test 'equal))
              (rsr/agent-sessions-icons nil)
-             (rsr/agent-sessions-worktree-label 'branch)
-             (canon (file-name-as-directory (file-truename repo))))
+             (rsr/agent-sessions-worktree-label 'branch))
         (unwind-protect
             (progn
               (with-temp-file (expand-file-name ".git/config" repo)
@@ -3721,9 +3720,11 @@ Returns (TRUENAME-COUNT HEAD-COUNT CONFIG-COUNT)."
                   (should-not rsr/agent-sessions--file-memo)
                   (with-current-buffer dashboard
                     (should (string-match-p "@DemoRepo:main" (buffer-string)))))
-                ;; 2. Changing HEAD between renders is visible immediately on the next render.
+                ;; 2. Changing HEAD and git config between renders is visible immediately on the next render.
                 (with-temp-file (expand-file-name ".git/HEAD" repo)
                   (insert "ref: refs/heads/next-branch\n"))
+                (with-temp-file (expand-file-name ".git/config" repo)
+                  (insert "[agent-sessions]\n\trepo-name = NextRepo\n"))
                 (let ((counts
                        (rsr/agent-sessions-test--count-repo-reads
                         repo
@@ -3733,7 +3734,7 @@ Returns (TRUENAME-COUNT HEAD-COUNT CONFIG-COUNT)."
                   (should (equal counts '(1 1 1)))
                   (should-not rsr/agent-sessions--file-memo)
                   (with-current-buffer dashboard
-                    (should (string-match-p "@DemoRepo:next-branch" (buffer-string)))))
+                    (should (string-match-p "@NextRepo:next-branch" (buffer-string)))))
                 ;; 3. Error inside `--refresh' still leaves the memo unbound.
                 (cl-letf (((symbol-function 'rsr/agent-sessions--build-tree)
                            (lambda (&rest _) (error "render failure"))))
@@ -3753,13 +3754,12 @@ Returns (TRUENAME-COUNT HEAD-COUNT CONFIG-COUNT)."
                             (lambda ()
                               (should (= 2 (length (rsr/agent-sessions--picker-entries))))))))
                       (should (hash-table-p picker-memo))
-                      (should (= (car counts) 1))
+                      (should (equal counts '(1 1 1)))
                       (should-not rsr/agent-sessions--file-memo)))
                   (cl-letf (((symbol-function 'rsr/agent-sessions--build-tree)
                              (lambda (&rest _) (error "picker failure"))))
                     (should-error (rsr/agent-sessions--picker-entries))
                     (should-not rsr/agent-sessions--file-memo)))))
-          (ignore canon)
           (mapc #'kill-buffer (list buf1 buf2 dashboard))
           (delete-directory other-home t))))))
 
