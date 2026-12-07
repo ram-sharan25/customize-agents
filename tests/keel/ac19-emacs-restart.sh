@@ -32,7 +32,7 @@ hook SessionStart; hook UserPromptSubmit
 # title on B (a bare shell keeps no title in the log), a note and a folder on B, a mail from A to B.
 ev_with '(with-current-buffer "@B@" (setq-local rsr/agent-session-title-override "alpha-title") (rsr/agent-sessions--log-title (current-buffer)) (rsr/agent-sessions--refresh-if-visible) t)' B "$bb" >/dev/null
 ev_with '(rsr/agent-sessions--note-set (list (list "session" "@A@")) "ac19-note")' A "$asid" >/dev/null
-ev_with '(let* ((s (rsr/agent-sessions--session-for-id "@S@")) (f (rsr/agent-sessions--folder-create "ac19-folder" (rsr/agent-sessions--session-repo s)))) (rsr/agent-sessions--folder-set s (plist-get f :id)) t)' S "$sb" >/dev/null
+folder_before=$(file_in_workspace "$sb" ac19-folder) || fail AC19 "could not file B"
 ev_with '(rsr/agent-orchestration-send "@F@" "@T@" "status" "ac19-mail" "body" "" "")' F "$sa" T "$sb" | grep -q 'Sent' || fail AC19 "the mail was not sent"
 sleep 1
 rows_state() { # a comparable line per terminal
@@ -51,7 +51,6 @@ sizes() { ev '(mapcar (lambda (w) (list (buffer-name (window-buffer w)) (window-
 sizes_before=$(sizes)
 echo "AC19: before: windows $wins_before, sizes $sizes_before"
 note_before=$(ev_with '(cdr (rsr/agent-sessions--note-find (list (list "session" "@A@"))))' A "$asid")
-folder_before=$(ev_with '(format "%s" (rsr/agent-sessions--folder-for-session (rsr/agent-sessions--session-for-id "@S@")))' S "$sb")
 mail_before=$(ev_with '(length (rsr/agent-orchestration--messages "@S@"))' S "$sb")
 [ "$mail_before" -ge 1 ] || fail AC19 "B has no mail before the quit"
 title_before=alpha-title
@@ -95,8 +94,8 @@ note=$(ev_with '(cdr (rsr/agent-sessions--note-find (list (list "session" "@A@")
 [ "$note" = "$note_before" ] || fail AC19 "note after: $note, before: $note_before"
 # the dashboard ids are minted again by the new Emacs; the pane has the new one
 sb2=$(ev_with '(buffer-local-value (quote rsr/agent-session-id) (rsr/agent-keel--buffer-for-owner-id "@O@"))' O "$ob" | tr -d '"')
-folder=$(ev_with '(format "%s" (rsr/agent-sessions--folder-for-session (rsr/agent-sessions--session-for-id "@S@")))' S "$sb2")
-[ "$folder" = "$folder_before" ] && [ "$folder" != nil ] || { ev_with '(format "%S" (rsr/agent-sessions--session-for-id "@S@"))' S "$sb2" >&2; fail AC19 "folder after: $folder, before: $folder_before"; }
+folder=$(ev_with '(rsr/agent-sessions--folder-for-session (rsr/agent-sessions--session-for-id "@S@"))' S "$sb2")
+[ "$folder" = "$folder_before" ] || { ev_with '(format "%S" (rsr/agent-sessions--session-for-id "@S@"))' S "$sb2" >&2; fail AC19 "folder after: $folder, before: $folder_before"; }
 mail=$(ev_with '(progn (rsr/agent-orchestration--hydrate "@S@") (length (rsr/agent-orchestration--messages "@S@")))' S "$sb2")
 [ "$mail" = "$mail_before" ] || fail AC19 "mail after: $mail, before: $mail_before"
 echo "AC19: after sizes $(sizes)"

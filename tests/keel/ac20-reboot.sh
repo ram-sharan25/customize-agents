@@ -61,7 +61,6 @@ new_workspace_shell ac20-pair "$keel_dir/alpha" || fail AC20 "no shell in ac20-p
 split_below "$ba" || fail AC20 "no second shell in ac20-pair"; oc=$oid; bc=$buf; sc=$sid
 [ "$(set_of "$ba")" = "$(set_of "$bc")" ] && [ "$(set_of "$ba")" != nil ] || fail AC20 "A and C are not a set"
 new_workspace_shell ac20-agent "$KEEL_PROJECT" || fail AC20 "no agent shell"; ob=$oid; bb=$buf; sb=$sid
-agent_workspace=$(ev 'rsr/agent-workspace-current')
 new_workspace_shell ac20-ended "$keel_dir/beta" || fail AC20 "no shell in ac20-ended"; od=$oid; bd=$buf; sd=$sid
 new_workspace_shell ac20-spare "$keel_dir/gamma" || fail AC20 "no shell in ac20-spare"; oe=$oid; be=$buf; se=$sid
 
@@ -77,7 +76,7 @@ ev "(rsr/agent-hook-notify \"$sb\" \"claude\" \"$keel_dir/hook.json\")" >/dev/nu
 printf '{"hook_event_name":"UserPromptSubmit","session_id":"%s","cwd":"%s"}' "$asid" "$KEEL_PROJECT" > "$keel_dir/hook2.json"
 ev "(rsr/agent-hook-notify \"$sb\" \"claude\" \"$keel_dir/hook2.json\")" >/dev/null
 # Put B in a folder of its workspace.
-ev_with '(let* ((s (rsr/agent-sessions--session-for-id "@S@")) (f (rsr/agent-sessions--folder-create "ac20-folder" @W@))) (rsr/agent-sessions--folder-set s (plist-get f :id)) t)' S "$sb" W "$agent_workspace" >/dev/null || fail AC20 "could not file B"
+file_in_workspace "$sb" ac20-folder >/dev/null || fail AC20 "could not file B"
 pane_run "$bb" "echo old-line-b-$$"
 wait_for "pane_text $oa | grep -q old-line-a-$$ && pane_text $oc | grep -q old-line-c-$$ && pane_text $ob | grep -q old-line-b-$$" 10 || fail AC20 "the shells did not print"
 # No sync is run: the exit record must ask the owner for each directory itself.

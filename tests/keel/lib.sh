@@ -260,6 +260,19 @@ pane_run() { ev "(rsr/agent-sessions--terminal-send (get-buffer \"$1\") \"$(elis
 # row_field SID FIELD: a field of the dashboard row, as text.
 row_field() { ev "(format \"%s\" (plist-get (gethash \"$1\" rsr/agent-sessions) :$2))" | tr -d '"'; }
 
+# file_in_workspace SID NAME: file SID in a new folder of its own workspace;
+# print the assigned folder id, or fail if the folder was not assigned.
+file_in_workspace() {
+  local folder
+  folder=$(ev_with '(let* ((s (rsr/agent-sessions--session-for-id "@S@"))
+                           (m (rsr/agent-workspace--member (rsr/agent-workspace--session-key s)))
+                           (f (rsr/agent-sessions--folder-create "@N@" (plist-get m :workspace-id))))
+                      (rsr/agent-sessions--folder-set s (plist-get f :id))
+                      (rsr/agent-sessions--folder-for-session s))' S "$1" N "$(elisp_str "$2")") || return 1
+  [[ "$folder" =~ ^[0-9]+$ ]] || return 1
+  echo "$folder"
+}
+
 # answer_trust OID BUF: if the pane asks about trusting the folder, choose "Yes".
 answer_trust() {
   if pane_text "$1" | grep -qi "trust"; then
