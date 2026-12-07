@@ -153,12 +153,19 @@ approach didn't fit it — and once a database existed, a second and third
 persistence format was pure cost. Notes, workflow states, manual order, folders, and workspace membership are
 read through their in-memory tables (loaded once, updated or invalidated on
 write); **the render path must never run per-row or per-group database queries
-or spawn subprocesses.** A fixed handful of cheap queries once per redraw is
-allowed — specifically `rsr/agent-workspace--live` (live workspaces),
+or spawn subprocesses.** A warm redraw runs four fixed queries once per redraw —
+`PRAGMA data_version` (via `rsr/agent-sessions--sync-db-caches`),
+`rsr/agent-workspace--live` (live workspaces),
 `rsr/agent-workspace--working-view` (working-view workspace ids), and
 `rsr/agent-attachments--unread-table` (grouped unread inbox counts) — because
-multiple Emacs instances share the SQLite file and reading those three fresh
-per redraw reflects writes another Emacs made.
+multiple Emacs instances share the SQLite file. Reading those three tables
+fresh per redraw reflects writes another Emacs made; `PRAGMA data_version` is
+bumped by SQLite only when another connection commits, so comparing it against
+the value last seen on the current handle drops any load-once caches
+(`rsr/agent-sessions--folders-invalidate`, notes, manual order, workflow states,
+and `rsr/agent-attachments--changed`) that another Emacs's commits could make
+stale. A load-once cache dropped by a write or a `data_version` bump reloads on
+the next redraw.
 
 Two consequences of persisting things keyed by identity: a note keyed on a
 session id outlives the session that had it (nothing prunes it — a stale row
@@ -1487,7 +1494,7 @@ A restarted shell has a new owner too, so `--take-lost-place` also moves its
 note and workflow state from the old owner's key (or, older, its terminal
 id) to the new owner's.
 
-**The dashboard tree is workspaces, folders, rows.** `--build-tree` groups live and lost entries by their member's workspace id (`--workspace-assignments` loaded by `--load-folders`; rendering never writes a member), ordered manually or by workspace recency (`used_seq`). Workspace headings carry `● ` when current, ` [view]` when in the working view, ` !` when any row needs attention, and ` ✉N` for unread inbox rows across the workspace, its folders, and its members. Folder headings carry ` ✉N` for the folder's own unread items (the ones an agent's closing passes up) and its members', so `y` has a visible target. Workspace summaries and folder unread counts read membership from the same loaded member maps (`--workspace-members-cached` over `--workspace-assignments` and `--folder-assignments`), so one redraw reads membership from one place with zero `members` queries. A redraw runs only three fixed queries — `rsr/agent-workspace--live`, `rsr/agent-workspace--working-view` (bound once per refresh as `rsr/agent-sessions--working-view-ids`), and `rsr/agent-attachments--unread-table` (bound as `rsr/agent-sessions--unread-table`) — never per-row or per-group queries. Empty folders are shown dimmed; session rows carry ` ✉N` for unread inbox items and no file/link subsections. A live terminal whose member row is missing from every live workspace is not drawn as a row; the full dashboard ends with a `no workspace: TITLE, …` line so the miss is visible (rendering still writes nothing).
+**The dashboard tree is workspaces, folders, rows.** `--build-tree` groups live and lost entries by their member's workspace id (`--workspace-assignments` loaded by `--load-folders`; rendering never writes a member), ordered manually or by workspace recency (`used_seq`). Workspace headings carry `● ` when current, ` [view]` when in the working view, ` !` when any row needs attention, and ` ✉N` for unread inbox rows across the workspace, its folders, and its members. Folder headings carry ` ✉N` for the folder's own unread items (the ones an agent's closing passes up) and its members', so `y` has a visible target. Workspace summaries and folder unread counts read membership from the same loaded member maps (`--workspace-members-cached` over `--workspace-assignments` and `--folder-assignments`, grouped once per redraw as `--members-by-workspace`), so one redraw reads membership from one place with zero `members` queries. A warm redraw runs only four fixed queries — `PRAGMA data_version` (which SQLite bumps when another connection commits, dropping stale load-once caches via `--sync-db-caches`), `rsr/agent-workspace--live`, `rsr/agent-workspace--working-view` (bound once per refresh as `rsr/agent-sessions--working-view-ids`), and `rsr/agent-attachments--unread-table` (bound as `rsr/agent-sessions--unread-table`) — never per-row or per-group queries; a load-once cache dropped by a write or a `data_version` bump reloads on the next redraw. Empty folders are shown dimmed; session rows carry ` ✉N` for unread inbox items and no file/link subsections. A live terminal whose member row is missing from every live workspace is not drawn as a row; the full dashboard ends with a `no workspace: TITLE, …` line so the miss is visible (rendering still writes nothing).
 
 **The working view shares the mode.** `rsr/agent-sessions-working-view` (`C-u C-c s v`) opens `*agent-sessions: working*` through `rsr/agent-sessions--open-buffer` with buffer-local `rsr/agent-sessions--view-filter` set to `'working`; `V` (`rsr/agent-sessions-toggle-dashboard-view`) toggles the sidebar between `*Agent Sessions*` and `*agent-sessions: working*` through `--open-buffer`, preserving `magit-section-ident` point when present. `rsr/agent-sessions-working-view-pick` (`C-c s v`, in `agent-sessions-commands.el`) presents `--working-view-entries` (in `agent-sessions-render.el`, sharing `--visible-nodes` and `--ordered-folder-entries` with `--refresh`) in one `rsr/agent-sessions--pick` call (`agent-working-view`), grouped by workspace and folder, with dashboard icons/faces and status, attention, and unread markers, plus on-demand (`M-.`) pane preview, jumping via `rsr/agent-sessions--show-terminal` (`SINGLE`). `rsr/agent-sessions--refresh` filters `--build-tree`'s workspace nodes via `--visible-nodes` against `rsr/agent-workspace--working-view` and inserts `"No workspace in the working view; W on a workspace adds it\n"` when none match (and "No active sessions." when no live workspace exists at all). `M-n`/`M-p` on a workspace heading there swap only among the workspaces the buffer draws (`--group-at-point` filters its key list by the working view; `--merge-order` keeps the hidden ones' slots), so a move is always visible. `rsr/agent-sessions--refresh-if-visible` refreshes both `*Agent Sessions*` and `*agent-sessions: working*`. The on-screen mark (`--mark-on-screen-soon`/`-now`) and the point `+` leaves on the new row (`--goto-terminal-row`) cover both buffers (`rsr/agent-sessions--dashboard-buffers`); the keel pane order for a split set still follows the full dashboard's rows. A command that changes what both show (titles, state, notes, sort, order, folders) ends in `rsr/agent-sessions--refresh-all`: this buffer, then the other one.
 
@@ -1508,11 +1515,13 @@ entry points go through `rsr/agent-sessions-share-attach` (and
 function that saves a sent file's versions. Historical records without a terminal
 can still reach the repository adapter (`rsr/agent-workspace--ensure-member`,
 `--for-home`); starting a live terminal uses the placement rules above.
-The caches the dashboard draws from are updated or dropped on every write
+The caches the dashboard draws from are updated or dropped on every local write
 (`rsr/agent-attachments--changed`, `--folders-invalidate`, and member
-write-throughs), so the render path runs no per-row or per-group queries (only
-the three fixed per-redraw reads of live workspaces, the working view, and
-grouped unread counts).
+write-throughs) and dropped when `PRAGMA data_version` changes after another
+Emacs commits, so the render path runs no per-row or per-group queries (a warm
+redraw runs only the four fixed per-redraw reads: `PRAGMA data_version`, live
+workspaces, the working view, and grouped unread counts; a dropped load-once
+cache reloads on the next redraw).
 
 **The changeover from schema 3 runs once, on the user's live file, so it is
 careful.** It runs only after a copy, taken with `VACUUM INTO` on the open

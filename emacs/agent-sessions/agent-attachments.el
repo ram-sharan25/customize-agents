@@ -40,8 +40,9 @@ uses too, before this file is loaded."
 
 (defun rsr/agent-attachments--changed ()
   "Drop the dashboard's cached views so the next render reads the store again.
-Every write here calls it.  The render path never queries the database, so
-the views of shared files and registered folders it draws are cached."
+Every write here calls it.  The render path runs no per-row or per-group
+database queries, so the views of shared files and registered folders it draws
+are cached."
   (setq rsr/agent-sessions--shared-files nil
         rsr/agent-sessions--registered-folders nil
         rsr/agent-sessions--shared-paths nil))

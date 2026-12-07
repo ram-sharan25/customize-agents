@@ -836,8 +836,8 @@ keel owner key.  Backed by the `order_entries' table.")
 (defvar rsr/agent-sessions--states nil
   "Hash of (KIND KEY) -> workflow state string, or nil before first use.
 Loaded from `session_states' once and written through on change, like the
-notes table: the render path reads it on every row and must never query the
-database.")
+notes table: the render path reads it on every row and must run no per-row
+or per-group database queries.")
 
 (defvar rsr/agent-sessions--notes nil
   "Hash table KEY -> note string, or nil before the notes are first read.
@@ -904,7 +904,7 @@ still accepts the note.")
 ;; This is persisted for the same reason notes and the manual order are — it is
 ;; something someone *chose* to put there, not observed session state — and it
 ;; obeys the same rules: loaded into a hash table once, written on change, and
-;; never queried from the render path.
+;; never queried per row or per group from the render path.
 ;;
 ;; Two design points worth keeping:
 ;;
