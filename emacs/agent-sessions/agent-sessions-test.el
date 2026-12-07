@@ -3593,5 +3593,175 @@ its label, and reports `retyped', which is neither a new row nor a repeat."
         (let ((kill-buffer-query-functions nil))
           (kill-buffer buf))))))
 
+(defun rsr/agent-sessions-test--count-repo-reads (repo fn)
+  "Call FN while counting `file-truename' and HEAD/.git/config reads for REPO.
+Returns (TRUENAME-COUNT HEAD-COUNT CONFIG-COUNT)."
+  (let ((truename-calls 0)
+        (head-reads 0)
+        (config-reads 0)
+        (in-truename nil)
+        (prefix (directory-file-name repo))
+        (orig-truename (symbol-function 'file-truename))
+        (orig-insert (symbol-function 'insert-file-contents)))
+    (cl-letf (((symbol-function 'file-truename)
+               (lambda (filename &rest args)
+                 (if in-truename
+                     (apply orig-truename filename args)
+                   (unwind-protect
+                       (progn
+                         (setq in-truename t)
+                         (when (string-prefix-p prefix (directory-file-name filename))
+                           (cl-incf truename-calls))
+                         (apply orig-truename filename args))
+                     (setq in-truename nil)))))
+              ((symbol-function 'insert-file-contents)
+               (lambda (filename &rest args)
+                 (cond
+                  ((string-suffix-p "/HEAD" filename)
+                   (cl-incf head-reads))
+                  ((string-suffix-p "/.git/config" filename)
+                   (cl-incf config-reads)))
+                 (apply orig-insert filename args))))
+      (funcall fn))
+    (list truename-calls head-reads config-reads)))
+
+(ert-deftest rsr/agent-sessions-file-memo-contract ()
+  "Per-redraw memo caches within a binder, isolates tags, nests, and cleans up."
+  (should-not rsr/agent-sessions--file-memo)
+  (rsr/agent-sessions-test--with-git-repo repo
+    (let ((expected-canon (file-name-as-directory (file-truename repo))))
+      ;; Unbound: behaves as before and re-runs underlying work each call.
+      (let ((counts (rsr/agent-sessions-test--count-repo-reads
+                     repo
+                     (lambda ()
+                       (dotimes (_ 2)
+                         (should (equal (rsr/agent-sessions--canonical-path repo)
+                                        expected-canon))
+                         (should (equal (rsr/agent-sessions--head-branch repo) "main"))
+                         (should-not (rsr/agent-sessions--recorded-repo-name repo)))))))
+        (should (equal counts '(2 2 2))))
+      ;; Bound: each tag+argument computes once (even when the cached value is nil),
+      ;; tags do not collide on the same path, and nested binders reuse the outer table.
+      (let ((counts (rsr/agent-sessions-test--count-repo-reads
+                     repo
+                     (lambda ()
+                       (rsr/agent-sessions--with-file-memo
+                         (let ((outer rsr/agent-sessions--file-memo))
+                           (should (hash-table-p outer))
+                           (should (equal (rsr/agent-sessions--canonical-path repo)
+                                          expected-canon))
+                           (should (equal (rsr/agent-sessions--canonical-path repo)
+                                          expected-canon))
+                           (should (equal (rsr/agent-sessions--head-branch repo) "main"))
+                           (should (equal (rsr/agent-sessions--head-branch repo) "main"))
+                           (should-not (rsr/agent-sessions--recorded-repo-name repo))
+                           (should-not (rsr/agent-sessions--recorded-repo-name repo))
+                           (rsr/agent-sessions--with-file-memo
+                             (should (eq rsr/agent-sessions--file-memo outer))
+                             (should (equal (rsr/agent-sessions--head-branch repo) "main")))
+                           (should (eq rsr/agent-sessions--file-memo outer))))))))
+        (should (equal counts '(1 1 1)))))
+    (should-not rsr/agent-sessions--file-memo)
+    ;; Error inside the binder restores nil.
+    (should-error
+     (rsr/agent-sessions--with-file-memo
+       (should rsr/agent-sessions--file-memo)
+       (error "memo boom")))
+    (should-not rsr/agent-sessions--file-memo)))
+
+(ert-deftest rsr/agent-sessions-refresh-and-picker-use-file-memo ()
+  "Render and picker memoize file reads per call, reread on next render, and unwind."
+  (should-not rsr/agent-sessions--file-memo)
+  (rsr/agent-sessions-test--with-temp-db
+    (rsr/agent-sessions-test--with-git-repo repo
+      (let* ((other-home (file-name-as-directory (make-temp-file "memo-home-" t)))
+             (ws (rsr/agent-workspace--create "MemoWS" other-home))
+             (folder (plist-get (rsr/agent-sessions--folder-create "Work" ws) :id))
+             (buf1 (generate-new-buffer " *memo-s1*"))
+             (buf2 (generate-new-buffer " *memo-s2*"))
+             (dashboard (generate-new-buffer " *memo-dash*"))
+             (rsr/agent-session-id->buffer (make-hash-table :test 'equal))
+             (rsr/agent-sessions (make-hash-table :test 'equal))
+             (rsr/agent-sessions-icons nil)
+             (rsr/agent-sessions-worktree-label 'branch)
+             (canon (file-name-as-directory (file-truename repo))))
+        (unwind-protect
+            (progn
+              (with-temp-file (expand-file-name ".git/config" repo)
+                (insert "[agent-sessions]\n\trepo-name = DemoRepo\n"))
+              (dolist (pair (list (cons "t1" buf1) (cons "t2" buf2)))
+                (let ((id (car pair))
+                      (buf (cdr pair))
+                      (sid (concat "sid-" (car pair))))
+                  (with-current-buffer buf
+                    (setq default-directory repo)
+                    (setq-local rsr/agent-session-id id)
+                    (setq-local rsr/agent-session-title (concat "Agent " id)))
+                  (puthash id buf rsr/agent-session-id->buffer)
+                  (puthash id (list :buffer buf :agent-type "claude"
+                                    :agent-session-id sid :status 'stopped
+                                    :worktree-path repo :repo-root repo
+                                    :repo "DemoRepo" :worktree "wt" :branch "main")
+                           rsr/agent-sessions)
+                  (rsr/agent-workspace--member-set sid ws folder)))
+              (cl-letf (((symbol-function 'rsr/agent-sessions--foreground-command) #'ignore)
+                        ((symbol-function 'rsr/agent-session--repo-info)
+                         (lambda (_)
+                           (list :repo "DemoRepo" :repo-root repo
+                                 :worktree "wt" :worktree-path repo :branch "main"))))
+                ;; 1. Within one render, each repo file lookup runs once.
+                (let ((counts
+                       (rsr/agent-sessions-test--count-repo-reads
+                        repo
+                        (lambda ()
+                          (with-current-buffer dashboard
+                            (rsr/agent-sessions-mode)
+                            (rsr/agent-sessions--refresh))))))
+                  (should (equal counts '(1 1 1)))
+                  (should-not rsr/agent-sessions--file-memo)
+                  (with-current-buffer dashboard
+                    (should (string-match-p "@DemoRepo:main" (buffer-string)))))
+                ;; 2. Changing HEAD between renders is visible immediately on the next render.
+                (with-temp-file (expand-file-name ".git/HEAD" repo)
+                  (insert "ref: refs/heads/next-branch\n"))
+                (let ((counts
+                       (rsr/agent-sessions-test--count-repo-reads
+                        repo
+                        (lambda ()
+                          (with-current-buffer dashboard
+                            (rsr/agent-sessions--refresh))))))
+                  (should (equal counts '(1 1 1)))
+                  (should-not rsr/agent-sessions--file-memo)
+                  (with-current-buffer dashboard
+                    (should (string-match-p "@DemoRepo:next-branch" (buffer-string)))))
+                ;; 3. Error inside `--refresh' still leaves the memo unbound.
+                (cl-letf (((symbol-function 'rsr/agent-sessions--build-tree)
+                           (lambda (&rest _) (error "render failure"))))
+                  (with-current-buffer dashboard
+                    (should-error (rsr/agent-sessions--refresh)))
+                  (should-not rsr/agent-sessions--file-memo))
+                ;; 4. `--picker-entries' binds and reuses the memo for its duration.
+                (let (picker-memo
+                      (orig-build-tree (symbol-function 'rsr/agent-sessions--build-tree)))
+                  (cl-letf (((symbol-function 'rsr/agent-sessions--build-tree)
+                             (lambda (entries)
+                               (setq picker-memo rsr/agent-sessions--file-memo)
+                               (funcall orig-build-tree entries))))
+                    (let ((counts
+                           (rsr/agent-sessions-test--count-repo-reads
+                            repo
+                            (lambda ()
+                              (should (= 2 (length (rsr/agent-sessions--picker-entries))))))))
+                      (should (hash-table-p picker-memo))
+                      (should (= (car counts) 1))
+                      (should-not rsr/agent-sessions--file-memo)))
+                  (cl-letf (((symbol-function 'rsr/agent-sessions--build-tree)
+                             (lambda (&rest _) (error "picker failure"))))
+                    (should-error (rsr/agent-sessions--picker-entries))
+                    (should-not rsr/agent-sessions--file-memo)))))
+          (ignore canon)
+          (mapc #'kill-buffer (list buf1 buf2 dashboard))
+          (delete-directory other-home t))))))
+
 (provide 'agent-sessions-test)
 ;;; agent-sessions-test.el ends here
