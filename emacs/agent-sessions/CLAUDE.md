@@ -1365,7 +1365,7 @@ rule of the keys: **lowercase finds, uppercase attaches one of that kind here,
 | `b` | search from `LEVEL › @inbox ` |
 | `P C W A G N I R F O` | attach one of that kind to the level at point, by its picker (`A` an agent or a shell; `C-u` asks the owner first) |
 | `l` | attach the thing at point; always asks the owner, the level at point preselected |
-| `s` | switch workspace; a new name creates one |
+| `s` | switch workspace (`all › @workspace `); a new name creates one |
 | `m` | move the agent or shell at point (with its attachments) to another workspace or folder |
 | `h` | the current workspace's history |
 | `d` | the full dashboard |
@@ -1446,7 +1446,8 @@ unread.
 **The current workspace is shown in the mode line.** Setup loads the id
 from SQLite and installs one mode-line entry; redisplay reads a cached name.
 `rsr/agent-workspace-switch` switches by name or creates a fresh workspace
-and shell. `rsr/agent-workspace-from-repo` resolves a linked worktree to its
+and shell; called interactively (`C-c s s`, `C-b s`), it opens `rsr/agent-search`
+at `all › @workspace `. `rsr/agent-workspace-from-repo` resolves a linked worktree to its
 main checkout and reuses a live workspace with that home.
 
 **Placement is decided before showing a new terminal.** User keys use the
@@ -1684,16 +1685,24 @@ its agent or shell does, showing just that terminal.
 level path, `@` filters, then search text on one line. For example,
 `W › F › @plan report` matches `report` against plans in that folder and below,
 including hidden target and owner text. Multiple kinds match any of those kinds;
-`@inbox`, `@unread` and `@here` restrict them further. The user's styles get
-fuzzy matching in this prompt when `rsr/agent-attachments-fuzzy` is on.
+`@inbox`, `@unread`, `@here` and `@workspace` (`@s`) specialize or restrict them.
+At `all ›` with `@workspace` (`C-c s s`, `C-b s`), the rows are the live
+workspaces under `Live workspaces`, showing home, member count, current (`●`),
+working view (`[view]`), attention (`!`), and unread (`✉N`) markers, ordered
+unread-first, then most recently used, with the current workspace last. The user's
+styles get fuzzy matching in this prompt when `rsr/agent-attachments-fuzzy` is on.
 
 `TAB` completes a level or filter, and `TAB` or `/` enters a child level (type
-`/` after a uniquely matching level name). `DEL` just after a level or filter
-removes it; `M-DEL` removes the preceding piece or search word. `C-c ^` goes
+`/` after a uniquely matching level name; entering a workspace drops `@workspace`).
+`DEL` just after a level or filter
+removes it (from `all › @workspace `, `DEL` returns to the full `all › ` search);
+`M-DEL` removes the preceding piece or search word. `C-c ^` goes
 up, past the workspace to `all ›`; `C-c .` toggles `@here`; `C-c k LETTER`
 toggles a kind; `C-c DEL` clears filters; `C-c +` attaches at the settled
 level even with no matching rows. `RET` enters a folder, switches to a
-workspace, jumps to an agent or shell, or opens the selected attachment.
+workspace (or creates one from an unmatched name in `@workspace` mode; empty
+input picks the first workspace, usually the previous one), jumps to an agent or
+shell, or opens the selected attachment.
 
 **Finding inside a folder is a separate prompt, not an attachment visit.**
 `C-c f` on a directory attachment (codebase, worktree, plan or file) reads
@@ -1701,7 +1710,8 @@ relative paths in `agent-attachment-file`. The key runs one Git file listing
 in a checkout, including untracked, non-ignored files; if Git fails or finds
 nothing it walks the folder breadth-first, skipping metadata, dependency
 directories and directory symlinks. Both lists cap candidates at 20,000 and
-announce when the cap is reached. This is outside the file memo and never runs from completion.
+show `(first 20000)` in the file prompt when exceeded. This is outside the file
+memo and never runs from completion.
 The search reader unwinds its preview before the file prompt starts; `C-g`
 or `DEL` on empty input recreates the search from the same snapshot, line,
 point and selected row. Consult previews the path temporarily, and Embark
@@ -1721,9 +1731,9 @@ from Embark's own optional confirmation). Derived rows are skipped in a batch.
 category, grouping, affixation and identity sorting to Consult and stock
 `completing-read`. The layer disambiguates `(label . value)` pairs once and
 uses the same index for group titles, affixes, preview, final selection and
-Embark. Workspace switch (`agent-workspace`, accepts new names) and the
-sessionizer (`agent-sessionizer`, also groups known projects) share
-`rsr/agent-workspace--pick`. `agent-working-view` (`C-c s v`) uses the same
+Embark. The sessionizer (`agent-sessionizer`, `C-b f`, grouping live
+workspaces and known projects) uses `rsr/agent-workspace--pick`.
+`agent-working-view` (`C-c s v`) uses the same
 layer to list working-view agents and terminals under `WORKSPACE › FOLDER`
 headings (plain `WORKSPACE` for unfiled entries). The candidate includes
 searchable, invisible workspace, folder and provider/terminal text. Consult
@@ -1732,19 +1742,21 @@ narrows via `w` (unfiled), `f` (filed), `s` (agents), and `t` (terminals), then
 `--icon` and `--dress` take `face` for the picker instead of the dashboard's
 `font-lock-face`. The live kill picker uses `agent-live-session` so it keeps
 its original formatting and height. Workspace rows share marker formatting with the
-dashboard; unread choices preserve `used_seq` order and the current workspace
-is last. Empty input chooses the first switch candidate without pinning a
-default. Workspace search, attachment history, the working-view picker, and
-both workspace pickers can opt into Vertico-posframe. `agent-attachment-choice`
+dashboard; `rsr/agent-workspace--ordered` puts unread workspaces first (preserving
+`used_seq` order) and the current workspace last. Workspace search, attachment
+history, the working-view picker, and the sessionizer can opt into
+Vertico-posframe. `agent-attachment-choice`
 is separate for the ordinary minibuffer prompts to choose what or where to
 attach. The repo does not manage the popup.
 
 **Previews are not visits.** `rsr/agent-sessions--pick` takes one optional
 `:preview (MODE . FN)` argument, where `MODE` is `auto` (Consult's default
 preview key, used by attachment history) or `on-demand` (`M-.`, used by
-workspace switch, the sessionizer, and the working-view picker). `FN` displays
+the sessionizer and the working-view picker). `FN` displays
 the looked-up value using `rsr/agent-sessions--preview-file` for temporary file
-buffers. Workspace search uses the same preview state and previews on move.
+buffers. Workspace search uses the same preview state with a per-candidate
+`:preview-key` predicate: attachment rows preview on move (`auto`), while
+workspace rows preview only on demand (`M-.`).
 `rsr/agent-sessions-picker-preview` (boolean, default `t`) toggles preview
 globally; when `nil` or when Consult is not loaded, there is no preview.
 Consult state shows existing panes or temporary local file buffers, and
