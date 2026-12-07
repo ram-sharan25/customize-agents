@@ -17,6 +17,31 @@
 (require 'agent-sessions-orchestration)
 (require 'agent-sessions-worktrees)
 
+(defcustom rsr/agent-sessions-hook-refresh-delay 0.05
+  "Wall-clock seconds to coalesce hook-driven dashboard redraws.
+Uses `run-at-time' rather than an idle timer so continuous output or
+typing cannot starve redraws."
+  :type 'number
+  :group 'rsr/agent-sessions)
+
+(defun rsr/agent-sessions--flush-hook-refresh ()
+  "Run the deferred hook dashboard redraw."
+  (setq rsr/agent-sessions--hook-refresh-timer nil)
+  (rsr/agent-sessions--refresh-if-visible))
+
+(defun rsr/agent-sessions--schedule-hook-refresh ()
+  "Schedule one dashboard redraw after `rsr/agent-sessions-hook-refresh-delay'.
+Events arriving while a redraw is already pending share it, so a burst
+coalesces into one redraw and a steady stream redraws at most once per
+delay after its first pending event."
+  (unless (timerp rsr/agent-sessions--hook-refresh-timer)
+    (setq rsr/agent-sessions--hook-refresh-timer
+          (run-at-time (max 0 (or rsr/agent-sessions-hook-refresh-delay 0))
+                       nil #'rsr/agent-sessions--flush-hook-refresh))))
+
+;; A reload of this module alone must also drop any pending timer.
+(rsr/agent-sessions--cancel-hook-refresh)
+
 (defun rsr/agent-session-focus-from-notification (name)
   "Raise Emacs and show the session terminal buffer called NAME.
 The click action of a `terminal-notifier' notification, run via emacsclient."
@@ -347,7 +372,7 @@ to the terminal that actually owns the event."
         (rsr/agent-orchestration--hydrate session-id)
         (rsr/agent-orchestration-deliver
          session-id (equal event-name "UserPromptSubmit"))))
-    (rsr/agent-sessions--refresh-if-visible))
+    (rsr/agent-sessions--schedule-hook-refresh))
   nil)
 
 (defun rsr/agent-sessions--adopt-agent-id (session)

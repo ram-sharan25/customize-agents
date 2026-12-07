@@ -980,8 +980,22 @@ nil, or an app that is not installed, opens them with `browse-url'."
                     (list rsr/agent-sessions-buffer-name
                           rsr/agent-sessions-working-view-buffer-name))))
 
+(defvar rsr/agent-sessions--hook-refresh-timer nil
+  "Pending `rsr/agent-sessions--schedule-hook-refresh' timer, if any.")
+
+(defun rsr/agent-sessions--cancel-hook-refresh ()
+  "Cancel any pending hook-driven dashboard redraw."
+  (when (timerp rsr/agent-sessions--hook-refresh-timer)
+    (cancel-timer rsr/agent-sessions--hook-refresh-timer))
+  (setq rsr/agent-sessions--hook-refresh-timer nil))
+
+;; A reload must drop any pending timer from the previous code.
+(rsr/agent-sessions--cancel-hook-refresh)
+
 (defun rsr/agent-sessions--refresh-if-visible (&optional skip)
-  "Refresh every open dashboard buffer other than SKIP."
+  "Refresh every open dashboard buffer other than SKIP.
+Cancels any pending deferred hook redraw."
+  (rsr/agent-sessions--cancel-hook-refresh)
   (dolist (buf (rsr/agent-sessions--dashboard-buffers))
     (unless (eq buf skip)
       (with-current-buffer buf
@@ -990,6 +1004,7 @@ nil, or an app that is not installed, opens them with `browse-url'."
 (defun rsr/agent-sessions--refresh-all ()
   "Refresh the current dashboard buffer and every other open one.
 For a command that changes what both dashboard buffers show."
+  (rsr/agent-sessions--cancel-hook-refresh)
   (rsr/agent-sessions--with-file-memo
     (rsr/agent-sessions--refresh)
     (rsr/agent-sessions--refresh-if-visible (current-buffer))))
