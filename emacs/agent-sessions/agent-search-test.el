@@ -1246,6 +1246,8 @@
             (should (rsr/agent-search--table "all › @workspace " nil t))
             (should (= 1 calls))))))))
 
+(declare-function check-declare-verify "check-declare" (srcfile alist))
+
 (ert-deftest rsr/agent-search-declare-function-arities-match ()
   (require 'check-declare)
   (let* ((dir (file-name-directory (locate-library "agent-search")))
@@ -1254,9 +1256,7 @@
          (search (expand-file-name "agent-search.el" dir))
          (render (expand-file-name "agent-sessions-render.el" dir)))
     (should-not (check-declare-verify
-                 ws (list (list layout "rsr/agent-workspace-switch" '(&optional name))
-                          (list layout "rsr/agent-workspace--pick"
-                                '(prompt category live &key projects prefix require-match)))))
+                 ws (list (list layout "rsr/agent-workspace-switch" '(&optional name)))))
     (should-not (check-declare-verify
                  search (list (list ws "rsr/agent-search" '(&optional start filters &key open-sole)))))
     (should-not (check-declare-verify

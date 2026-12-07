@@ -38,8 +38,7 @@
 (declare-function rsr/agent-workspace-from-repo "agent-workspace" (dir))
 (declare-function rsr/agent-workspace--switch-to "agent-workspace" (id))
 (declare-function rsr/agent-workspace--live "agent-workspace" ())
-(declare-function rsr/agent-workspace--pick "agent-workspace"
-                  (prompt category live &key projects prefix require-match))
+(declare-function rsr/agent-workspace--pick "agent-workspace" (prompt category live &rest options))
 (defvar rsr/agent-workspace--landing-override)
 (defvar rsr/agent-workspace-current nil)
 (defvar rsr/agent-workspace--replace-key nil)
