@@ -1,5 +1,5 @@
 #!/bin/bash
-# AC23: side by side.  Two terminals of two groups on screen together through
+# AC23: side by side.  Two terminals of two workspaces on screen together through
 # `rsr/agent-sessions-jump-other-window' (ace pick stubbed); no helper
 # terminal on the harness's screen owner; copying in one pane takes only that pane's text.  Then `o' on a
 # member of a set: the whole set appears in the new space beside the shown pane.  The mouse
@@ -10,11 +10,11 @@ DASH='"*Agent Sessions*"'
 PICK='(cl-letf (((symbol-function (quote aw-select)) (lambda (&rest _) (seq-find (lambda (w) (not (eq w (selected-window)))) (window-list)))))'
 ev '(require (quote ace-window))' >/dev/null
 make_repo "$keel_dir/alpha"; make_repo "$keel_dir/beta"
-new_shell "$keel_dir/alpha" || fail AC23 "no shell in alpha"; oa=$oid; ba=$buf; sa=$sid
-new_shell "$keel_dir/beta"  || fail AC23 "no shell in beta";  ob=$oid; bb=$buf; sb=$sid
+new_workspace_shell ac23-left "$keel_dir/alpha" || fail AC23 "no shell in ac23-left"; oa=$oid; ba=$buf; sa=$sid
+new_workspace_shell ac23-right "$keel_dir/beta" || fail AC23 "no shell in ac23-right"; ob=$oid; bb=$buf; sb=$sid
 ga=$(ev "(buffer-local-value 'rsr/agent-keel--group (get-buffer \"$ba\"))")
 gb=$(ev "(buffer-local-value 'rsr/agent-keel--group (get-buffer \"$bb\"))")
-[ "$ga" != "$gb" ] || fail AC23 "both shells are in the group $ga"
+[ "$ga" = '"ac23-left"' ] && [ "$gb" = '"ac23-right"' ] || fail AC23 "expected workspace labels, got $ga and $gb"
 pane_run "$ba" "echo AAAA-only-in-alpha"
 pane_run "$bb" "echo BBBB-only-in-beta"
 wait_for 'pane_text "$oa" | grep -q AAAA-only && pane_text "$ob" | grep -q BBBB-only' 10 || fail AC23 "the shells did not print"

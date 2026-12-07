@@ -8,7 +8,7 @@ keel_begin AC17
 emacs_env
 proj=$KEEL_PROJECT
 test_project "$proj"
-mkdir -p "$keel_dir/out"; echo "check the build" > "$keel_dir/brief.md"
+mkdir -p "$keel_dir/out"; echo "check the build. Answer in the terminal only: create no files and no artifacts." > "$keel_dir/brief.md"
 
 new_shell "$proj" || fail AC17 "no coordinator shell"
 c_oid=$oid; c_buf=$buf; c_sid=$sid
@@ -17,7 +17,7 @@ nsessions() { ev "(hash-table-count rsr/agent-session-id->buffer)" | tr -d '"'; 
 w_before=$(windows)
 
 # --- spawn -------------------------------------------------------------------
-pane_run "$c_buf" "emacs-agent spawn --type claude --worktree $proj --task 'reply done' > $keel_dir/spawn.out 2>&1"
+pane_run "$c_buf" "emacs-agent spawn --type claude --worktree $proj --task 'reply done. Answer in the terminal only: create no files and no artifacts.' > $keel_dir/spawn.out 2>&1"
 wait_for "grep -q '^Spawned' $keel_dir/spawn.out" 30 || { cat "$keel_dir/spawn.out" >&2; fail AC17 "spawn did not report"; }
 w_sid=$(sed -n 's/^Spawned \([^ ]*\) .*/\1/p' "$keel_dir/spawn.out")
 [ -n "$w_sid" ] || fail AC17 "no worker id in: $(cat "$keel_dir/spawn.out")"
@@ -44,7 +44,7 @@ wait_for "grep -q '^rc=' $keel_dir/l1.out" 30 || { cat "$keel_dir/l1.out" >&2; f
 grep -q '^rc=0' "$keel_dir/l1.out" && grep -q '^via: *emacs' "$keel_dir/l1.out" || { cat "$keel_dir/l1.out" >&2; fail AC17 "child launch: not 'via: emacs'"; }
 n1=$(nsessions)
 [ "$n1" -gt "$n0" ] || fail AC17 "no row for the child ($n0 -> $n1)"
-pane_run "$c_buf" "agent-launch --top --skill understand --task $proj > $keel_dir/l2.out 2>&1; echo rc=\$? >> $keel_dir/l2.out"
+pane_run "$c_buf" "agent-launch --top --skill understand --task "$proj. Answer in the terminal only: create no files and no artifacts." > $keel_dir/l2.out 2>&1; echo rc=\$? >> $keel_dir/l2.out"
 wait_for "grep -q '^rc=' $keel_dir/l2.out" 30 || { cat "$keel_dir/l2.out" >&2; fail AC17 "top launch did not finish"; }
 grep -q '^rc=0' "$keel_dir/l2.out" && grep -q '^via: *emacs' "$keel_dir/l2.out" || { cat "$keel_dir/l2.out" >&2; fail AC17 "top launch: not 'via: emacs'"; }
 n2=$(nsessions)

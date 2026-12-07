@@ -2,6 +2,16 @@
   "permissions": {
     "allow": [
       "Bash(emacs-agent:*)"
+    ],
+    "deny": [
+      "Artifact",
+      "ArtifactData",
+      "ArtifactComments",
+      "PublishPlugin",
+      "ShareOnboardingGuide",
+      "RemoteTrigger",
+      "DesignSync",
+      "mcp__*"
     ]
   }
 }

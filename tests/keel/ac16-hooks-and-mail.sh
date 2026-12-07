@@ -12,7 +12,7 @@ grep -q "agent-sessions-claude-hook.sh" "$proj/.claude/settings.json" || fail AC
 new_shell "$proj" || fail AC16 "no shell for claude"
 a_oid=$oid; a_buf=$buf; a_sid=$sid
 start_claude "$a_oid" "$a_buf" "$a_sid" || { pane_text "$a_oid" >&2; fail AC16 "no 'stopped' after SessionStart (status: $(row_field "$a_sid" status))"; }
-pane_run "$a_buf" "say hi"
+pane_run "$a_buf" "say hi. Answer in the terminal only: create no files and no artifacts."
 wait_for '[ "$(row_field "$a_sid" status)" = running ]' 60 || fail AC16 "no 'running' after the prompt (status: $(row_field "$a_sid" status))"
 wait_for '[ "$(row_field "$a_sid" status)" != running ]' 120 || fail AC16 "the answer never finished"
 

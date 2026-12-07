@@ -57,9 +57,7 @@ printf '{"hook_event_name":"UserPromptSubmit","session_id":"%s","cwd":"%s"}' "$a
 ev "(rsr/agent-hook-notify \"$sb\" \"claude\" \"$keel_dir/hook2.json\")" >/dev/null
 # B's title and folder, as AC19 does; L's title through the log
 ev_with '(with-current-buffer "@B@" (setq-local rsr/agent-session-title-override "agent-title") (rsr/agent-sessions--log-title (current-buffer)) t)' B "$bb" >/dev/null
-ev_with '(let* ((s (rsr/agent-sessions--session-for-id "@S@")) (f (rsr/agent-sessions--folder-create "ac30-folder" (rsr/agent-sessions--session-repo s)))) (rsr/agent-sessions--folder-set s (plist-get f :id)) t)' S "$sb" >/dev/null
-folder_before=$(ev_with '(format "%s" (rsr/agent-sessions--folder-for-session (rsr/agent-sessions--session-for-id "@S@")))' S "$sb")
-[ "$folder_before" != nil ] || fail AC30 "B has no folder"
+folder_before=$(file_in_workspace "$sb" ac30-folder) || fail AC30 "could not file B"
 ev_with '(with-current-buffer "@B@" (setq-local rsr/agent-session-title "l-title") (rsr/agent-sessions--log-title (current-buffer)) t)' B "$bl" >/dev/null
 pane_run "$ba" "echo last-a-$$"; pane_run "$bs" "echo last-s-$$"; pane_run "$bl" "echo last-l-$$"; pane_run "$bb" "echo last-b-$$"
 wait_for "pane_text \"$ba\" | grep -q last-a-$$ && pane_text \"$bs\" | grep -q last-s-$$ && pane_text \"$bl\" | grep -q last-l-$$ && pane_text \"$bb\" | grep -q last-b-$$" 10 \
@@ -126,7 +124,7 @@ rows_b=$(ev '(with-current-buffer "*Agent Sessions*" (how-many "agent-title" (po
 [ "$(lost_row_p "$sb")" = nil ] || fail AC30 "B's row is still not running"
 t=$(ev_with '(with-current-buffer "@B@" (or rsr/agent-session-title-override rsr/agent-session-title))' B "$nbb" | tr -d '"')
 [ "$t" = agent-title ] || fail AC30 "B's new pane has the title [$t]"
-folder=$(ev_with '(format "%s" (rsr/agent-sessions--folder-for-session (rsr/agent-sessions--session-for-id "@S@")))' S "$nsb")
+folder=$(ev_with '(rsr/agent-sessions--folder-for-session (rsr/agent-sessions--session-for-id "@S@"))' S "$nsb")
 [ "$folder" = "$folder_before" ] || fail AC30 "B's folder after: $folder, before: $folder_before"
 [ "$(row_count)" = 4 ] || fail AC30 "after the mail the dashboard has $(row_count) rows, wanted 4"
 lost_has "$oa" "$os" || fail AC30 "A and S are no longer lost: $(lost_ids)"

@@ -34,7 +34,7 @@ check_agent() { # NAME COMMAND
   fi
   echo "AC25: $name: hooks arrived, type $(atype), status $(status)"
   sleep 4
-  ev "(rsr/agent-sessions--terminal-send (get-buffer \"$b\") \"say hi\")" >/dev/null
+  ev "(rsr/agent-sessions--terminal-send (get-buffer \"$b\") \"say hi. Answer in the terminal only: create no files and no artifacts.\")" >/dev/null
   wait_for '[ "$(status)" = running ]' 60 && echo "AC25: $name: running after the prompt" || soft "$name" "the status never read running after a prompt (status $(status))"
   wait_for '[ "$(status)" = needs-attention ] || [ "$(status)" = stopped ]' 180 \
     && echo "AC25: $name: answered, status $(status)" || { soft "$name" "no stop after the answer (status $(status))"; return; }
@@ -50,7 +50,7 @@ check_agent() { # NAME COMMAND
   else soft "$name" "the screen is not back after the reattach ($before -> $after)"; fi
   # the new pane's row (a new dashboard id): the agent answers another prompt
   s=$(ev "(buffer-local-value 'rsr/agent-session-id (get-buffer \"$b\"))" | tr -d '"')
-  ev "(rsr/agent-sessions--terminal-send (get-buffer \"$b\") \"say bye\")" >/dev/null
+  ev "(rsr/agent-sessions--terminal-send (get-buffer \"$b\") \"say bye. Answer in the terminal only: create no files and no artifacts.\")" >/dev/null
   wait_for '[ "$(status)" = running ]' 60 && echo "AC25: $name: runs again after the reattach" || soft "$name" "after the reattach the prompt did not start a run (status $(status))"
   wait_for '[ "$(status)" = needs-attention ] || [ "$(status)" = stopped ]' 180 || soft "$name" "no answer after the reattach (status $(status))"
   pane_text "$o" | grep -qi 'bye' || soft "$name" "no 'bye' answer in the pane after the reattach"
@@ -59,7 +59,11 @@ check_agent() { # NAME COMMAND
 for a in pi agy; do
   [ -z "${AC25_ONLY:-}" ] || [ "$AC25_ONLY" = "$a" ] || continue
   command -v "$a" >/dev/null || { echo "AC25 $a: UNCHECKED (not installed)"; continue; }
-  check_agent "$a" "$a"
+  # Pi can deny tools: no file writes or edits.  agy's CLI has no tool
+  # denylist (only --dangerously-skip-permissions the other way), so its
+  # prompts carry the instruction and nothing enforces it.
+  case $a in pi) cmd="pi --exclude-tools write,edit" ;; *) cmd=$a ;; esac
+  check_agent "$a" "$cmd"
 done
 if command -v codex >/dev/null; then echo "AC25 codex: installed, not driven by this script"; else echo "AC25 codex: UNCHECKED (not installed)"; fi
 [ -z "$softfail" ] || { echo "AC25: FAIL$softfail"; keel_cleanup; exit 1; }

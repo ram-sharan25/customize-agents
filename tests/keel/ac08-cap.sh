@@ -1,21 +1,18 @@
-#!/bin/bash
-# AC8: the cap.  A real Claude streams essays for AC8_MINUTES (default 30) in a
-# terminal under the test owner; every 30 s the owner's memory and the file's
-# size are sampled (ps, stat); at the end they must be under the documented
-# caps (replay <= KEEL_TAIL_MAX + 4096, file <= KEEL_FILE_MAX + KEEL_TAIL_MAX,
-# owner memory grown by less than 32 MiB from the second sample), and a pane
-# attached at the end shows the same last 20 lines as a pane attached from the
-# start.  Then a mode: application cursor keys set at the start of a flood past the cap
-# are still on for a pane attached after it.
+# AC8: the cap.  A local flood (a perl loop printing numbered text, no agent of
+# any kind) streams into a shell pane under the test owner for AC8_MINUTES
+# (default 30) at AC8_KIB_PER_S KiB/s (default 256); every 30 s the owner's
+# memory and the file's size are sampled (ps, stat); at the end they must be
+# under the documented caps (replay <= KEEL_TAIL_MAX + 4096, file <=
+# KEEL_FILE_MAX + KEEL_TAIL_MAX, owner memory grown by less than 32 MiB from the
+# second sample), and a pane attached at the end shows the same last 20 lines as
+# a pane attached from the start.  Then a mode: application cursor keys set at
+# the start of a flood past the cap are still on for a pane attached after it.
 #
-# Claude draws in the alternate screen, which the owner keeps as a screen and not
-# as bytes (the full-screen rule): the file and the replay stay small however
-# much it streams; the check is that they do, and that the owner does not grow.
-#
-# This is the Task 14 soak's claude mode, rebuilt on this harness: the soak's
-# own claude would start in a fresh directory (an entry in ~/.claude.json for
-# every run); this one starts in $KEEL_PROJECT.  A conversation on the user's
-# account, ended by the clean-up.  AC8_MINUTES=3 for a short check.
+# The flood is on the normal screen, so the file and the replay are bytes that
+# the cap has to cut: at the default rate one minute already passes
+# KEEL_FILE_MAX.  An earlier version drove a real Claude to write essays; it
+# published artifacts on the user's account, so this script starts no agent.
+# AC8_MINUTES=1 for a short check.
 . "$(dirname "$0")/lib.sh"
 MINUTES=${AC8_MINUTES:-30}
 export KEEL_TAIL_MAX=${KEEL_TAIL_MAX:-4194304} KEEL_FILE_MAX=${KEEL_FILE_MAX:-8388608}
@@ -24,33 +21,44 @@ owner=$(cat "$keel_dir/owner.pid")
 raw() { echo "$keel_dir/state/terminals/$1.raw"; }
 size() { stat -f %z "$(raw "$1")" 2>/dev/null || echo 0; }
 
-# A shell pane (the adapter gives the terminal its environment), then claude in it.
-# The pane stays attached throughout: it is the reference for the late pane.
+# A shell pane (the adapter gives the terminal its environment), then the flood
+# in it.  The pane stays attached throughout: it is the reference for the late pane.
 new_shell "$KEEL_PROJECT" || fail AC8 "no shell"
 soak=$oid
-pane_run "$buf" claude
-wait_for 'pane_text "$soak" | grep -qi "trust\|shift+tab\|Try \"how"' 60 || { pane_text "$soak" >&2; fail AC8 "claude did not draw"; }
-pane_text "$soak" | grep -qi "trust this\|Do you trust" && fail AC8 "claude asks to trust $KEEL_PROJECT: run AC7 once first"
-sleep 8
+cat > "$keel_dir/flood.pl" <<'PERL'
+use Time::HiRes qw(time sleep);
+$| = 1;
+my ($secs, $kib) = @ARGV;
+my $end = time + $secs;
+my $line = 'x' x 70;
+my $i = 0;
+while (time < $end) {
+  # about $kib KiB per second, in 100 ms ticks of 80-byte lines
+  for (1 .. int($kib * 1024 / 10 / 80)) { printf "%09d %s\n", ++$i, $line; }
+  sleep 0.1;
+}
+PERL
+pane_run "$buf" "perl $keel_dir/flood.pl $((MINUTES * 60)) ${AC8_KIB_PER_S:-256}; echo AC8-FLOOD-DONE"
+wait_for '[ "$(size $soak)" -gt 65536 ]' 30 || { pane_text "$soak" >&2; fail AC8 "the flood did not start"; }
 echo "seconds,rss_kib,file_bytes" > "$keel_dir/soak.csv"
-topics=(printing-press steam-engine telegraph radio transistor internet lighthouse canal railway aqueduct windmill clock compass loom plow)
-n=0
-end=$((SECONDS + MINUTES * 60)); next_prompt=0; i=0
+end=$((SECONDS + MINUTES * 60)); i=0
 while [ $SECONDS -lt $end ]; do
   kill -0 "$owner" 2>/dev/null || fail AC8 "the owner died"
-  if [ $SECONDS -ge $next_prompt ]; then
-    # the text, then Enter apart: Claude's composer drops an Enter that arrives with a paste
-    keel write --raw "$soak" "Write a 2500 word essay on the history of the ${topics[$((n % ${#topics[@]}))]}, with a heading for each century" >/dev/null
-    sleep 1; keel write --raw "$soak" $'\r' >/dev/null
-    n=$((n + 1)); next_prompt=$((SECONDS + 120))
-  fi
   echo "$((i * 30)),$(ps -o rss= -p "$owner" | tr -d ' '),$(size $soak)" >> "$keel_dir/soak.csv"
   i=$((i + 1)); sleep 30
 done
 echo "$((i * 30)),$(ps -o rss= -p "$owner" | tr -d ' '),$(size $soak)" >> "$keel_dir/soak.csv"
 cat "$keel_dir/soak.csv"
-# let the last essay finish: the screen is quiet when the file stops growing
-prev=-1; for _ in $(seq 60); do cur=$(size $soak); [ "$cur" = "$prev" ] && break; prev=$cur; sleep 5; done
+# let the flood finish: the file stops growing once the shell prompt is back
+wait_for 'pane_text "$soak" | grep -qxE "AC8-FLOOD-DONE *"' 120 || { pane_text "$soak" >&2; fail AC8 "the flood did not end"; }
+prev=-1; for _ in $(seq 60); do cur=$(size $soak); [ "$cur" = "$prev" ] && break; prev=$cur; sleep 2; done
+
+# the flood must have written past the cap, or the cap checks pass vacuously
+# (each flood line is 80 bytes and starts with its number)
+lines=$(pane_text "$soak" | sed -n 's/^\([0-9]\{9\}\) x.*/\1/p' | tail -n 1 | sed 's/^0*//')
+[ -n "$lines" ] && [ $((lines * 80)) -gt $((KEEL_FILE_MAX + KEEL_TAIL_MAX)) ] \
+  || fail AC8 "the flood wrote ${lines:-?} lines (80 B each), not past the cap $((KEEL_FILE_MAX + KEEL_TAIL_MAX)): the cap was never reached"
+echo "AC8: the flood wrote $((lines * 80)) B, past the cap $((KEEL_FILE_MAX + KEEL_TAIL_MAX))"
 
 replay=$(keel attach --replay-only $soak | wc -c | tr -d ' ')
 file=$(size $soak)

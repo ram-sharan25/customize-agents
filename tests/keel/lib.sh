@@ -201,6 +201,7 @@ keel_begin() {
   echo "$1: dir $keel_dir"
   trap 'keel_cleanup' EXIT
   owner_start || fail "$1" "owner did not start"
+  keel_claude_shim || fail "$1" "no claude on PATH for the test shim"
   make_repo "$keel_dir/repo"
   make_repo "$KEEL_PROJECT"
   emacs_start || fail "$1" "Emacs did not start"
@@ -234,11 +235,35 @@ test_project() {
   ev "(rsr/agent-sessions--wire \"$1/.claude/settings.json\" rsr/agent-sessions-claude-hook-events (shell-quote-argument \"$KEEL_WORKTREE/emacs/agent-sessions/agent-sessions-claude-hook.sh\"))" >/dev/null
 }
 
-# emacs_env: the test Emacs's terminals get this worktree's bin on PATH (so
-# emacs-agent and agent-launch are this worktree's) and spawn leaves the
-# user's ~/.claude.json alone (a worker's trust prompt is answered by hand).
+# KEEL_DENY: the tools no test Claude may use.  A test agent must never publish
+# or write anything on the user's account: Artifact and its companions, and
+# every MCP tool (the claude.ai connectors: Docs, Linear, Slack, ...).
+KEEL_DENY="Artifact ArtifactData ArtifactComments PublishPlugin ShareOnboardingGuide RemoteTrigger DesignSync mcp__*"
+
+# keel_claude_shim: write $keel_dir/bin/claude, a wrapper that runs the real
+# claude with no MCP servers (--strict-mcp-config, no --mcp-config) and the
+# KEEL_DENY tools denied.  emacs_env puts it first on the test terminals' PATH
+# and KEEL_CLAUDE names it, so every way a test starts a Claude (typed
+# command, start_claude, emacs-agent spawn, agent-launch) goes through it.
+# --disallowedTools is variadic, so --strict-mcp-config follows it to end its
+# list before the caller's arguments (a prompt) begin.
+keel_claude_shim() {
+  keel_dir >/dev/null
+  local real; real=$(PATH=${KEEL_REAL_PATH:-$PATH} command -v claude) || return 1
+  mkdir -p "$keel_dir/bin"
+  printf '#!/bin/sh\nexec %q --disallowedTools "%s" --strict-mcp-config "$@"\n' "$real" "$KEEL_DENY" > "$keel_dir/bin/claude"
+  chmod +x "$keel_dir/bin/claude"
+  KEEL_CLAUDE="$keel_dir/bin/claude"
+}
+[ -n "${KEEL_REAL_PATH:-}" ] || KEEL_REAL_PATH=$PATH
+
+# emacs_env: the test Emacs's terminals get the claude shim and this
+# worktree's bin on PATH (so claude is restricted, and emacs-agent and
+# agent-launch are this worktree's) and spawn leaves the user's ~/.claude.json
+# alone (a worker's trust prompt is answered by hand).
 emacs_env() {
-  ev "(progn (setenv \"PATH\" (concat \"$KEEL_WORKTREE/emacs/agent-sessions/bin:$EMACSCLIENT_DIR:\" (getenv \"PATH\")))
+  keel_claude_shim || return 1
+  ev "(progn (setenv \"PATH\" (concat \"$keel_dir/bin:$KEEL_WORKTREE/emacs/agent-sessions/bin:$EMACSCLIENT_DIR:\" (getenv \"PATH\")))
              (setq rsr/agent-orchestration-trust-new-worktrees nil) t)" >/dev/null
 }
 
@@ -260,6 +285,19 @@ pane_run() { ev "(rsr/agent-sessions--terminal-send (get-buffer \"$1\") \"$(elis
 # row_field SID FIELD: a field of the dashboard row, as text.
 row_field() { ev "(format \"%s\" (plist-get (gethash \"$1\" rsr/agent-sessions) :$2))" | tr -d '"'; }
 
+# file_in_workspace SID NAME: file SID in a new folder of its own workspace;
+# print the assigned folder id, or fail if the folder was not assigned.
+file_in_workspace() {
+  local folder
+  folder=$(ev_with '(let* ((s (rsr/agent-sessions--session-for-id "@S@"))
+                           (m (rsr/agent-workspace--member (rsr/agent-workspace--session-key s)))
+                           (f (rsr/agent-sessions--folder-create "@N@" (plist-get m :workspace-id))))
+                      (rsr/agent-sessions--folder-set s (plist-get f :id))
+                      (rsr/agent-sessions--folder-for-session s))' S "$1" N "$(elisp_str "$2")") || return 1
+  [[ "$folder" =~ ^[0-9]+$ ]] || return 1
+  echo "$folder"
+}
+
 # answer_trust OID BUF: if the pane asks about trusting the folder, choose "Yes".
 answer_trust() {
   if pane_text "$1" | grep -qi "trust"; then
@@ -268,9 +306,13 @@ answer_trust() {
   fi
 }
 
+# KEEL_CLAUDE (set by keel_claude_shim, which keel_begin runs): how every real
+# Claude in these scripts is started: the shim, so it has no MCP servers or
+# connectors and cannot publish.
+
 # start_claude OID BUF SID: run claude in the shell pane and wait for SessionStart.
 start_claude() {
-  pane_run "$2" claude
+  pane_run "$2" "$KEEL_CLAUDE"
   # $KEEL_PROJECT is trusted after its first run: then SessionStart comes
   # without a question.
   wait_for "pane_text $1 | grep -qi trust || [ \"\$(row_field $3 status)\" = stopped ]" 60 || return 1
@@ -303,14 +345,23 @@ pane_count() {
 
 # --- helpers added with the Task 29 scripts ----------------------------------
 
-# detach_pane OID: kill the pane's buffer answering "n" (the terminal keeps
-# running), then wait for the adoption that follows at once; sets $buf to the
-# new pane's buffer.
+# detach_pane OID: kill the pane's buffer answering "n" to the kill prompt
+# (`y-or-n-p', see `rsr/agent-keel--query-kill'; the terminal keeps running),
+# then wait for the adoption that follows at once; sets $buf to the new pane's
+# buffer.  Fails unless the prompt was asked, the old buffer is gone and the
+# terminal is still alive.
 detach_pane() {
-  ev "(let ((b (rsr/agent-keel--buffer-for-owner-id \"$1\")))
-        (cl-letf (((symbol-function 'yes-or-no-p) (lambda (&rest _) nil))) (kill-buffer b)) t)" >/dev/null
+  local old asked
+  old=$(ev "(let ((b (rsr/agent-keel--buffer-for-owner-id \"$1\"))) (and b (buffer-name b)))" | tr -d '"')
+  [ -n "$old" ] && [ "$old" != nil ] || { echo "detach_pane: no pane for $1" >&2; return 1; }
+  asked=$(ev "(let ((b (rsr/agent-keel--buffer-for-owner-id \"$1\")) (asked nil))
+        (cl-letf (((symbol-function 'y-or-n-p) (lambda (&rest _) (setq asked t) nil)))
+          (kill-buffer b))
+        (format \"%s %s\" asked (buffer-live-p b)))" | tr -d '"')
+  [ "$asked" = "t nil" ] || { echo "detach_pane: asked/still-live was [$asked], wanted [t nil]" >&2; return 1; }
   wait_for "[ \"\$(ev '(and (rsr/agent-keel--buffer-for-owner-id \"$1\") t)')\" = t ]" 10 || return 1
   buf=$(ev "(buffer-name (rsr/agent-keel--buffer-for-owner-id \"$1\"))" | tr -d '"')
+  keel list | awk -v id="$1" 'NR>1 && $1==id && $2=="alive"{f=1} END{exit !f}' || { echo "detach_pane: terminal $1 is not alive after the detach" >&2; return 1; }
   sleep 1
 }
 
@@ -351,21 +402,26 @@ dash_key() {
              t)' K "$(elisp_str "$2")" >/dev/null
 }
 
-# dash_heading_key NAME KEY: point on the first repository or folder heading
-# whose line contains NAME, then KEY's command; fails when there is none.
+# dash_heading_line NAME: the workspace or folder heading of NAME (empty
+# when absent), leaving point on it.  Match the section's name, not row text.
+dash_heading_line() {
+  ev_with '(with-current-buffer "*Agent Sessions*"
+             (rsr/agent-sessions--ensure-fresh)
+             (goto-char (point-min))
+             (let (found)
+               (while (and (not found) (not (eobp)))
+                 (let ((s (magit-section-at)))
+                   (if (and s (memq (oref s type) (quote (rsr/agent-session-workspace rsr/agent-session-folder)))
+                            (equal "@N@" (rsr/agent-sessions--section-name s)))
+                       (setq found (buffer-substring-no-properties (line-beginning-position) (line-end-position)))
+                     (forward-line 1))))
+               (or found "")))' N "$(elisp_str "$1")" | sed -e 's/^"//' -e 's/"$//'
+}
+
+# dash_heading_key NAME KEY: invoke KEY on the workspace or folder heading.
 dash_heading_key() {
   dash_select
-  [ "$(ev_with '(with-current-buffer "*Agent Sessions*"
-                   (goto-char (point-min))
-                   (let (found)
-                     (while (and (not found) (not (eobp)))
-                       (let ((s (magit-section-at)))
-                         (if (and s (memq (oref s type) (quote (rsr/agent-session-repo rsr/agent-session-folder)))
-                                  (string-search "@N@" (buffer-substring-no-properties
-                                                        (line-beginning-position) (line-end-position))))
-                             (setq found t)
-                           (forward-line 1))))
-                     found))' N "$(elisp_str "$1")")" = t ] || return 1
+  [ -n "$(dash_heading_line "$1")" ] || return 1
   ev_with '(with-current-buffer "*Agent Sessions*"
              (call-interactively (key-binding (kbd "@K@")))
              t)' K "$(elisp_str "$2")" >/dev/null
@@ -486,12 +542,21 @@ sorted_panes() { shown_panes | tr ' ' '\n' | sort | tr '\n' ' '; }
 sorted_of() { printf '%s\n' "$@" | sort | tr '\n' ' '; }
 # grab_new BEFORE: the owner id, buffer and row id of the terminal that appeared since BEFORE.
 grab_new() {
-  wait_for '[ "$(keel_ids | sort | wc -l)" -gt "$(echo "$1" | grep -c .)" ]' 10 || return 1
-  oid=$(comm -13 <(echo "$1") <(keel_ids | sort) | head -1)
+  local before=$1
+  wait_for '[ "$(keel_ids | wc -l)" -gt "$(echo "$before" | grep -c .)" ]' 10 || return 1
+  oid=$(comm -13 <(echo "$before") <(keel_ids | sort) | head -1)
   buf=$(ev "(buffer-name (rsr/agent-keel--buffer-for-owner-id \"$oid\"))" | tr -d '"')
   sid=$(row_id "$buf")
   sleep 1
 }
+# new_workspace_shell NAME DIR: create a workspace and open its first shell
+# in DIR.  Like new_shell, sets oid, buf and sid.
+new_workspace_shell() {
+  local before; before=$(keel_ids | sort)
+  ev_with '(rsr/agent-workspace-new "@N@" "@D@")' N "$(elisp_str "$1")" D "$(elisp_str "$2")" >/dev/null || return 1
+  grab_new "$before"
+}
+
 # split_below BUF: C-b " in BUF's window; the new shell's names land in oid, buf, sid.
 split_below() {
   local before; before=$(keel_ids | sort)

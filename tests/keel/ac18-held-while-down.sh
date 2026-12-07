@@ -14,7 +14,7 @@ a_oid=$oid; a_buf=$buf; a_sid=$sid
 new_shell "$proj" || fail AC18 "no second shell"
 b_sid=$sid
 start_claude "$a_oid" "$a_buf" "$a_sid" || { pane_text "$a_oid" >&2; fail AC18 "no 'stopped' after SessionStart"; }
-pane_run "$a_buf" "Write the numbers from 1 to 150, one per line, then the word finished."
+pane_run "$a_buf" "Write the numbers from 1 to 150, one per line, then the word finished. Answer in the terminal only: create no files and no artifacts."
 wait_for '[ "$(row_field "$a_sid" status)" = running ]' 60 || { pane_text "$a_oid" >&2; fail AC18 "no 'running' after the prompt (status: $(row_field "$a_sid" status))"; }
 sock=$(ev '(expand-file-name server-name server-socket-dir)' | tr -d '"')
 [ -n "$sock" ] || fail AC18 "no server socket path"

@@ -25,13 +25,13 @@ ev "(rsr/agent-sessions--create-terminal \"$KEEL_PROJECT\")" >/dev/null || fail 
 wait_for '[ "$(keel_alive)" = 1 ]' 10 || fail AC15 "no live terminal"
 c1=$(keel_ids | head -1); known=$c1
 sleep 1.5
-send "$c1" claude
+send "$c1" "$KEEL_CLAUDE"
 # The project is trusted after its first run; only a first run is asked.
 wait_for 'pane_text "$c1" | grep -qi "trust" || [ "$(status_of "$c1")" = stopped ]' 60 || { pane_text "$c1" >&2; fail AC15 "claude did not start"; }
 answer_trust "$c1" "$(buf_of "$c1")"
 wait_for '[ "$(status_of "$c1")" = stopped ]' 60 || fail AC15 "claude did not reach 'stopped'"
 claude_settle
-send "$c1" "say hi"
+send "$c1" "say hi. Answer in the terminal only: create no files and no artifacts."
 wait_for '[ "$(status_of "$c1")" = running ]' 60 || fail AC15 "claude never ran"
 wait_for '[ "$(status_of "$c1")" = needs-attention ] || [ "$(status_of "$c1")" = stopped ]' 120 || fail AC15 "claude never answered"
 

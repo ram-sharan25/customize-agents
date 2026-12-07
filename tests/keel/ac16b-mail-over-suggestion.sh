@@ -12,7 +12,7 @@ new_shell "$proj" || fail AC16b "no shell for claude"
 a_oid=$oid; a_buf=$buf; a_sid=$sid
 # Claude offers suggestions on its own when it judges one useful; this asks
 # for them every turn.
-pane_run "$a_buf" "CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION=1 claude"
+pane_run "$a_buf" "CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION=1 $KEEL_CLAUDE"
 wait_for "pane_text $a_oid | grep -qi trust || [ \"\$(row_field $a_sid status)\" = stopped ]" 60 || fail AC16b "claude did not start"
 answer_trust "$a_oid" "$a_buf"
 wait_for "[ \"\$(row_field $a_sid status)\" = stopped ]" 60 || fail AC16b "no 'stopped' after SessionStart"
@@ -29,9 +29,9 @@ composer_state() {
 }
 
 state=empty
-for q in "Create a file notes.txt containing the word alpha. Do nothing else." \
-         "Now read notes.txt back to me." \
-         "Append the word gamma to notes.txt."; do
+for q in "Say the word alpha. Answer in the terminal only: create no files and no artifacts." \
+         "Now say the word beta. Answer in the terminal only: create no files and no artifacts." \
+         "Now say the word gamma. Answer in the terminal only: create no files and no artifacts."; do
   pane_run "$a_buf" "$q"
   wait_for '[ "$(row_field "$a_sid" status)" = running ]' 60 || true
   wait_for '[ "$(row_field "$a_sid" status)" != running ]' 180 || fail AC16b "a turn never finished"

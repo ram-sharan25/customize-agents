@@ -111,6 +111,61 @@ ev '(progn (delete-other-windows) t)' >/dev/null; [ "$(ev '(length (window-list)
 [ "$(ev_with "(with-current-buffer \"@B@\" (list (key-binding (kbd \"C-x 2\")) (key-binding (kbd \"C-x 3\")) (key-binding (kbd \"C-x 1\"))))" B "$b1")" = "(split-window-below split-window-right delete-other-windows)" ] \
   || fail AC22 "the C-x 2/3/1 keys are not the window commands in a pane: $(ev_with "(with-current-buffer \"@B@\" (list (key-binding (kbd \"C-x 2\")) (key-binding (kbd \"C-x 3\")) (key-binding (kbd \"C-x 1\"))))" B "$b1")"
 
+# C-b s: the workspace search (agent-sessions CLAUDE.md, "Workspace search").
+# completing-read (the search without Consult) is stubbed to record the initial input and the candidates of
+# the search's table, then answer with INITIAL + $1 (nothing: empty RET).
+# The rows are the live workspaces by name, never terminals or repositories.
+search_pick() {
+  ev_with "(progn (switch-to-buffer \"@B@\")
+   (let (seen init extra)
+     (cl-letf* ((load-feature (symbol-function (quote require)))
+                (choose (lambda (coll initial)
+                          (let* ((all (all-completions initial coll))
+                                 (pick (and (not (string-empty-p \"@P@\"))
+                                            (seq-find (lambda (c) (string-prefix-p \"@P@\" (substring-no-properties c))) all))))
+                            (setq init initial seen (mapcar (function substring-no-properties) all))
+                            (when (not (string-empty-p \"@T@\"))
+                              (setq extra (mapcar (function substring-no-properties) (all-completions (concat initial \"@T@\") coll))))
+                            (concat initial (or pick \"@P@\")))))
+                ((symbol-function (quote require))
+                 (lambda (f &rest a) (unless (eq f (quote consult)) (apply load-feature f a))))
+                ((symbol-function (quote completing-read))
+                 (lambda (_p coll _pred _req initial &rest _)
+                   (funcall choose coll initial))))
+       (call-interactively (key-binding (kbd \"C-b s\"))))
+     (format \"%S\" (list init (or extra seen)))))" B "$b1" P "$1" T "${2:-}"
+}
+cws() { ev 'rsr/agent-workspace-current'; }
+ws_beta=$(ev '(plist-get (rsr/agent-workspace--by-name "beta") :id)')
+[ "$(cws)" = "$ws_alpha" ] || fail AC22 "not in alpha before C-b s"
+cands=$(search_pick "beta")
+echo "$cands" | grep -qF 'all › @workspace ' || fail AC22 "C-b s did not open at 'all › @workspace ': $cands"
+echo "$cands" | grep -q '"alpha' || fail AC22 "the workspace search lacks the workspace alpha: $cands"
+echo "$cands" | grep -q '"beta' || fail AC22 "the workspace search lacks the workspace beta: $cands"
+echo "$cands" | grep -q 'terminal ' && fail AC22 "the workspace search lists a terminal: $cands"
+echo "$cands" | grep -q 'group' && fail AC22 "the workspace search lists a group: $cands"
+echo "AC22: C-b s opens at all › @workspace and lists the live workspaces by name"
+[ "$(cws)" = "$ws_beta" ] || fail AC22 "RET on beta did not switch to it (current $(cws), beta $ws_beta)"
+echo "AC22: RET on a workspace row switched to it"
+search_pick "" >/dev/null
+[ "$(cws)" = "$ws_alpha" ] || fail AC22 "an empty RET did not go to the previous workspace (current $(cws), alpha $ws_alpha)"
+echo "AC22: an empty RET went back to the previous workspace"
+# the Create row is a candidate of the table once "gamma" is typed, and not for
+# an exact live name such as beta (the table, inside the open search)
+tg=$(search_pick "" gamma)
+echo "$tg" | grep -qF 'Create workspace “gamma”' || fail AC22 "typing gamma did not offer the Create workspace “gamma” candidate: $tg"
+tb=$(search_pick "" beta)
+echo "$tb" | grep -q 'Create workspace' && fail AC22 "typing the exact name beta offered a Create row: $tb"
+echo "AC22: typing gamma offers Create workspace “gamma”; the exact name beta offers none"
+before=$(keel_ids | wc -l | tr -d ' ')
+cands=$(search_pick "Create workspace “gamma”")
+echo "$cands" | grep -q 'gamma' && echo "$cands" | grep -q 'Create' && fail AC22 "an empty query already offered a Create row: $cands"
+ws_gamma=$(ev '(plist-get (rsr/agent-workspace--by-name "gamma") :id)')
+[ "$ws_gamma" != nil ] || fail AC22 "the Create workspace row made no workspace gamma"
+[ "$(cws)" = "$ws_gamma" ] || fail AC22 "the new workspace is not current (current $(cws), gamma $ws_gamma)"
+wait_for "[ \"\$(keel_ids | wc -l | tr -d ' ')\" -gt $before ]" 10 || fail AC22 "creating gamma opened no shell"
+echo "AC22: the Create workspace row made gamma, switched to it and opened a shell"
+ev '(rsr/agent-workspace-switch "alpha")' >/dev/null
 # search_cands KEY PICK-REGEXP: read the unified search at its prefilled line,
 # return the first row matching PICK-REGEXP (if any), and print the candidates.
 search_cands() {
@@ -123,12 +178,6 @@ search_cands() {
      (call-interactively (key-binding (kbd \"@K@\"))))
    (format \"%S\" seen))" B "$b1" K "$1" P "$2"
 }
-# C-b s: names offered are workspaces, not terminals or projects.
-cands=$(search_cands 'C-b s' 'NOMATCH-AT-ALL')
-echo "$cands" | grep -q 'alpha' || fail AC22 "the workspace switch lacks the workspace alpha: $cands"
-echo "$cands" | grep -q 'terminal ' && fail AC22 "the workspace switch lists a terminal: $cands"
-echo "$cands" | grep -q 'group' && fail AC22 "the workspace switch lists a group: $cands"
-echo "AC22: C-b s offers the live workspaces by name"
 
 # --- AC9: C-b f, from Magit's and Projectile's lists --------------------------
 [ "$(ev "(featurep 'projectile)")" = nil ] || fail AC22 "Projectile is loaded before the Projectile step"
