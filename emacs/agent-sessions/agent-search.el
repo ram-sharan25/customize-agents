@@ -26,7 +26,7 @@
 (defconst rsr/agent-search--filter-keys
   (append (mapcar (lambda (k) (cons (plist-get k :kind) (plist-get k :key)))
                   rsr/agent-attachments-kinds)
-          '((inbox . "b") (unread . "u") (here . ".") (workspace . "s"))))
+          '((inbox . "b") (unread . "u") (here . ".") (workspace . "s") (view . "v"))))
 
 (defconst rsr/agent-search--filter-descriptions
   '((worktree . "worktrees")
@@ -43,7 +43,8 @@
     (inbox . "items agents sent you")
     (unread . "unread inbox items")
     (here . "only this level, not inside it")
-    (workspace . "live workspaces"))
+    (workspace . "live workspaces")
+    (view . "working-view agents and shells"))
   "Short descriptions shown beside filter chips in `@' completion.")
 
 (defun rsr/agent-search--filter (word)
@@ -83,7 +84,8 @@ PIECES are (TYPE START END), offsets used by the structural editor."
 (cl-defstruct (rsr/agent-search--tree (:conc-name rsr/agent-search--tree-))
   (paths (make-hash-table :test #'equal)) (owners (make-hash-table :test #'equal))
   (children (make-hash-table :test #'equal)) (below (make-hash-table :test #'equal))
-  (labels (make-hash-table :test #'equal)) (scopes (make-hash-table :test #'equal)))
+  (labels (make-hash-table :test #'equal)) (scopes (make-hash-table :test #'equal))
+  view)
 (defvar rsr/agent-search--tree nil)
 
 (defun rsr/agent-search--build-tree ()
@@ -138,7 +140,8 @@ PIECES are (TYPE START END), offsets used by the structural editor."
 (defun rsr/agent-search--workspace-mode-p (input)
   "Non-nil when INPUT is at `all ›' with the `@workspace' filter."
   (and (null (rsr/agent-search--path input))
-       (memq 'workspace (rsr/agent-search--filters input))))
+       (memq 'workspace (rsr/agent-search--filters input))
+       (not (memq 'view (rsr/agent-search--filters input)))))
 
 (defun rsr/agent-search--candidate-suffix (ordinal)
   "Return an invisible suffix for duplicate candidate ORDINAL.
@@ -173,6 +176,120 @@ The characters survive property-free lookup without adding searchable digits."
       (dolist (entry entries)
         (put-text-property 0 (length (car entry)) 'rsr/agent-search-value (cdr entry) (car entry)))
       (cons index (mapcar #'car entries)))))
+
+;;;; Working view (`@view')
+
+(defun rsr/agent-search--view-agent (session)
+  "Return SESSION's provider, `agent' if unknown, or nil for a shell."
+  (or (unless (plist-get session :synthetic-terminal) (plist-get session :agent-type))
+      (and (plist-get session :agent-session-id) 'agent)))
+
+(defun rsr/agent-search--view-item (value)
+  "Return the dashboard item for working-view VALUE."
+  (plist-get value :view-item))
+
+(defun rsr/agent-search--view-display (s item buffers agent)
+  "Format candidate S and its affixes for ITEM, with on-screen BUFFERS."
+  (let* ((session (plist-get (plist-get item :entry) :session))
+         (status (plist-get session :status))
+         (current (memq (plist-get session :buffer) buffers))
+         (markers (rsr/agent-sessions--workspace-markers
+                   (list :current current :attention (rsr/agent-sessions--attention-p status)
+                         :unread (plist-get item :unread)) 'face))
+         (face (rsr/agent-sessions--face-for status))
+         (row-face (if (eq face 'default) (and current 'rsr/agent-session-on-screen) face))
+         (icon (rsr/agent-sessions--icon (or agent 'terminal) nil 'face))
+         (prefix (concat (propertize (concat (rsr/agent-sessions--status-glyph status) " ")
+                                     'face (rsr/agent-sessions--status-face status))
+                         (if (string-empty-p icon)
+                             (concat (upcase (truncate-string-to-width (format "%s" (or agent "T")) 1)) " ")
+                           (string-pad icon 2))))
+         (suffix (concat (when agent (propertize (format "  %s" agent) 'face 'rsr/agent-session-agent))
+                         (when (eq status 'not-running) (propertize "  stopped" 'face 'shadow))
+                         (when (car markers)
+                           (propertize (concat "  " (car markers)) 'face 'rsr/agent-session-on-screen-glyph))
+                         (cdr markers))))
+    (when row-face
+      (setq s (rsr/agent-sessions--dress s row-face 'face)
+            prefix (rsr/agent-sessions--dress prefix row-face 'face)
+            suffix (rsr/agent-sessions--dress suffix row-face 'face)))
+    ;; Leave a gutter for the selection face on highlighted rows.
+    (list s (concat " " prefix) suffix)))
+
+(defun rsr/agent-search--view-choice (item paths buffers folder-icon)
+  "Build ITEM's candidate and value using PATHS and dashboard decoration."
+  (let* ((ws (plist-get item :workspace))
+         (name (plist-get ws :name))
+         (folder (plist-get item :folder))
+         (folder-id (plist-get item :folder-id))
+         (parent (if folder-id (rsr/agent-attachments--owner 'folder folder-id)
+                   (rsr/agent-attachments--owner 'workspace (plist-get ws :id))))
+         (parent-path (gethash parent paths))
+         (session (plist-get (plist-get item :entry) :session))
+         (path (cl-loop for key in (rsr/agent-sessions--member-keys session)
+                        for p = (gethash (rsr/agent-attachments--owner 'session key) paths)
+                        when (and p (equal parent-path (butlast p))) return p))
+         (agent (rsr/agent-search--view-agent session))
+         (hidden (format "  %s  %s" (if folder (concat name " › " folder) name) (or agent "terminal")))
+         (label (concat (rsr/agent-sessions--picker-item-title item) (propertize hidden 'invisible t))))
+    (pcase-let ((`(,s ,prefix ,suffix) (rsr/agent-search--view-display label item buffers agent)))
+      (cons s (list :view-item item :kind (if agent 'agent 'terminal)
+                    :group (if folder (concat name " › " folder-icon folder) name)
+                    :path path :parent-path parent-path :affix (list prefix suffix))))))
+
+(defun rsr/agent-search--prepare-view ()
+  "Populate this search's (INDEX . CANDIDATES) of working-view rows once."
+  (unless (rsr/agent-search--tree-view rsr/agent-search--tree)
+    (let* ((paths (rsr/agent-search--tree-paths rsr/agent-search--tree))
+           (buffers (rsr/agent-sessions--on-screen-buffers))
+           (folder-icon (rsr/agent-sessions--icon 'folder nil 'face))
+           (items (if rsr/agent-search--entries-snapshot
+                      (rsr/agent-sessions--working-view-entries rsr/agent-attachments--entries)
+                    (rsr/agent-sessions--working-view-entries)))
+           (choices (mapcar (lambda (item) (rsr/agent-search--view-choice item paths buffers folder-icon)) items)))
+      (pcase-let ((`(,index . ,entries)
+                   (rsr/agent-sessions--picker-index choices #'downcase #'rsr/agent-search--candidate-suffix)))
+        (dolist (entry entries)
+          (put-text-property 0 (length (car entry)) 'rsr/agent-search-value (cdr entry) (car entry)))
+        (setf (rsr/agent-search--tree-view rsr/agent-search--tree) (cons index (mapcar #'car entries)))))))
+
+(defun rsr/agent-search--view-filter (scope filters)
+  "Return a predicate for working-view rows in SCOPE with FILTERS."
+  (let* ((owner (rsr/agent-search--scope-owner scope))
+         (path (gethash owner (rsr/agent-search--tree-paths rsr/agent-search--tree)))
+         (kinds (rsr/agent-search--attachment-kinds filters))
+         (kinds (if (and (not owner) (memq 'workspace filters)) (cons 'workspace kinds) kinds)))
+    (lambda (v)
+      (let* ((parent (plist-get v :parent-path))
+             (session (plist-get v :path)))
+        (and (not (memq 'inbox filters))
+             (or (not kinds) (memq (plist-get v :kind) kinds))
+             (or (not (memq 'unread filters)) (> (plist-get (rsr/agent-search--view-item v) :unread) 0))
+             (or (not (memq 'here filters)) (equal path parent) (equal path session))
+             (or (not owner) (and path (equal path session))
+                 (and path (equal path (seq-take parent (length path))))))))))
+
+(defun rsr/agent-search--view-rows (scope filters)
+  (let ((matches (rsr/agent-search--view-filter scope filters)))
+    (seq-filter (lambda (s) (funcall matches (rsr/agent-search--value s)))
+                (cdr (rsr/agent-search--tree-view rsr/agent-search--tree)))))
+
+(defun rsr/agent-search--view-jump (item)
+  "Show ITEM's pane alone, without restoring its workspace or split set."
+  (let* ((entry (plist-get item :entry))
+         (buf (plist-get (plist-get entry :session) :buffer)))
+    (cond ((plist-get entry :lost) (message "Not running: R restarts it, k removes it"))
+          ((buffer-live-p buf)
+           (let ((display-buffer-overriding-action '(rsr/agent-sessions--display-buffer-here)))
+             (rsr/agent-sessions--show-terminal buf nil t)))
+          (t (message "No live terminal.")))))
+
+(defun rsr/agent-search--view-live-p (value)
+  (let ((entry (plist-get (rsr/agent-search--view-item value) :entry)))
+    (and (not (plist-get entry :lost))
+         (buffer-live-p (plist-get (plist-get entry :session) :buffer)))))
+
+;;;; Attachment scopes
 
 (defun rsr/agent-search--build-scope (owner)
   "Collect and index one level. At all, deduplicate derived rows per workspace."
@@ -253,7 +370,7 @@ The characters survive property-free lookup without adding searchable digits."
     (when (or owner (not path)) (gethash owner (rsr/agent-search--tree-scopes rsr/agent-search--tree)))))
 
 (defun rsr/agent-search--attachment-kinds (filters)
-  (seq-remove (lambda (f) (memq f '(workspace here unread inbox))) filters))
+  (seq-remove (lambda (f) (memq f '(workspace view here unread inbox))) filters))
 
 (defun rsr/agent-search--workspace-matches-p (filters unread)
   (and (memq 'workspace filters) (not (memq 'inbox filters))
@@ -310,13 +427,14 @@ NAVIGATION keeps Go to rows in ordinary search, but not in projections."
     (when-let ((scope (rsr/agent-search--cached-scope (rsr/agent-search--path input))))
       (let ((filters (rsr/agent-search--filters input))
             (rows (rsr/agent-search--scope-candidates scope)))
-        (if (not filters) rows
-          (append (when (rsr/agent-search--workspace-mode-p input)
-                    (rsr/agent-search--workspace-scope scope)
-                    (seq-filter (lambda (s) (rsr/agent-search--matches (rsr/agent-search--value s) filters nil))
-                                (rsr/agent-search--scope-workspaces scope)))
-                  (when-let ((pred (rsr/agent-search--scope-filter scope filters t)))
-                    (seq-filter pred rows))))))))
+        (cond ((memq 'view filters) (rsr/agent-search--view-rows scope filters))
+              ((not filters) rows)
+              (t (append (when (rsr/agent-search--workspace-mode-p input)
+                           (rsr/agent-search--workspace-scope scope)
+                           (seq-filter (lambda (s) (rsr/agent-search--matches (rsr/agent-search--value s) filters nil))
+                                       (rsr/agent-search--scope-workspaces scope)))
+                         (when-let ((pred (rsr/agent-search--scope-filter scope filters t)))
+                           (seq-filter pred rows)))))))))
 
 (defun rsr/agent-search--create-name (label)
   "Return the workspace name from `Create workspace “NAME”' LABEL, or nil."
@@ -412,12 +530,16 @@ NAVIGATION keeps Go to rows in ordinary search, but not in projections."
              thereis (let* ((field (substring candidate end)) (i (rsr/agent-search--parse prefix))
                             (scope (rsr/agent-search--cached-scope (rsr/agent-search--path i)))
                             (ws-mode (rsr/agent-search--workspace-mode-p i))
+                            (filters (rsr/agent-search--filters i))
                             (entry (and scope
-                                        (or (and ws-mode
-                                                 (rsr/agent-search--workspace-scope scope)
-                                                 (gethash (downcase field)
-                                                          (rsr/agent-search--scope-workspace-index scope)))
-                                            (gethash (downcase field) (rsr/agent-search--scope-index scope)))))
+                                        (if (memq 'view filters)
+                                            (when-let ((index (car (rsr/agent-search--tree-view rsr/agent-search--tree))))
+                                              (gethash (downcase field) index))
+                                          (or (and ws-mode
+                                                   (rsr/agent-search--workspace-scope scope)
+                                                   (gethash (downcase field)
+                                                            (rsr/agent-search--scope-workspace-index scope)))
+                                              (gethash (downcase field) (rsr/agent-search--scope-index scope))))))
                             (chip (car (member field (rsr/agent-search--chips i))))
                             (create-name (and ws-mode scope (not entry) (not chip)
                                               (rsr/agent-search--create-name field)))
@@ -432,8 +554,9 @@ NAVIGATION keeps Go to rows in ordinary search, but not in projections."
                        (and v (or (not pred) (funcall pred (or (car entry) chip create)))
                             (or (plist-get v :chip) (plist-get v :level) (plist-get v :workspace)
                                 (plist-get v :create-workspace)
-                                (rsr/agent-search--matches v (rsr/agent-search--filters i)
-                                                           (rsr/agent-search--scope-owner scope))) v)))))
+                                (if (rsr/agent-search--view-item v)
+                                    (funcall (rsr/agent-search--view-filter scope filters) v)
+                                  (rsr/agent-search--matches v filters (rsr/agent-search--scope-owner scope)))) v)))))
 
 (defun rsr/agent-search--lookup (candidate &optional _ input &rest _ignored)
   "Resolve a property-free Consult selection, or reset the preview."
@@ -457,6 +580,7 @@ NAVIGATION keeps Go to rows in ordinary search, but not in projections."
     (let ((v (rsr/agent-search--value s)))
       (cond ((plist-get v :create-workspace) "New")
             ((plist-get v :workspace) "Live workspaces")
+            ((rsr/agent-search--view-item v) (plist-get v :group))
             ((plist-get v :level) "Go to")
             ((plist-get v :chip) "Filters")
             (t (rsr/agent-attachments--group-title (rsr/agent-attachments--group-kind v)))))))
@@ -467,13 +591,15 @@ NAVIGATION keeps Go to rows in ordinary search, but not in projections."
   "Input parsed by the completion table for non-Consult filter rows.")
 
 (defun rsr/agent-search--project-count (scope filters)
-  "Count attachments and workspaces that FILTERS would leave in SCOPE."
-  (+ (if-let ((pred (rsr/agent-search--scope-filter scope filters)))
-         (cl-count-if pred (rsr/agent-search--scope-candidates scope)) 0)
-     (if-let ((facts (and (memq 'workspace filters) (rsr/agent-search--scope-workspace-facts scope))))
-         (cl-loop for unread being the hash-values of facts
-                  count (rsr/agent-search--workspace-matches-p filters unread))
-       0)))
+  "Count rows that FILTERS would leave in SCOPE."
+  (if (memq 'view filters)
+      (length (rsr/agent-search--view-rows scope filters))
+    (+ (if-let ((pred (rsr/agent-search--scope-filter scope filters)))
+           (cl-count-if pred (rsr/agent-search--scope-candidates scope)) 0)
+       (if-let ((facts (and (memq 'workspace filters) (rsr/agent-search--scope-workspace-facts scope))))
+           (cl-loop for unread being the hash-values of facts
+                    count (rsr/agent-search--workspace-matches-p filters unread))
+         0))))
 
 (defun rsr/agent-search--filter-counts (scope settled)
   "Return projected counts for each chip, cached by SCOPE and SETTLED set."
@@ -518,6 +644,7 @@ NAVIGATION keeps Go to rows in ordinary search, but not in projections."
                               ((plist-get v :workspace)
                                (list (cdr (rsr/agent-workspace--picker-affix
                                            s (plist-get v :workspace) (plist-get v :summary)))))
+                              ((rsr/agent-search--view-item v) (list (plist-get v :affix)))
                               ((plist-get v :level)
                                (list (list "→ " (propertize (format "  %s · %d" (plist-get v :type)
                                                                     (plist-get v :count)) 'face 'shadow))))
@@ -635,8 +762,15 @@ NAVIGATION keeps Go to rows in ordinary search, but not in projections."
 
 (defun rsr/agent-search--tab ()
   (interactive)
-  (let ((v (rsr/agent-search--selected)))
-    (cond ((or (plist-get v :level) (plist-get v :workspace) (plist-get v :chip))
+  (let* ((input (rsr/agent-search--input))
+         (v (rsr/agent-search--selected))
+         (level (and (memq 'view (rsr/agent-search--filters input))
+                     (not (string-prefix-p "@" (rsr/agent-search--field input)))
+                     (rsr/agent-search--slash-target input v))))
+    (cond (level (rsr/agent-search--enter level))
+          ((or (plist-get v :level) (plist-get v :workspace) (plist-get v :chip)
+               (and (rsr/agent-search--view-item v) (plist-get v :path)
+                    (not (equal (plist-get v :path) (rsr/agent-search--path input)))))
            (rsr/agent-search--enter v))
           ;; Leave attachment queries intact; raw completion inserts hidden text.
           ((and (not v) (not (bound-and-true-p vertico--input))) (minibuffer-complete)))))
@@ -653,7 +787,9 @@ NAVIGATION keeps Go to rows in ordinary search, but not in projections."
   (let ((field (rsr/agent-search--field input)))
     (if (string-empty-p field)
         (let ((v (or selected (rsr/agent-search--selected))))
-          (and (or (plist-get v :level) (plist-get v :workspace)) v))
+          (and (or (plist-get v :level) (plist-get v :workspace)
+                   (and (rsr/agent-search--view-item v) (plist-get v :path)
+                        (not (equal (plist-get v :path) (rsr/agent-search--path input))))) v))
       (when-let* ((scope (rsr/agent-search--cached-scope (rsr/agent-search--path input)))
                   (levels (rsr/agent-search--scope-levels scope)))
         (if (rsr/agent-search--workspace-mode-p input)
@@ -949,11 +1085,19 @@ prompt as showing only the first `rsr/agent-search--file-limit' entries."
                             (and (stringp s) (eq 'agent-attachment (car (rsr/agent-search--embark (car result) s))))))
                         (cdr result))))))
 
+(defun rsr/agent-search--prepare-scope (input)
+  "Collect the scope and any working-view rows needed for INPUT."
+  (let ((scope (rsr/agent-search--scope (rsr/agent-search--path input))))
+    (when (and scope (or (memq 'view (rsr/agent-search--filters input))
+                        (string-prefix-p "@" (rsr/agent-search--field input))))
+      (rsr/agent-search--prepare-view))
+    scope))
+
 (defun rsr/agent-search--paint (&rest _)
   (let ((base (minibuffer-prompt-end)) (input (rsr/agent-search--input)))
     ;; Scope transitions (including pasted breadcrumbs), not matchers or
     ;; previews, are the only time we need to visit the store.
-    (rsr/agent-search--scope (rsr/agent-search--path input))
+    (rsr/agent-search--prepare-scope input)
     (remove-overlays base (point-max) 'rsr/agent-search-face t)
     (pcase-dolist (`(,kind ,start ,end) (rsr/agent-search--pieces input))
       (let ((ov (make-overlay (+ base start) (+ base end))))
@@ -966,10 +1110,11 @@ prompt as showing only the first `rsr/agent-search--file-limit' entries."
          (total (cond ((string-prefix-p "@" (rsr/agent-search--field i))
                        (length (rsr/agent-search--chips i)))
                       ((not scope) 0)
+                      ((memq 'view (rsr/agent-search--filters i))
+                       (length (rsr/agent-search--view-rows scope nil)))
                       ((rsr/agent-search--workspace-mode-p i)
                        (rsr/agent-search--workspace-scope scope)
-                       (let ((extra (seq-remove (lambda (f) (memq f '(workspace here unread inbox)))
-                                                (rsr/agent-search--filters i))))
+                       (let ((extra (rsr/agent-search--attachment-kinds (rsr/agent-search--filters i))))
                          (+ (length (rsr/agent-search--scope-workspaces scope))
                             (if (rsr/agent-search--create-candidate i (rsr/agent-search--field i)) 1 0)
                             (if extra
@@ -1007,7 +1152,7 @@ prompt as showing only the first `rsr/agent-search--file-limit' entries."
           (cons create rest))))))
 
 (defconst rsr/agent-search--kind-key-order
-  '(plan codebase worktree agent terminal agenda note issue pr file other inbox unread here workspace)
+  '(plan codebase worktree agent terminal agenda note issue pr file other inbox unread here workspace view)
   "Display order of the `C-c k' legend.")
 
 (defun rsr/agent-search--hint-item (key desc)
@@ -1214,6 +1359,17 @@ ROWS is nil in the normal resizing minibuffer."
                        ('session (when (plist-get row :jump)
                                    (rsr/agent-search--hint-item "RET" "open"))))))
          (rsr/agent-search--common-hint-parts input scope)))
+       ((rsr/agent-search--view-item row)
+        (append
+         (delq nil
+               (list (when (rsr/agent-search--view-live-p row)
+                       (rsr/agent-search--hint-item "RET" "jump"))
+                     (when (and (rsr/agent-search--view-live-p row)
+                                rsr/agent-sessions-picker-preview (featurep 'consult))
+                       (rsr/agent-search--hint-item "M-." "preview"))
+                     (when (and (string-empty-p field) (rsr/agent-search--slash-target input row))
+                       (rsr/agent-search--hint-alt "TAB" "/" "go in"))))
+         (rsr/agent-search--common-hint-parts input scope)))
        ((plist-get row :target)
         (let ((caps (and rsr/agent-search--affixes (cdr (gethash row rsr/agent-search--affixes)))))
           (append
@@ -1305,14 +1461,16 @@ ROWS is nil in the normal resizing minibuffer."
   (let* ((screens (make-hash-table :test #'eql))
          (state (rsr/agent-sessions--preview-state
                  (lambda (target)
-                   (if-let ((ws (plist-get target :workspace)))
-                       (rsr/agent-workspace--preview ws screens)
-                     (rsr/agent-attachments--preview target))))))
+                   (cond ((rsr/agent-search--view-item target)
+                          (rsr/agent-sessions--picker-item-preview (rsr/agent-search--view-item target)))
+                         ((plist-get target :workspace)
+                          (rsr/agent-workspace--preview (plist-get target :workspace) screens))
+                         (t (rsr/agent-attachments--preview target)))))))
     (lambda (action value)
       ;; `no-row' is non-nil to Consult (so it resets a previous preview).
       (funcall state action
                (and (listp value)
-                    (or (and (plist-get value :workspace) value)
+                    (or (and (or (plist-get value :workspace) (rsr/agent-search--view-live-p value)) value)
                         (plist-get value :jump)
                         (and (plist-get value :target) value)))))))
 
@@ -1325,7 +1483,7 @@ ROWS is nil in the normal resizing minibuffer."
       (vertico--goto index))))
 
 (defun rsr/agent-search--read-prompt (line resume)
-  (rsr/agent-search--scope (rsr/agent-search--path (rsr/agent-search--parse line)))
+  (rsr/agent-search--prepare-scope (rsr/agent-search--parse line))
   (catch 'rsr/agent-search--find-file
     (minibuffer-with-setup-hook
         (:append (lambda () (rsr/agent-search--setup) (when resume (rsr/agent-search--restore resume))))
@@ -1337,7 +1495,8 @@ ROWS is nil in the normal resizing minibuffer."
                                            (list :keys (cons "M-." (ensure-list
                                                                     (bound-and-true-p consult-preview-key)))
                                                  :predicate (lambda (cand)
-                                                              (if (and (consp cand) (plist-get cand :workspace))
+                                                              (if (and (consp cand) (or (plist-get cand :workspace)
+                                                                                        (rsr/agent-search--view-item cand)))
                                                                   "M-."
                                                                 (bound-and-true-p consult-preview-key)))))
                          :state (and rsr/agent-sessions-picker-preview (rsr/agent-search--preview-state)))
@@ -1370,7 +1529,7 @@ ROWS is nil in the normal resizing minibuffer."
            (line-given (stringp start))
            (owner (if line-given nil (or start (rsr/agent-attachments--level))))
            (line (if line-given start (rsr/agent-search--line owner filters)))
-           (scope (rsr/agent-search--scope (rsr/agent-search--path (rsr/agent-search--parse line))))
+           (scope (rsr/agent-search--prepare-scope (rsr/agent-search--parse line)))
            (sole (when (and open-sole filters (not (memq 'inbox filters)) scope)
                    (let ((matches (cl-loop for s in (rsr/agent-search--scope-candidates scope)
                                            for v = (rsr/agent-search--value s)
@@ -1408,6 +1567,7 @@ C-c f finds a file in the selected folder attachment."
         (cond (rsr/agent-search--attach (rsr/agent-attachments-attach-here rsr/agent-search--attach))
               ((not (consp v)) nil)
               ((plist-get v :file) (rsr/agent-search--visit-file (plist-get v :file)))
+              ((rsr/agent-search--view-item v) (rsr/agent-search--view-jump (rsr/agent-search--view-item v)))
               ((plist-get v :workspace)
                (rsr/agent-workspace--switch-to (plist-get (plist-get v :workspace) :id)))
               ((plist-get v :create-workspace)

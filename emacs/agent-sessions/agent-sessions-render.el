@@ -702,15 +702,16 @@ folder (sessions in no folder) gets no heading and is skipped when empty."
                           working-ids))
                   nodes))))
 
-(defun rsr/agent-sessions--picker-entries (&optional working-p live-only)
-  "Return session items in dashboard order.
+(cl-defun rsr/agent-sessions--picker-entries
+    (&optional working-p live-only (entries 'live))
+  "Return session items in dashboard order, optionally from ENTRIES.
 When WORKING-P is non-nil, limit to workspaces in the working view.
 When LIVE-ONLY is non-nil, omit not-running (`:lost') entries.
-Each item is a plist (:entry ENTRY :workspace WS :folder FOLDER :unread N)."
+Each item has an :entry, :workspace, :folder, :folder-id and :unread count."
   (rsr/agent-sessions--with-file-memo
     (rsr/agent-sessions--sync-db-caches)
     (let ((rsr/agent-sessions--unread-table (rsr/agent-attachments--unread-table))
-          (raw (rsr/agent-sessions--live-entries))
+          (raw (if (eq entries 'live) (rsr/agent-sessions--live-entries) entries))
           items)
       (when live-only
         (setq raw (seq-filter
@@ -738,13 +739,14 @@ Each item is a plist (:entry ENTRY :workspace WS :folder FOLDER :unread N)."
                   (push (list :entry entry
                               :workspace ws
                               :folder (and fid (plist-get folder :name))
+                              :folder-id fid
                               :unread unread)
                         items))))))))))
 
-(defun rsr/agent-sessions--working-view-entries ()
-  "Return working-view session items in dashboard order.
-Each item is a plist (:entry ENTRY :workspace WS :folder FOLDER :unread N)."
-  (rsr/agent-sessions--picker-entries t))
+(cl-defun rsr/agent-sessions--working-view-entries (&optional (entries 'live))
+  "Return working-view items in dashboard order, optionally from ENTRIES.
+See `rsr/agent-sessions--picker-entries' for the item format."
+  (rsr/agent-sessions--picker-entries t nil entries))
 
 (defun rsr/agent-sessions--refresh ()
   (interactive)
