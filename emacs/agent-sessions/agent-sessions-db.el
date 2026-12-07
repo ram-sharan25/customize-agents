@@ -1338,16 +1338,6 @@ reason — an Emacs with no agent sessions has nothing to date."
     (rsr/agent-sessions--meta-set rsr/agent-sessions--db
                                  "last_seen" (rsr/agent-sessions--now))))
 
-;; Re-run the schema against an already-open handle, so *loading* this file
-;; picks up a schema addition.  `--db' migrates only when it opens the file,
-;; and the handle is cached for the life of the Emacs — so without this the
-;; documented way to develop this package (reload into the running server)
-;; leaves the new code querying a table the old connection never created,
-;; which is a flood of "no such table" rather than a clean failure.  Every
-;; statement is `IF NOT EXISTS', so re-running them costs nothing.  It is the
-;; same install as opening, so a reload into an Emacs still on schema 3
-;; backs up and changes over exactly as a restart would.  It comes after
-;; everything the install calls, which a first load has not defined before.
 (defun rsr/agent-sessions--db-drop-caches ()
   "Drop loaded caches that another connection's commits can make stale."
   (if (fboundp 'rsr/agent-sessions--folders-invalidate)
@@ -1373,6 +1363,16 @@ reason — an Emacs with no agent sessions has nothing to date."
       (rsr/agent-sessions--db-drop-caches))
     (setq rsr/agent-sessions--db-data-version (cons db version))))
 
+;; Re-run the schema against an already-open handle, so *loading* this file
+;; picks up a schema addition.  `--db' migrates only when it opens the file,
+;; and the handle is cached for the life of the Emacs — so without this the
+;; documented way to develop this package (reload into the running server)
+;; leaves the new code querying a table the old connection never created,
+;; which is a flood of "no such table" rather than a clean failure.  Every
+;; statement is `IF NOT EXISTS', so re-running them costs nothing.  It is the
+;; same install as opening, so a reload into an Emacs still on schema 3
+;; backs up and changes over exactly as a restart would.  It comes after
+;; everything the install calls, which a first load has not defined before.
 (defun rsr/agent-sessions--db-reload ()
   "Bring the open handle up to date, after this file is loaded again.
 A failure closes it, as a failed open keeps none; and a reload is the user
