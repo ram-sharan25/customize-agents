@@ -3794,29 +3794,35 @@ Returns (TRUENAME-COUNT HEAD-COUNT CONFIG-COUNT)."
       (sleep-for 0.005))))
 
 (defmacro rsr/agent-hook-test--with-fake-clock (advance-sym scheduled-sym &rest body)
-  "Run BODY with `run-at-time' driven by a deterministic millisecond clock.
+  "Run BODY with hook-redraw `run-at-time' driven by a millisecond clock.
 ADVANCE-SYM is bound to a function (DELTA-MS) that advances the clock by
 DELTA-MS milliseconds and fires due live timers in `timer-list'.
 When SCHEDULED-SYM is non-nil, it is bound to the list of scheduled
-timer plists (newest first)."
+timer plists (newest first).  Calls to `run-at-time' for functions other
+than `rsr/agent-sessions--flush-hook-refresh' pass through to the real
+`run-at-time'."
   (declare (indent 2) (debug t))
   (let ((now (cl-gensym "now-"))
-        (queue (cl-gensym "queue-")))
+        (queue (cl-gensym "queue-"))
+        (orig (cl-gensym "orig-")))
     `(let ((,now 0)
            (,queue nil)
+           (,orig (symbol-function 'run-at-time))
            (timer-list nil)
            ,@(when scheduled-sym `((,scheduled-sym nil))))
        (cl-letf (((symbol-function 'run-at-time)
-                  (lambda (delay _repeat fn &rest args)
-                    (let* ((tm (timer-create))
-                           (fire-ms (+ ,now (round (* 1000 delay))))
-                           (entry (list :delay delay :fire-ms fire-ms
-                                        :fn fn :args args :timer tm)))
-                      (timer-set-function tm fn args)
-                      (push tm timer-list)
-                      (push entry ,queue)
-                      ,@(when scheduled-sym `((push entry ,scheduled-sym)))
-                      tm))))
+                  (lambda (delay repeat fn &rest args)
+                    (if (eq fn #'rsr/agent-sessions--flush-hook-refresh)
+                        (let* ((tm (timer-create))
+                               (fire-ms (+ ,now (round (* 1000 delay))))
+                               (entry (list :delay delay :fire-ms fire-ms
+                                            :fn fn :args args :timer tm)))
+                          (timer-set-function tm fn args)
+                          (push tm timer-list)
+                          (push entry ,queue)
+                          ,@(when scheduled-sym `((push entry ,scheduled-sym)))
+                          tm)
+                      (apply ,orig delay repeat fn args)))))
          (let ((,advance-sym
                 (lambda (delta-ms)
                   (let ((target (+ ,now delta-ms)))
@@ -4110,25 +4116,26 @@ timer plists (newest first)."
           first second)
       (cl-letf (((symbol-function 'rsr/agent-sessions--refresh-if-visible)
                  (lambda (&rest _) (cl-incf refreshes))))
-        (let ((rsr/agent-sessions-hook-refresh-delay 10))
-          (rsr/agent-hook-test--notify-event "missing" "PreToolUse")
-          (setq first rsr/agent-sessions--hook-refresh-timer)
-          (should (timerp first))
-          (should (memq first timer-list))
-          ;; Cancel from outside (e.g. `list-timers' or `cancel-function-timers'):
-          ;; the cancelled object is still `timerp', only no longer in `timer-list'.
-          (cancel-timer first)
-          (should (timerp first))
-          (should-not (memq first timer-list)))
-        (let ((rsr/agent-sessions-hook-refresh-delay 0))
-          (rsr/agent-hook-test--notify-event "missing" "PostToolUse")
-          (setq second rsr/agent-sessions--hook-refresh-timer)
-          (should (timerp second))
-          (should-not (eq second first))
-          (should (memq second timer-list))
-          (rsr/agent-hook-test--flush-timer)
-          (should (= 1 refreshes))
-          (should-not rsr/agent-sessions--hook-refresh-timer))))))
+        (rsr/agent-hook-test--with-fake-clock advance nil
+          (let ((rsr/agent-sessions-hook-refresh-delay 10))
+            (rsr/agent-hook-test--notify-event "missing" "PreToolUse")
+            (setq first rsr/agent-sessions--hook-refresh-timer)
+            (should (timerp first))
+            (should (memq first timer-list))
+            ;; Cancel from outside (e.g. `list-timers' or `cancel-function-timers'):
+            ;; the cancelled object is still `timerp', only no longer in `timer-list'.
+            (cancel-timer first)
+            (should (timerp first))
+            (should-not (memq first timer-list)))
+          (let ((rsr/agent-sessions-hook-refresh-delay 0))
+            (rsr/agent-hook-test--notify-event "missing" "PostToolUse")
+            (setq second rsr/agent-sessions--hook-refresh-timer)
+            (should (timerp second))
+            (should-not (eq second first))
+            (should (memq second timer-list))
+            (funcall advance 0)
+            (should (= 1 refreshes))
+            (should-not rsr/agent-sessions--hook-refresh-timer)))))))
 
 (ert-deftest rsr/agent-hook-flush-surfaces-error-and-redraws-other-buffer ()
   "An error redrawing one dashboard buffer is surfaced and does not skip the other."
