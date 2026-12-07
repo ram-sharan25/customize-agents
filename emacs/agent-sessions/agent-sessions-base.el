@@ -1012,12 +1012,13 @@ when `rsr/agent-sessions--schedule-hook-refresh' is available."
 
 (defun rsr/agent-sessions--refresh-if-visible (&optional skip)
   "Refresh every open dashboard buffer other than SKIP.
-Cancels any pending deferred hook redraw.  A failure in one buffer is
-reported via `message' so the other dashboard buffer still redraws."
+Cancels any pending deferred hook redraw.  When `debug-on-error' is nil,
+a failure in one buffer is reported via `message' so the other dashboard
+buffer still redraws."
   (rsr/agent-sessions--cancel-hook-refresh)
   (dolist (buf (rsr/agent-sessions--dashboard-buffers))
     (unless (eq buf skip)
-      (condition-case err
+      (condition-case-unless-debug err
           (with-current-buffer buf
             (rsr/agent-sessions--refresh))
         (error

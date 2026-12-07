@@ -4155,8 +4155,9 @@ timer plists (newest first)."
                               (error "boom")
                             (cl-incf working-redraws)))))
               (rsr/agent-hook-test--with-fake-clock advance nil
-                (rsr/agent-hook-test--notify-event "missing" "PreToolUse")
-                (funcall advance 50)
+                (let ((debug-on-error nil))
+                  (rsr/agent-hook-test--notify-event "missing" "PreToolUse")
+                  (funcall advance 50))
                 (should-not rsr/agent-sessions--hook-refresh-timer)
                 (should (= 1 working-redraws))
                 (should (seq-find (lambda (m)
