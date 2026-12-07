@@ -347,13 +347,9 @@ and navigation reads that. Any future consumer of "what state is this row in"
 belongs on that list, not on a second lookup.
 
 **Row order must not depend on anything that changes while a session runs.**
-Hook events coalesce redraws through a short wall-clock timer
-(`rsr/agent-sessions-hook-refresh-delay`), so a burst of events (such as a
-tool call's `PreToolUse` and `PostToolUse`) shares one redraw rather than
-re-rendering on every single event; rapid turns still redraw many times a
-minute, so ordering by `:updated-at` made two concurrently busy sessions swap
-places under the cursor — the row you were aiming at moved out from under
-point. The default order therefore
+The dashboard re-renders frequently as sessions report hook events, so ordering
+by `:updated-at` made two concurrently busy sessions swap places repeatedly —
+the row you were aiming at moved out from under point. The default order therefore
 uses only keys that never change: buffer creation time, then buffer name as a
 deterministic final tie-break (hash iteration order must never leak into the
 layout), so a row never moves on its own. `S`
@@ -511,18 +507,24 @@ the outer table, so never wrap a long or waiting operation in `with-file-memo`.
 
 **Hook events coalesce redraws, not side effects.** `rsr/agent-hook-notify`
 still updates status, attention notifications, mail delivery, keel state, and
-the session log synchronously on each hook, and schedules one wall-clock
-`run-at-time` timer (`rsr/agent-sessions--schedule-hook-refresh`, capped at
+the session log synchronously on each hook, and throttles redraws from the first
+pending event with one wall-clock `run-at-time` timer
+(`rsr/agent-sessions--schedule-hook-refresh`, delay
 `rsr/agent-sessions-hook-refresh-delay`, default 0.05 s) rather than calling
 `rsr/agent-sessions--refresh-if-visible` synchronously. A wall-clock timer is
 used rather than an idle timer so typing or continuous events cannot starve
-redraws, and events arriving while one is pending share it so a steady stream
-still redraws at most once per delay after its first pending event. Interactive
-commands and keys still redraw synchronously via `--refresh-if-visible` and
-`--refresh-all` (keeping `--goto-terminal-row` and test callers unchanged), and
-those synchronous paths — as well as module reloads — cancel any pending hook
-timer. The timer passes `#'rsr/agent-sessions--flush-hook-refresh` directly, not
-a lambda over dynamic variables.
+redraws. Events arriving while a timer is live in `timer-list` (checked via
+`rsr/agent-sessions--hook-refresh-pending-p` rather than `timerp` alone, so an
+externally cancelled timer does not freeze later redraws) share it; a burst
+longer than the delay yields more than one redraw, at most once per delay.
+Interactive commands and keys still redraw synchronously via
+`--refresh-if-visible` and `--refresh-all` (keeping `--goto-terminal-row` and
+test callers unchanged), cancelling any pending hook timer; `--refresh-if-visible`
+also catches and `message`s errors per dashboard buffer so one failure does not
+skip the other. Module reloads cancel any live timer from the previous code and
+reschedule it (`rsr/agent-sessions--reload-hook-refresh`) so a pending redraw is
+not dropped. The timer passes `#'rsr/agent-sessions--flush-hook-refresh`
+directly, not a lambda over dynamic variables.
 
 **Back to the last agent: `C-c i l`, because `previous-buffer` can't see agents.**
 `previous-buffer` walks every buffer, shells and files included.
