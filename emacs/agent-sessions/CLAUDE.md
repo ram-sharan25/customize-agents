@@ -496,6 +496,15 @@ repo-info / transcript-uuid caches. The tension is freshness vs. speed: the
 internal refresh trusts the caches; only `g` re-reads git from disk. Keep new
 per-refresh work off the git path.
 
+Within a single call, `rsr/agent-sessions--with-file-memo` also memoizes
+`--canonical-path`, `--head-branch`, and `--recorded-repo-name` in
+`rsr/agent-sessions--file-memo`, dynamically `let`-bound per call (for
+`--refresh`, `--refresh-all`, `--picker-entries`, and search snapshot/scope
+builds) so nothing persists across calls, reloads, or tests. This is only sound
+because nothing inside a binder waits for process output, sleeps, or runs user
+hooks or timers that could create or rename directories; nested binders share
+the outer table, so never wrap a long or waiting operation in `with-file-memo`.
+
 **Back to the last agent: `C-c i l`, because `previous-buffer` can't see agents.**
 `previous-buffer` walks every buffer, shells and files included.
 `rsr/agent-sessions-visit-last-agent` goes by agent instead. Its record is the
