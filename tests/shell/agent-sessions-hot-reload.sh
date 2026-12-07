@@ -109,11 +109,16 @@ else
   (princ (format "second load mode-line %s\n"
                  (length (seq-filter (lambda (e) (equal e (quote (:eval (rsr/agent-workspace-mode-line)))))
                                      global-mode-string))))
+  (princ (format "second load redraw-dirty %s %s\n"
+                 (length (seq-filter (lambda (f) (eq f (quote rsr/agent-sessions--redraw-dirty)))
+                                     window-buffer-change-functions))
+                 (length (seq-filter (lambda (f) (eq f (quote rsr/agent-sessions--redraw-dirty)))
+                                     window-configuration-change-hook))))
   (princ (format "second load track %s\n"
                  (length (seq-filter (lambda (f) (eq f (quote rsr/agent-workspace--track)))
                                      window-configuration-change-hook)))))' 2>&1)
   for line in 'startup waiting' 'mode-line 1' 'track 1' 'on-window 1' 'save-on-exit 1' \
-              'terminal-link t' 'heartbeat timers 1' 'second load mode-line 1' 'second load track 1'; do
+              'terminal-link t' 'heartbeat timers 1' 'second load mode-line 1' 'second load track 1' 'second load redraw-dirty 1 1'; do
     grep -qxF -- "$line" <<<"$out" || fail "hot reload over main: expected '$line'; got: $(tail -n 12 <<<"$out")"
   done
 fi

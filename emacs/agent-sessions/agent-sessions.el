@@ -119,6 +119,13 @@ They are loaded again only when they were loaded before.")
 (define-key rsr/agent-sessions-mode-map (kbd "M-p") #'rsr/agent-sessions-move-up)
 (define-key rsr/agent-sessions-mode-map (kbd "C-c C-o") #'rsr/agent-sessions-clear-manual-order)
 
+;; A dashboard whose redraw was skipped while hidden is drawn when shown; the
+;; second hook catches a window configuration restored (`winner-undo').
+;; Installed at load, not in `rsr/agent-session-setup', so a reload into a
+;; running Emacs gets it too; `add-hook' does not add a function twice.
+(add-hook 'window-buffer-change-functions #'rsr/agent-sessions--redraw-dirty)
+(add-hook 'window-configuration-change-hook #'rsr/agent-sessions--redraw-dirty)
+
 ;;;###autoload
 (defun rsr/agent-session-setup ()
   "Install all side effects this package makes on systems outside itself.
@@ -152,10 +159,6 @@ the keel adoption at startup, and starting the Emacs server
   ;; window runs only the second hook.
   (add-hook 'window-buffer-change-functions #'rsr/agent-sessions--mark-on-screen-soon)
   (add-hook 'window-configuration-change-hook #'rsr/agent-sessions--mark-on-screen-soon)
-  ;; A dashboard whose redraw was skipped while hidden is drawn when shown; the
-  ;; second hook catches a window configuration restored (`winner-undo').
-  (add-hook 'window-buffer-change-functions #'rsr/agent-sessions--redraw-dirty)
-  (add-hook 'window-configuration-change-hook #'rsr/agent-sessions--redraw-dirty)
   ;; Establish current before tracking.  Wait for terminal adoption before
   ;; touching the saved screen; for other backends just wait for startup.
   (when (rsr/agent-workspace--startup-begin)
