@@ -2125,6 +2125,15 @@
 (defvar projectile-known-projects)
 (defvar magit-repository-directories)
 
+(ert-deftest rsr/agent-search-project-is-root-only-and-yields-to-view-and-ended ()
+  (dolist (line '("all › @project " "all › @workspace @project "))
+    (should (rsr/agent-search--project-mode-p (rsr/agent-search--parse line))))
+  (dolist (line '("A › @project " "all › @project @view " "all › @project @ended "
+                  "all › @view @project "))
+    (should-not (rsr/agent-search--project-mode-p (rsr/agent-search--parse line))))
+  (should-not (rsr/agent-search--filter-available-p 'project '("A")))
+  (should (rsr/agent-search--filter-available-p 'project nil)))
+
 (ert-deftest rsr/agent-search-project-rows-use-known-sources-without-processes ()
   (require 'magit-repos)
   (rsr/agent-attachments-test--with-db
