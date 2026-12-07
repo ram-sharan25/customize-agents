@@ -3784,6 +3784,53 @@ Returns (TRUENAME-COUNT HEAD-COUNT CONFIG-COUNT)."
                 (< (float-time) deadline))
       (sleep-for 0.005))))
 
+(defmacro rsr/agent-hook-test--with-fake-clock (advance-sym scheduled-sym &rest body)
+  "Run BODY with `run-at-time' driven by a deterministic millisecond clock.
+ADVANCE-SYM is bound to a function (DELTA-MS) that advances the clock by
+DELTA-MS milliseconds and fires due live timers in `timer-list'.
+SCHEDULED-SYM is bound to the list of scheduled timer plists (newest first)."
+  (declare (indent 2) (debug t))
+  (let ((now (cl-gensym "now-"))
+        (queue (cl-gensym "queue-")))
+    `(let ((,now 0)
+           (,queue nil)
+           (timer-list nil)
+           (,scheduled-sym nil))
+       (cl-letf (((symbol-function 'run-at-time)
+                  (lambda (delay _repeat fn &rest args)
+                    (let* ((tm (timer-create))
+                           (fire-ms (+ ,now (round (* 1000 delay))))
+                           (entry (list :delay delay :fire-ms fire-ms
+                                        :fn fn :args args :timer tm)))
+                      (timer-set-function tm fn args)
+                      (push tm timer-list)
+                      (push entry ,queue)
+                      (push entry ,scheduled-sym)
+                      tm))))
+         (let ((,advance-sym
+                (lambda (delta-ms)
+                  (let ((target (+ ,now delta-ms)))
+                    (while
+                        (let ((due
+                               (car
+                                (sort
+                                 (seq-filter
+                                  (lambda (entry)
+                                    (and (<= (plist-get entry :fire-ms) target)
+                                         (memq (plist-get entry :timer) timer-list)))
+                                  ,queue)
+                                 (lambda (a b)
+                                   (< (plist-get a :fire-ms)
+                                      (plist-get b :fire-ms)))))))
+                          (when due
+                            (setq ,now (plist-get due :fire-ms))
+                            (setq timer-list (delq (plist-get due :timer) timer-list))
+                            (setq ,queue (delq due ,queue))
+                            (apply (plist-get due :fn) (plist-get due :args))
+                            t)))
+                    (setq ,now target)))))
+           ,@body)))))
+
 (ert-deftest rsr/agent-hook-burst-coalesces-redraws ()
   "A burst of hook events shares one wall-clock timer redraw."
   (rsr/agent-sessions-test--with-temp-db
@@ -3796,6 +3843,8 @@ Returns (TRUENAME-COUNT HEAD-COUNT CONFIG-COUNT)."
            (rsr/agent-session-id->buffer (make-hash-table :test 'equal))
            (rsr/agent-sessions (make-hash-table :test 'equal))
            (rsr/agent-session-notify-on-attention nil)
+           (rsr/agent-sessions-hook-refresh-delay
+            (default-toplevel-value 'rsr/agent-sessions-hook-refresh-delay))
            (rsr/agent-sessions-icons nil)
            (redraws 0))
       (unwind-protect
@@ -3815,65 +3864,110 @@ Returns (TRUENAME-COUNT HEAD-COUNT CONFIG-COUNT)."
                       ((symbol-function 'rsr/agent-orchestration-deliver) #'ignore)
                       ((symbol-function 'rsr/agent-sessions--refresh)
                        (lambda () (cl-incf redraws))))
-              ;; With delay bound to 0, two immediate events coalesce onto one timer.
-              (let ((rsr/agent-sessions-hook-refresh-delay 0))
+              (rsr/agent-hook-test--with-fake-clock advance scheduled
                 (rsr/agent-hook-test--notify-event "t-burst" "PreToolUse" "sid-b" dir)
                 (rsr/agent-hook-test--notify-event "t-burst" "PostToolUse" "sid-b" dir)
+                (rsr/agent-hook-test--notify-event "t-burst" "Stop" "sid-b" dir)
                 (should (= 0 redraws))
-                (should (timerp rsr/agent-sessions--hook-refresh-timer))
-                ;; Wall-clock timer (not idle), calling a named symbol, not a lambda.
-                (should (memq rsr/agent-sessions--hook-refresh-timer timer-list))
-                (should-not (memq rsr/agent-sessions--hook-refresh-timer timer-idle-list))
-                (should (symbolp (timer--function rsr/agent-sessions--hook-refresh-timer)))
-                (rsr/agent-hook-test--flush-timer)
+                (should (= 1 (length scheduled)))
+                (let ((entry (car scheduled)))
+                  (should (equal (plist-get entry :delay)
+                                 rsr/agent-sessions-hook-refresh-delay))
+                  ;; Wall-clock timer (not idle), calling a named symbol, not a lambda.
+                  (should (symbolp (plist-get entry :fn)))
+                  (should (eq (plist-get entry :fn)
+                              #'rsr/agent-sessions--flush-hook-refresh))
+                  (should (timerp rsr/agent-sessions--hook-refresh-timer))
+                  (should (memq rsr/agent-sessions--hook-refresh-timer timer-list))
+                  (should-not (memq rsr/agent-sessions--hook-refresh-timer timer-idle-list)))
+                (funcall advance 49)
+                (should (= 0 redraws))
+                (funcall advance 1)
                 (should-not rsr/agent-sessions--hook-refresh-timer)
                 ;; 1 flush -> 2 buffers redrawn once each.
-                (should (= 2 redraws)))
-              ;; With a real delay, events arriving inside the window also share one redraw.
-              (setq redraws 0)
-              (let ((rsr/agent-sessions-hook-refresh-delay 0.03))
-                (rsr/agent-hook-test--notify-event "t-burst" "PreToolUse" "sid-b" dir)
-                (sleep-for 0.005)
-                (rsr/agent-hook-test--notify-event "t-burst" "PostToolUse" "sid-b" dir)
-                (should (= 0 redraws))
-                (rsr/agent-hook-test--flush-timer)
-                (should (= 2 redraws)))))
+                (should (= 2 redraws))
+                ;; After flush, a subsequent event arms a new timer.
+                (rsr/agent-hook-test--notify-event "t-burst" "UserPromptSubmit" "sid-b" dir)
+                (should (= 2 (length scheduled)))
+                (funcall advance 50)
+                (should (= 4 redraws)))))
         (mapc #'kill-buffer (list term full working))
         (delete-directory dir t)))))
 
+(ert-deftest rsr/agent-hook-real-timer-smoke ()
+  "Smoke test that a real `run-at-time' wall-clock hook timer fires and redraws."
+  (rsr/agent-sessions-test--with-temp-db
+    (let* ((full (generate-new-buffer " *hook-smoke-full*"))
+           (working (generate-new-buffer " *hook-smoke-working*"))
+           (rsr/agent-sessions-buffer-name (buffer-name full))
+           (rsr/agent-sessions-working-view-buffer-name (buffer-name working))
+           (rsr/agent-sessions-hook-refresh-delay 0)
+           (redraws 0))
+      (unwind-protect
+          (progn
+            (dolist (b (list full working))
+              (with-current-buffer b (rsr/agent-sessions-mode)))
+            (cl-letf (((symbol-function 'rsr/agent-sessions--refresh)
+                       (lambda () (cl-incf redraws))))
+              (rsr/agent-hook-test--notify-event "missing" "PreToolUse")
+              (rsr/agent-hook-test--notify-event "missing" "PostToolUse")
+              (should (timerp rsr/agent-sessions--hook-refresh-timer))
+              (should (memq rsr/agent-sessions--hook-refresh-timer timer-list))
+              (should-not (memq rsr/agent-sessions--hook-refresh-timer timer-idle-list))
+              (rsr/agent-hook-test--flush-timer)
+              (should-not rsr/agent-sessions--hook-refresh-timer)
+              (should (= 2 redraws))))
+        (mapc #'kill-buffer (list full working))))))
+
 (ert-deftest rsr/agent-hook-separate-events-beyond-delay-redraw-twice ()
-  "Events separated by more than the debounce delay each trigger a redraw."
+  "Events separated by more than the delay each trigger one redraw."
   (rsr/agent-sessions-test--with-temp-db
     (let ((refreshes 0)
-          (rsr/agent-sessions-hook-refresh-delay 0.02))
+          (rsr/agent-sessions-hook-refresh-delay 0.05))
       (cl-letf (((symbol-function 'rsr/agent-sessions--refresh-if-visible)
                  (lambda (&rest _) (cl-incf refreshes))))
-        (rsr/agent-hook-test--notify-event "missing" "PreToolUse")
-        (should (= 0 refreshes))
-        (sleep-for 0.04)
-        (should (= 1 refreshes))
-        (rsr/agent-hook-test--notify-event "missing" "PostToolUse")
-        (should (= 1 refreshes))
-        (sleep-for 0.04)
-        (should (= 2 refreshes))))))
+        (rsr/agent-hook-test--with-fake-clock advance scheduled
+          (rsr/agent-hook-test--notify-event "missing" "PreToolUse")
+          (should (= 0 refreshes))
+          (should (= 1 (length scheduled)))
+          (funcall advance 49)
+          (should (= 0 refreshes))
+          (funcall advance 1)
+          (should (= 1 refreshes))
+          (funcall advance 30)
+          (rsr/agent-hook-test--notify-event "missing" "PostToolUse")
+          (should (= 1 refreshes))
+          (should (= 2 (length scheduled)))
+          (funcall advance 50)
+          (should (= 2 refreshes)))))))
 
 (ert-deftest rsr/agent-hook-steady-stream-is-capped ()
-  "A continuous stream of events cannot postpone redraws past the delay."
+  "A continuous stream of events redraws once per delay, pinned to the delay."
   (rsr/agent-sessions-test--with-temp-db
     (let ((refreshes 0)
-          (rsr/agent-sessions-hook-refresh-delay 0.02))
+          (rsr/agent-sessions-hook-refresh-delay 0.05))
       (cl-letf (((symbol-function 'rsr/agent-sessions--refresh-if-visible)
                  (lambda (&rest _) (cl-incf refreshes))))
-        ;; 10 events at 10ms intervals (~100ms total): an uncapped debounce
-        ;; would stay at 0 until after the stream ends; capped at delay it
-        ;; fires mid-stream while still coalescing bursts.
-        (dotimes (_ 10)
-          (rsr/agent-hook-test--notify-event "missing" "PreToolUse")
-          (sleep-for 0.01))
-        (should (>= refreshes 1))
-        (rsr/agent-hook-test--flush-timer)
-        (should (>= refreshes 2))
-        (should (< refreshes 10))))))
+        (rsr/agent-hook-test--with-fake-clock advance scheduled
+          ;; 10 events at 10ms intervals (0..90ms) with a 50ms throttle:
+          ;; events 1-5 (0..40ms) share the t=50ms timer;
+          ;; at t=50ms the first flush runs, then events 6-10 (50..90ms)
+          ;; share the t=100ms timer.
+          (dotimes (i 10)
+            (when (> i 0) (funcall advance 10))
+            (rsr/agent-hook-test--notify-event "missing" "PreToolUse")
+            (cond
+             ((< i 5)
+              (should (= 0 refreshes))
+              (should (= 1 (length scheduled))))
+             (t
+              (should (= 1 refreshes))
+              (should (= 2 (length scheduled))))))
+          (funcall advance 9)
+          (should (= 1 refreshes))
+          (funcall advance 1)
+          (should (= 2 refreshes))
+          (should-not rsr/agent-sessions--hook-refresh-timer))))))
 
 (ert-deftest rsr/agent-hook-synchronous-refresh-cancels-pending-timer ()
   "Synchronous `--refresh-if-visible' and `--refresh-all' cancel pending hook timers."
@@ -3882,6 +3976,7 @@ Returns (TRUENAME-COUNT HEAD-COUNT CONFIG-COUNT)."
            (working (generate-new-buffer " *sync-cancel-working*"))
            (rsr/agent-sessions-buffer-name (buffer-name full))
            (rsr/agent-sessions-working-view-buffer-name (buffer-name working))
+           (rsr/agent-sessions-hook-refresh-delay 0.05)
            (redraws 0))
       (unwind-protect
           (progn
@@ -3889,27 +3984,26 @@ Returns (TRUENAME-COUNT HEAD-COUNT CONFIG-COUNT)."
               (with-current-buffer b (rsr/agent-sessions-mode)))
             (cl-letf (((symbol-function 'rsr/agent-sessions--refresh)
                        (lambda () (cl-incf redraws))))
-              ;; 1. `--refresh-if-visible' cancels the pending timer.
-              (let ((rsr/agent-sessions-hook-refresh-delay 0))
-                (rsr/agent-hook-test--notify-event "missing" "PreToolUse"))
-              (should (timerp rsr/agent-sessions--hook-refresh-timer))
-              (should (= 0 redraws))
-              (rsr/agent-sessions--refresh-if-visible)
-              (should-not rsr/agent-sessions--hook-refresh-timer)
-              (should (= 2 redraws))
-              (sleep-for 0.01)
-              (should (= 2 redraws))
-              ;; 2. `--refresh-all' also cancels the pending timer.
-              (setq redraws 0)
-              (let ((rsr/agent-sessions-hook-refresh-delay 0))
-                (rsr/agent-hook-test--notify-event "missing" "PostToolUse"))
-              (should (timerp rsr/agent-sessions--hook-refresh-timer))
-              (with-current-buffer full
-                (rsr/agent-sessions--refresh-all))
-              (should-not rsr/agent-sessions--hook-refresh-timer)
-              (should (= 2 redraws))
-              (sleep-for 0.01)
-              (should (= 2 redraws))))
+              (rsr/agent-hook-test--with-fake-clock advance _scheduled
+                ;; 1. `--refresh-if-visible' cancels the pending timer.
+                (rsr/agent-hook-test--notify-event "missing" "PreToolUse")
+                (should (timerp rsr/agent-sessions--hook-refresh-timer))
+                (should (= 0 redraws))
+                (rsr/agent-sessions--refresh-if-visible)
+                (should-not rsr/agent-sessions--hook-refresh-timer)
+                (should (= 2 redraws))
+                (funcall advance 100)
+                (should (= 2 redraws))
+                ;; 2. `--refresh-all' also cancels the pending timer.
+                (setq redraws 0)
+                (rsr/agent-hook-test--notify-event "missing" "PostToolUse")
+                (should (timerp rsr/agent-sessions--hook-refresh-timer))
+                (with-current-buffer full
+                  (rsr/agent-sessions--refresh-all))
+                (should-not rsr/agent-sessions--hook-refresh-timer)
+                (should (= 2 redraws))
+                (funcall advance 100)
+                (should (= 2 redraws)))))
         (mapc #'kill-buffer (list full working))))))
 
 (ert-deftest rsr/agent-hook-side-effects-remain-synchronous ()
