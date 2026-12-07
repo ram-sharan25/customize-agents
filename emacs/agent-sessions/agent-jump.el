@@ -174,12 +174,12 @@ workspace or folder."
   (rsr/agent-search (rsr/agent-jump--owner t) '(ended)))
 
 (defun rsr/agent-jump-working-view (&optional sidebar)
-  "Pick an agent or terminal in the working view and jump to it.
+  "Search agents and terminals in the working view and jump to one.
 With a prefix argument SIDEBAR, open the working-view dashboard in the sidebar."
   (interactive "P")
   (if sidebar
       (rsr/agent-sessions-working-view)
-    (rsr/agent-sessions-working-view-pick)))
+    (rsr/agent-search "all › @view ")))
 
 (defun rsr/agent-jump-dashboard ()
   "Open the full dashboard."
