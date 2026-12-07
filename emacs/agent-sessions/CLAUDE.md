@@ -1685,23 +1685,36 @@ its agent or shell does, showing just that terminal.
 level path, `@` filters, then search text on one line. For example,
 `W › F › @plan report` matches `report` against plans in that folder and below,
 including hidden target and owner text. Multiple kinds match any of those kinds;
-`@inbox`, `@unread`, `@here` and `@workspace` (`@s`) specialize or restrict them.
+`@inbox`, `@unread`, and `@here` specialize or restrict them, and `@workspace`
+(`@s`) is offered at `all ›` (ignored in attachment matching below the root).
 At `all ›` with `@workspace` (`C-c s s`, `C-b s`), the rows are the live
 workspaces under `Live workspaces`, showing home, member count, current (`●`),
 working view (`[view]`), attention (`!`), and unread (`✉N`) markers, ordered
-unread-first, then most recently used, with the current workspace last. The user's
-styles get fuzzy matching in this prompt when `rsr/agent-attachments-fuzzy` is on.
+unread-first, then most recently used, with the current workspace last. Root
+workspace candidates and summaries are populated lazily on first use in
+`@workspace` mode so plain `all ›` searches do not compute them. When typed
+search text in `@workspace` mode is non-empty, does not start with `@`, and is
+not an exact live workspace name, an explicit `Create workspace “TEXT”` row
+appears under `New` (first when no visible workspace name matches, ignoring
+hidden home text; last when some visible name matches). The user's
+styles get fuzzy matching in this prompt when `rsr/agent-attachments-fuzzy` is on,
+and `vertico-sort-override-function` preserves the `Create workspace` placement
+when `flex` adjusts metadata sorting.
 
 `TAB` completes a level or filter, and `TAB` or `/` enters a child level (type
-`/` after a uniquely matching level name; entering a workspace drops `@workspace`).
+`/` after a uniquely matching level name, except in `@workspace` mode where `/`
+enters only on an empty field or an exact case-insensitive name match so names
+with `/` can be typed; entering a workspace drops `@workspace`).
 `DEL` just after a level or filter
 removes it (from `all › @workspace `, `DEL` returns to the full `all › ` search);
 `M-DEL` removes the preceding piece or search word. `C-c ^` goes
 up, past the workspace to `all ›`; `C-c .` toggles `@here`; `C-c k LETTER`
 toggles a kind; `C-c DEL` clears filters; `C-c +` attaches at the settled
 level even with no matching rows. `RET` enters a folder, switches to a
-workspace (or creates one from an unmatched name in `@workspace` mode; empty
-input picks the first workspace, usually the previous one), jumps to an agent or
+workspace, creates a workspace only when `Create workspace “TEXT”` is selected
+(empty input picks the first workspace, usually the previous one; nothing else
+creates from the search box, and `@`-prefixed names cannot be typed because `@`
+begins chip input, though moving selects them), jumps to an agent or
 shell, or opens the selected attachment.
 
 **Finding inside a folder is a separate prompt, not an attachment visit.**
