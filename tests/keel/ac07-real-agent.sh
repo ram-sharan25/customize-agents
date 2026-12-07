@@ -11,7 +11,7 @@ buf=$(ev "(buffer-name (rsr/agent-keel--buffer-for-owner-id \"$oid\"))" | tr -d 
 sid=$(ev "(buffer-local-value 'rsr/agent-session-id (get-buffer \"$buf\"))" | tr -d '"')
 status() { ev "(format \"%s\" (plist-get (gethash \"$sid\" rsr/agent-sessions) :status))" | tr -d '"'; }
 sleep 1.5
-ev "(rsr/agent-sessions--terminal-send (get-buffer \"$buf\") \"claude\")" >/dev/null
+ev "(rsr/agent-sessions--terminal-send (get-buffer \"$buf\") \"$KEEL_CLAUDE\")" >/dev/null
 # A new directory asks whether to trust it; the default answer is "No, exit",
 # so press Down, then Enter (terminal-send ends every string with Enter).
 wait_for 'pane_text "$oid" | grep -qi "trust" || [ "$(status)" = stopped ]' 60 || { pane_text "$oid" >&2; fail AC7 "claude did not start"; }
@@ -20,7 +20,7 @@ if pane_text "$oid" | grep -qi "trust"; then
 fi
 wait_for '[ "$(status)" = stopped ]' 60 || { echo "status: $(status)" >&2; pane_text "$oid" >&2; fail AC7 "no 'stopped' after SessionStart (status: $(status))"; }
 claude_settle
-ev "(rsr/agent-sessions--terminal-send (get-buffer \"$buf\") \"say hi\")" >/dev/null
+ev "(rsr/agent-sessions--terminal-send (get-buffer \"$buf\") \"say hi. Answer in the terminal only: create no files and no artifacts.\")" >/dev/null
 wait_for '[ "$(status)" = running ]' 60 || { echo "status: $(status)" >&2; fail AC7 "no 'running' after the prompt (status: $(status))"; }
 wait_for '[ "$(status)" = needs-attention ] || [ "$(status)" = stopped ]' 120 || fail AC7 "the answer never finished (status: $(status))"
 pane_text "$oid" | grep -qi "hi\|hello" || { pane_text "$oid" >&2; fail AC7 "no answer in the pane"; }

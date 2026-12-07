@@ -2,6 +2,9 @@
   "permissions": {
     "allow": [
       "Bash(emacs-agent:*)"
+    ],
+    "deny": [
+      "Artifact"
     ]
   }
 }

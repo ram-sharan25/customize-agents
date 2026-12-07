@@ -281,9 +281,15 @@ answer_trust() {
   fi
 }
 
+# KEEL_CLAUDE: how every real Claude in these scripts is started.  The Artifact
+# tool is disallowed: a test agent must never publish a claude.ai artifact on
+# the user's account.  (Spawned workers get the same from the project's
+# permissions.deny in project-settings.json.)
+KEEL_CLAUDE="claude --disallowedTools Artifact"
+
 # start_claude OID BUF SID: run claude in the shell pane and wait for SessionStart.
 start_claude() {
-  pane_run "$2" claude
+  pane_run "$2" "$KEEL_CLAUDE"
   # $KEEL_PROJECT is trusted after its first run: then SessionStart comes
   # without a question.
   wait_for "pane_text $1 | grep -qi trust || [ \"\$(row_field $3 status)\" = stopped ]" 60 || return 1

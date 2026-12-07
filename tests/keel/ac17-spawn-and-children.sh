@@ -17,7 +17,7 @@ nsessions() { ev "(hash-table-count rsr/agent-session-id->buffer)" | tr -d '"'; 
 w_before=$(windows)
 
 # --- spawn -------------------------------------------------------------------
-pane_run "$c_buf" "emacs-agent spawn --type claude --worktree $proj --task 'reply done' > $keel_dir/spawn.out 2>&1"
+pane_run "$c_buf" "emacs-agent spawn --type claude --worktree $proj --task 'reply done. Answer in the terminal only: create no files and no artifacts.' > $keel_dir/spawn.out 2>&1"
 wait_for "grep -q '^Spawned' $keel_dir/spawn.out" 30 || { cat "$keel_dir/spawn.out" >&2; fail AC17 "spawn did not report"; }
 w_sid=$(sed -n 's/^Spawned \([^ ]*\) .*/\1/p' "$keel_dir/spawn.out")
 [ -n "$w_sid" ] || fail AC17 "no worker id in: $(cat "$keel_dir/spawn.out")"
