@@ -1708,14 +1708,30 @@ with `/` can be typed; entering a workspace drops `@workspace`).
 `DEL` just after a level or filter
 removes it (from `all › @workspace `, `DEL` returns to the full `all › ` search);
 `M-DEL` removes the preceding piece or search word. `C-c ^` goes
-up, past the workspace to `all ›`; `C-c .` toggles `@here`; `C-c k LETTER`
-toggles a kind; `C-c DEL` clears filters; `C-c +` attaches at the settled
+up, past the workspace to `all ›`; `C-c .` toggles `@here`; `C-c k` opens a
+transient keymap (`rsr/agent-search--kind-key`) showing a two-line legend of all
+filter letters (with active chips marked `✓`, `s workspace` included only at
+`all ›`, `C-g` cancelling without leaving the minibuffer) so the next letter
+toggles that filter; `C-c DEL` clears filters; `C-c ?` toggles key hints for
+the search session (also across `C-c f` and return), and `rsr/agent-search-key-hints`
+(default `t`) sets the initial default; `C-c +` attaches at the settled
 level even with no matching rows. `RET` enters a folder, switches to a
 workspace, creates a workspace only when `Create workspace “TEXT”` is selected
 (empty input picks the first workspace, usually the previous one; nothing else
 creates from the search box, and `@`-prefixed names cannot be typed because `@`
 begins chip input, though moving selects them), jumps to an agent or
 shell, or opens the selected attachment.
+
+When Vertico is active, `vertico--display-candidates` (`:filter-args` advice
+`rsr/agent-search--display-hints`) appends a blank line and the key-hint row(s)
+to `vertico--candidates-ov` after each exhibit (`rsr/agent-search--active` or
+`rsr/agent-search--file-active`), keeping the hint out of `vertico--candidates`,
+completion matching, and Embark. The line shows only keys that act right now for
+the current state and selected row (never a refusing key), truncated with `…` to
+the popup width, without querying SQLite or touching the disk. While typing an
+`@` filter word, chip rows show their short letter, meaning, and snapshot count
+at the current level (computed once per scope in `rsr/agent-search--filter-counts`,
+with `0` dimmed).
 
 **Finding inside a folder is a separate prompt, not an attachment visit.**
 `C-c f` on a directory attachment (codebase, worktree, plan or file) reads
