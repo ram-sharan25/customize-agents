@@ -151,7 +151,7 @@ Run with =KEEL_TEST_GUI=1 bash tests/keel/<name>.sh=: =lib.sh='s =emacs_start= p
 - Earlier result (before the fluid-panes work): PASS on 2026-12-03 (Task 29, owner at f1f3604).
 
 - Graphical: not run (Task 31's graphical pass stopped at AC3).
-- Fluid panes: AC3 of the fluid-panes requirements (=o= on a set member makes room for the whole set beside the window). The script was rewritten for them in Tasks 12 to 15.
+- Fluid panes: AC3 of the fluid-panes requirements (=o= on a set member makes room for the whole set beside the window). The two terminals start in explicit workspaces, and their group labels must match the workspace names, not their checkouts.
 - Result: PASS on 2026-12-03 (Task 18, fluid-panes integration, owner at 8c7567b).
 * AC24. Switching
 - Script: =tests/keel/ac24-switching.sh=
