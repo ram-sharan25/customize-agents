@@ -224,6 +224,85 @@ Claude Code prefixes its terminal title with `✳' when idle and a braille
 spinner frame while working; the row's own status glyph already says that."
   (replace-regexp-in-string "\\`[✳✻✽✶✢·⠀-⣿]+ *" "" (or title "")))
 
+(defun rsr/agent-sessions--row-part-title (entry _ctx)
+  "The session title for ENTRY, dimmed when the session is not running."
+  (let* ((session (plist-get entry :session))
+         (status (plist-get session :status))
+         (title (rsr/agent-sessions--row-title (plist-get entry :title))))
+    (if (eq status 'not-running)
+        (propertize title 'font-lock-face 'shadow)
+      title)))
+
+(defun rsr/agent-sessions--row-part-unread (entry _ctx)
+  "The unread inbox count (` ✉N') for ENTRY, or nil when none."
+  (let* ((session (plist-get entry :session))
+         (inbox-unread (if-let ((key (rsr/agent-workspace--session-key session)))
+                           (rsr/agent-sessions--unread-of
+                            (rsr/agent-attachments--owner 'session key))
+                         0)))
+    (when (> inbox-unread 0) (format " ✉%d" inbox-unread))))
+
+(defun rsr/agent-sessions--row-part-badge (entry _ctx)
+  "The orchestration unread-mail badge for ENTRY, or nil when none."
+  (let ((badge (rsr/agent-orchestration--row-badge (plist-get entry :id))))
+    (unless (string-empty-p badge) badge)))
+
+(defun rsr/agent-sessions--row-part-at-label (entry _ctx)
+  "The `@' worktree label for ENTRY, or nil.
+Only present when it differs from the one its heading names."
+  (when-let ((label (plist-get entry :at-label)))
+    (propertize (concat "  " label)
+                'font-lock-face 'rsr/agent-session-worktree-name)))
+
+(defun rsr/agent-sessions--row-part-branched-from (entry ctx)
+  "The `↳ from PARENT' note for ENTRY unless CTX suppresses it."
+  (let ((branched-from (plist-get (plist-get entry :session) :branched-from))
+        (suppress-parent-note (plist-get ctx :suppress-parent-note)))
+    (when (and branched-from (not suppress-parent-note))
+      (rsr/agent-sessions--detail (format "  ↳ from %s" (cdr branched-from))))))
+
+(defun rsr/agent-sessions--row-part-branch (entry _ctx)
+  "The branch name in parens for ENTRY when worktree labels show folders.
+The `@' column already names the branch unless it is set to show folders."
+  (when-let ((branch (and (eq rsr/agent-sessions-worktree-label 'folder)
+                          (rsr/agent-sessions--session-branch
+                           (plist-get entry :session)))))
+    (rsr/agent-sessions--detail (format "  (%s)" branch))))
+
+(defun rsr/agent-sessions--row-part-agent (entry _ctx)
+  "The agent icon and name for ENTRY.
+The agent goes last: the title is what tells rows apart."
+  (when-let ((agent (plist-get (plist-get entry :session) :agent-type)))
+    (concat "  " (rsr/agent-sessions--icon agent)
+            (propertize (format "%s" agent)
+                        'font-lock-face 'rsr/agent-session-agent))))
+
+(defcustom rsr/agent-sessions-row-parts
+  '(rsr/agent-sessions--row-part-title
+    rsr/agent-sessions--row-part-unread
+    rsr/agent-sessions--row-part-badge
+    rsr/agent-sessions--row-part-at-label
+    rsr/agent-sessions--row-part-branched-from
+    rsr/agent-sessions--row-part-branch
+    rsr/agent-sessions--row-part-agent)
+  "Ordered list of functions that build the body of a dashboard session row.
+Each function is called with (ENTRY CONTEXT), where ENTRY is the session
+entry plist and CONTEXT is a plist (including `:suppress-parent-note'), and
+returns a string or nil.  Functions accepting a single ENTRY argument are also
+supported.  The row body is the concatenation of all non-nil return values."
+  :type '(repeat function)
+  :group 'rsr/agent-sessions)
+
+(defun rsr/agent-sessions--render-row-parts (entry ctx)
+  "Concatenate the non-nil strings from `rsr/agent-sessions-row-parts' for ENTRY and CTX."
+  (mapconcat (lambda (fn)
+               (or (if (eql (cdr (func-arity fn)) 1)
+                       (funcall fn entry)
+                     (funcall fn entry ctx))
+                   ""))
+             rsr/agent-sessions-row-parts
+             ""))
+
 (defun rsr/agent-sessions--insert-session (entry &optional depth suppress-parent-note)
   "Insert a session row for ENTRY.
 DEPTH indents the row (children of a branched-from parent are rendered one
@@ -236,15 +315,6 @@ indentation conveys the relationship."
          (face (rsr/agent-sessions--face-for status))
          (marker (propertize (concat (rsr/agent-sessions--status-glyph status) " ")
                              'font-lock-face (rsr/agent-sessions--status-face status)))
-         (title (let ((title (rsr/agent-sessions--row-title (plist-get entry :title))))
-                  (if (eq status 'not-running)
-                      (propertize title 'font-lock-face 'shadow)
-                    title)))
-         (inbox-unread (if-let ((key (rsr/agent-workspace--session-key session)))
-                           (rsr/agent-sessions--unread-of
-                            (rsr/agent-attachments--owner 'session key))
-                         0))
-         (branched-from (plist-get session :branched-from))
          (indent (make-string (* 2 (or depth 0)) ?\s))
          ;; A child row draws `└' in its last indent step, so the tie to the
          ;; parent above shows even where the indent alone is easy to miss.
@@ -253,7 +323,8 @@ indentation conveys the relationship."
                                 (propertize "└ " 'font-lock-face
                                             'rsr/agent-session-detail))
                       ""))
-         (base "    "))
+         (base "    ")
+         (ctx (list :depth depth :suppress-parent-note suppress-parent-note)))
     ;; Record what this row *shows*, for `N'/`P' (see the variable's docstring).
     (push (cons (line-beginning-position) status) rsr/agent-sessions--row-status)
     (push (cons (line-beginning-position) (plist-get session :buffer))
@@ -264,31 +335,8 @@ indentation conveys the relationship."
       ;; fold indicator.
       (magit-insert-heading
         (rsr/agent-sessions--row-text
-         (concat base connector marker title
-                 (if (> inbox-unread 0) (format " ✉%d" inbox-unread) "")
-                 (rsr/agent-orchestration--row-badge id)
-                 ;; Only when it differs from the one its heading names.
-                 (if-let ((label (plist-get entry :at-label)))
-                     (propertize (concat "  " label)
-                                 'font-lock-face 'rsr/agent-session-worktree-name)
-                   "")
-                 (rsr/agent-sessions--detail
-                  (if (and branched-from (not suppress-parent-note))
-                      (format "  ↳ from %s" (cdr branched-from))
-                    ""))
-                 (rsr/agent-sessions--detail
-                  ;; The `@' column already names the branch unless it is set
-                  ;; to show folders.
-                  (if-let ((branch (and (eq rsr/agent-sessions-worktree-label 'folder)
-                                       (rsr/agent-sessions--session-branch session))))
-                      (format "  (%s)" branch)
-                    ""))
-                 ;; The agent goes last: the title is what tells rows apart.
-                 (if-let ((agent (plist-get session :agent-type)))
-                     (concat "  " (rsr/agent-sessions--icon agent)
-                             (propertize (format "%s" agent)
-                                         'font-lock-face 'rsr/agent-session-agent))
-                   ""))
+         (concat base connector marker
+                 (rsr/agent-sessions--render-row-parts entry ctx))
          (rsr/agent-sessions--session-state session)
          "\n"
          face))

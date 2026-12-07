@@ -363,6 +363,130 @@ events that followed left it there for the rest of the turn."
         (rsr/agent-sessions--insert-session entry 1 t)
         (should (string-match-p "\\`    └ ○ " (buffer-string)))))))
 
+(ert-deftest rsr/agent-sessions-row-parts-reproduces-rows ()
+  "Composing rows via `rsr/agent-sessions-row-parts' matches the legacy layout."
+  (cl-letf (((symbol-function 'rsr/agent-sessions--icon) (lambda (_) ""))
+            ((symbol-function 'rsr/agent-sessions--session-state)
+             (lambda (s) (plist-get s :state)))
+            ((symbol-function 'rsr/agent-orchestration--row-badge)
+             (lambda (id) (if (equal id "a1") "  ✉2" "")))
+            ((symbol-function 'rsr/agent-workspace--session-key)
+             (lambda (s) (plist-get s :agent-session-id)))
+            ((symbol-function 'rsr/agent-sessions--unread-of)
+             (lambda (owner)
+               (if (equal owner (rsr/agent-attachments--owner 'session "sid-1")) 3 0)))
+            ((symbol-function 'rsr/agent-sessions--session-branch)
+             (lambda (s) (plist-get s :branch)))
+            ((symbol-function 'rsr/agent-sessions--insert-note) #'ignore))
+    ;; Agent row with unread inbox, badge, @label, branch and state.
+    (let* ((rsr/agent-sessions-worktree-label 'folder)
+           (entry (list :id "a1" :title "✳ Build feature" :at-label "@feat"
+                        :session (list :agent-type "claude"
+                                       :agent-session-id "sid-1"
+                                       :status 'running
+                                       :branch "feat/x"
+                                       :state "IMPLEMENTING")))
+           (rendered (with-temp-buffer
+                       (rsr/agent-sessions-mode)
+                       (let ((inhibit-read-only t)
+                             (rsr/agent-sessions--row-status nil)
+                             (rsr/agent-sessions--row-buffers nil))
+                         (rsr/agent-sessions--insert-session entry))
+                       (buffer-string)))
+           (expected
+            (rsr/agent-sessions--row-text
+             (concat "    "
+                     (propertize "● " 'font-lock-face 'rsr/agent-session-status-running)
+                     "Build feature"
+                     " ✉3"
+                     "  ✉2"
+                     (propertize "  @feat" 'font-lock-face 'rsr/agent-session-worktree-name)
+                     (rsr/agent-sessions--detail "  (feat/x)")
+                     "  "
+                     (propertize "claude" 'font-lock-face 'rsr/agent-session-agent))
+             "IMPLEMENTING" "\n" 'default)))
+      (should (equal-including-properties rendered expected)))
+    ;; Nested child row with suppressed parent note vs unsuppressed parent note.
+    (let* ((rsr/agent-sessions-worktree-label 'branch)
+           (child (list :id "c1" :title "Review"
+                        :session (list :agent-type "pi"
+                                       :status 'stopped
+                                       :branched-from '("p1" . "Parent"))))
+           (render-child
+            (lambda (suppress)
+              (with-temp-buffer
+                (rsr/agent-sessions-mode)
+                (let ((inhibit-read-only t)
+                      (rsr/agent-sessions--row-status nil)
+                      (rsr/agent-sessions--row-buffers nil))
+                  (rsr/agent-sessions--insert-session child 1 suppress))
+                (buffer-string))))
+           (expected-suppressed
+            (rsr/agent-sessions--row-text
+             (concat "    "
+                     (propertize "└ " 'font-lock-face 'rsr/agent-session-detail)
+                     (propertize "○ " 'font-lock-face 'rsr/agent-session-status-stopped)
+                     "Review"
+                     "  "
+                     (propertize "pi" 'font-lock-face 'rsr/agent-session-agent))
+             nil "\n" 'default))
+           (expected-unsuppressed
+            (rsr/agent-sessions--row-text
+             (concat "    "
+                     (propertize "└ " 'font-lock-face 'rsr/agent-session-detail)
+                     (propertize "○ " 'font-lock-face 'rsr/agent-session-status-stopped)
+                     "Review"
+                     (rsr/agent-sessions--detail "  ↳ from Parent")
+                     "  "
+                     (propertize "pi" 'font-lock-face 'rsr/agent-session-agent))
+             nil "\n" 'default)))
+      (should (equal-including-properties (funcall render-child t) expected-suppressed))
+      (should (equal-including-properties (funcall render-child nil) expected-unsuppressed)))
+    ;; Plain row.
+    (let* ((plain (list :id "p1" :title "zsh" :at-label "@main"
+                        :session (list :agent-type 'keel
+                                       :synthetic-terminal t
+                                       :status 'idle)))
+           (rendered (with-temp-buffer
+                       (rsr/agent-sessions-mode)
+                       (let ((inhibit-read-only t)
+                             (rsr/agent-sessions--row-status nil)
+                             (rsr/agent-sessions--row-buffers nil))
+                         (rsr/agent-sessions--insert-session plain))
+                       (buffer-string)))
+           (expected
+            (rsr/agent-sessions--row-text
+             (concat "    "
+                     (propertize "◐ " 'font-lock-face 'rsr/agent-session-status-idle)
+                     "zsh"
+                     (propertize "  @main" 'font-lock-face 'rsr/agent-session-worktree-name)
+                     "  "
+                     (propertize "keel" 'font-lock-face 'rsr/agent-session-agent))
+             nil "\n" 'default)))
+      (should (equal-including-properties rendered expected)))))
+
+(ert-deftest rsr/agent-sessions-row-parts-custom-part ()
+  "A custom function added to `rsr/agent-sessions-row-parts' appears in the row."
+  (with-temp-buffer
+    (rsr/agent-sessions-mode)
+    (let ((inhibit-read-only t)
+          (rsr/agent-sessions--row-status nil)
+          (rsr/agent-sessions--row-buffers nil)
+          (rsr/agent-sessions-row-parts
+           (append rsr/agent-sessions-row-parts
+                   (list (lambda (entry)
+                           (format " [%s]" (plist-get entry :id)))
+                         (lambda (_entry ctx)
+                           (when (plist-get ctx :suppress-parent-note) " [nested]")))))
+          (entry (list :id "x1" :title "Shell"
+                       :session (list :agent-type "claude" :status 'stopped))))
+      (cl-letf (((symbol-function 'rsr/agent-sessions--icon) (lambda (_) ""))
+                ((symbol-function 'rsr/agent-sessions--session-state) #'ignore)
+                ((symbol-function 'rsr/agent-orchestration--row-badge) (lambda (_) ""))
+                ((symbol-function 'rsr/agent-sessions--insert-note) #'ignore))
+        (rsr/agent-sessions--insert-session entry 1 t)
+        (should (string-match-p "\\[x1\\] \\[nested\\]" (buffer-string)))))))
+
 (ert-deftest rsr/agent-sessions-state-follows-the-row ()
   "A stage goes last, so a row without one has no gap before its title."
   (should (equal (substring-no-properties
