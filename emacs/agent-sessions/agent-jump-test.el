@@ -86,14 +86,16 @@
   "Loading the file again leaves the maps as the new code builds them."
   (keymap-set rsr/agent-jump-all-map "s" #'ignore)
   (keymap-set rsr/agent-jump-map "Z" #'ignore)
-  (define-key rsr/agent-keel-prefix-map (kbd "s") #'rsr/agent-keel-sessionizer)
+  (define-key rsr/agent-keel-prefix-map (kbd "s") #'ignore)
+  (define-key rsr/agent-keel-prefix-map (kbd "f") #'ignore)
   (let ((load-prefer-newer t) (inhibit-message t))
     (load (locate-library "agent-jump.el") nil t)
     (load (locate-library "agent-sessions-keel-layout.el") nil t))
   (should-not (keymap-lookup rsr/agent-jump-all-map "s"))
   (should-not (keymap-lookup rsr/agent-jump-map "Z"))
   (should (eq 'rsr/agent-jump-find-plan (keymap-lookup rsr/agent-jump-map "p")))
-  (should (eq 'rsr/agent-workspace-switch (lookup-key rsr/agent-keel-prefix-map (kbd "s")))))
+  (should (eq 'rsr/agent-workspace-switch (lookup-key rsr/agent-keel-prefix-map (kbd "s"))))
+  (should (eq 'rsr/agent-keel-find-project (lookup-key rsr/agent-keel-prefix-map (kbd "f")))))
 
 (ert-deftest rsr/agent-jump-find-a-single-attachment-opens-and-stamps-without-search ()
   (rsr/agent-jump-test--with-tree
