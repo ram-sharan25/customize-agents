@@ -1708,14 +1708,35 @@ with `/` can be typed; entering a workspace drops `@workspace`).
 `DEL` just after a level or filter
 removes it (from `all › @workspace `, `DEL` returns to the full `all › ` search);
 `M-DEL` removes the preceding piece or search word. `C-c ^` goes
-up, past the workspace to `all ›`; `C-c .` toggles `@here`; `C-c k LETTER`
-toggles a kind; `C-c DEL` clears filters; `C-c +` attaches at the settled
+up, past the workspace to `all ›`; `C-c .` toggles `@here`; `C-c k` opens a
+transient keymap (`rsr/agent-search--kind-key`) showing all filter letters,
+even with the footer hidden. It drops labels if they do not fit in two lines,
+marks active chips, only includes `s` at `all ›`, and `C-g` cancels without
+leaving the minibuffer. The next letter toggles that filter; `C-c DEL` clears
+settled filters but leaves an unfinished `@` word. `C-c ?` toggles key hints
+for the search session (also across `C-c f` and return). Setting
+`rsr/agent-search-key-hints` to `nil` starts each session hidden, but `C-c ?`
+can still show the footer. `C-c +` attaches at the settled
 level even with no matching rows. `RET` enters a folder, switches to a
 workspace, creates a workspace only when `Create workspace “TEXT”` is selected
 (empty input picks the first workspace, usually the previous one; nothing else
 creates from the search box, and `@`-prefixed names cannot be typed because `@`
 begins chip input, though moving selects them), jumps to an agent or
 shell, or opens the selected attachment.
+
+For the search and file prompts, `vertico--arrange-candidates` reserves space
+for the footer in Vertico-buffer's display window or the active Posframe
+sizing function's bounds. `vertico--display-candidates` appends the footer to
+`vertico--candidates-ov` without putting it in `vertico--candidates`, completion
+matching, or Embark targets. Other prompts keep their usual display; unloading
+`agent-search` detaches both pieces of advice. The footer is truncated with `…`
+to the popup width. Its renderer reads cached row capabilities from affixation
+instead of querying SQLite or touching the disk, and offers `C-.` only when
+bound to `embark-act`. Typing an unfinished `@` word narrows the choices; `TAB`
+sets the selected chip and `DEL` only cancels a bare `@`. Chip annotations show
+the short letter, meaning, and how many attachment or workspace rows adding it
+would keep (with `0` dimmed). `rsr/agent-search--filter-counts` projects these
+from the snapshot, caching by scope and set of already settled chips.
 
 **Finding inside a folder is a separate prompt, not an attachment visit.**
 `C-c f` on a directory attachment (codebase, worktree, plan or file) reads
@@ -1724,7 +1745,9 @@ in a checkout, including untracked, non-ignored files; if Git fails or finds
 nothing it walks the folder breadth-first, skipping metadata, dependency
 directories and directory symlinks. Both lists cap candidates at 20,000 and
 show `(first 20000)` in the file prompt when exceeded. This is outside the file
-memo and never runs from completion.
+memo and never runs from completion. The footer omits `C-c f` for missing or
+known-empty folders; if the explicit listing finds no files, the file prompt
+says so and offers no file to visit.
 The search reader unwinds its preview before the file prompt starts; `C-g`
 or `DEL` on empty input recreates the search from the same snapshot, line,
 point and selected row. Consult previews the path temporarily, and Embark
@@ -1732,9 +1755,12 @@ receives it as an absolute file target. Opening a child does not stamp the
 folder's `visited_at` or `read_at`.
 
 Child levels are under Go to, then Inbox and the kinds in registry order. Each
-attachment group sorts by unread, then most recently opened. Search keeps the
-`agent-attachment` completion category; Embark actions receive the row via a
-candidate property, not by parsing a label. `k`, `m`, and `l` are Embark
+attachment group sorts by unread, then most recently opened. Search rows keep
+the same title when it repeats; if the hidden search text also matches, an
+invisible suffix keeps the rows distinct even after completion strips text
+properties. Editable breadcrumbs still disambiguate like-named levels. Search
+keeps the `agent-attachment` completion category; Embark actions receive the
+row via a candidate property, not by parsing a label. `k`, `m`, and `l` are Embark
 multi-target actions; all editing is validated and written in a single SQLite
 transaction with one refresh. Remove confirms
 once; move and relabel only ask for their shared destination or label (apart
