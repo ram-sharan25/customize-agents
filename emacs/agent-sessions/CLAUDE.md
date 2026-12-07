@@ -573,7 +573,7 @@ window (`--display-buffer-here`), never the dashboard.
 
 Files: `agent-sessions-keel.el` (the pane, the socket, adoption),
 `agent-sessions-keel-layout.el` (split sets, the C-b keys, the
-sessionizer and the agent commands), `agent-sessions-spool.el` (held events). The owner is the separate `keel` program; its protocol is in its own
+project search entry and the agent commands), `agent-sessions-spool.el` (held events). The owner is the separate `keel` program; its protocol is in its own
 `docs/PROTOCOL.md`. `tests/keel/leanness.sh` counts what this backend added.
 
 **Every terminal has a hidden pane, so the rest of the file is unchanged.**
@@ -1376,10 +1376,11 @@ rule of the keys: **lowercase finds, uppercase attaches one of that kind here,
 current workspace. A find in a terminal starts at that session: `C-c ^` in the
 box goes up to its parent, and `C-u` before the find starts at the workspace.
 With no workspace alive these keys offer to create one. `C-b s` in a keel pane is the
-same workspace switch, and `C-b f` the sessionizer: a live workspace by name
-(switch, its screen restored) or a known project (the repository's workspace,
-made with its name and a shell when there is none; a project outside git is
-refused).
+same workspace switch. `C-b f` opens the same search with
+`all › @workspace @project ` prefilled: `RET` switches to a live workspace and
+restores its screen, or opens a project's repository workspace, named after
+the repository and made with a shell when there is none. A project outside git
+is refused.
 
 **Attaching names the find key.** After `P` the message says "Attached plan to
 agent A1 in folder F in workspace W; C-c s p opens it", the key being the kind's
@@ -1770,8 +1771,12 @@ from Embark's own optional confirmation). Derived rows are skipped in a batch.
 category, grouping, affixation and identity sorting to Consult and stock
 `completing-read`. The layer disambiguates `(label . value)` pairs once and
 uses the same index for group titles, affixes, preview, final selection and
-Embark. The sessionizer (`agent-sessionizer`, `C-b f`, grouping live
-workspaces and known projects) uses `rsr/agent-workspace--pick`.
+Embark. In workspace search, `@project` (`@j`) at `all ›` adds a separate
+Projects group, from Magit's configured local repository scan and Projectile's
+already-known projects. The list is cached for the prompt, does not run git
+or load Projectile, and omits checkouts of a repository already open as a
+workspace, including linked worktrees. `@workspace @project` keeps both kinds
+and still offers the Create workspace row.
 `agent-working-view` (`C-c s v`) uses the same
 layer to list working-view agents and terminals under `WORKSPACE › FOLDER`
 headings (plain `WORKSPACE` for unfiled entries). The candidate includes
@@ -1783,19 +1788,18 @@ narrows via `w` (unfiled), `f` (filed), `s` (agents), and `t` (terminals), then
 its original formatting and height. Workspace rows share marker formatting with the
 dashboard; `rsr/agent-workspace--ordered` puts unread workspaces first (preserving
 `used_seq` order) and the current workspace last. Workspace search, attachment
-history, the working-view picker, and the sessionizer can opt into
-Vertico-posframe. `agent-attachment-choice`
+history, and the working-view picker can opt into Vertico-posframe. `agent-attachment-choice`
 is separate for the ordinary minibuffer prompts to choose what or where to
 attach. The repo does not manage the popup.
 
 **Previews are not visits.** `rsr/agent-sessions--pick` takes one optional
 `:preview (MODE . FN)` argument, where `MODE` is `auto` (Consult's default
 preview key, used by attachment history) or `on-demand` (`M-.`, used by
-the sessionizer and the working-view picker). `FN` displays
+the working-view picker). `FN` displays
 the looked-up value using `rsr/agent-sessions--preview-file` for temporary file
 buffers. Workspace search uses the same preview state with a per-candidate
 `:preview-key` predicate: attachment rows preview on move (`auto`), while
-workspace rows preview only on demand (`M-.`).
+workspace rows preview only on demand (`M-.`) and project rows do not preview.
 `rsr/agent-sessions-picker-preview` (boolean, default `t`) toggles preview
 globally; when `nil` or when Consult is not loaded, there is no preview.
 Consult state shows existing panes or temporary local file buffers, and
