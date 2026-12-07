@@ -351,21 +351,26 @@ dash_key() {
              t)' K "$(elisp_str "$2")" >/dev/null
 }
 
-# dash_heading_key NAME KEY: point on the first repository or folder heading
-# whose line contains NAME, then KEY's command; fails when there is none.
+# dash_heading_line NAME: the workspace or folder heading of NAME (empty
+# when absent), leaving point on it.  Match the section's name, not row text.
+dash_heading_line() {
+  ev_with '(with-current-buffer "*Agent Sessions*"
+             (rsr/agent-sessions--ensure-fresh)
+             (goto-char (point-min))
+             (let (found)
+               (while (and (not found) (not (eobp)))
+                 (let ((s (magit-section-at)))
+                   (if (and s (memq (oref s type) (quote (rsr/agent-session-workspace rsr/agent-session-folder)))
+                            (equal "@N@" (rsr/agent-sessions--section-name s)))
+                       (setq found (buffer-substring-no-properties (line-beginning-position) (line-end-position)))
+                     (forward-line 1))))
+               (or found "")))' N "$(elisp_str "$1")" | sed -e 's/^"//' -e 's/"$//'
+}
+
+# dash_heading_key NAME KEY: invoke KEY on the workspace or folder heading.
 dash_heading_key() {
   dash_select
-  [ "$(ev_with '(with-current-buffer "*Agent Sessions*"
-                   (goto-char (point-min))
-                   (let (found)
-                     (while (and (not found) (not (eobp)))
-                       (let ((s (magit-section-at)))
-                         (if (and s (memq (oref s type) (quote (rsr/agent-session-repo rsr/agent-session-folder)))
-                                  (string-search "@N@" (buffer-substring-no-properties
-                                                        (line-beginning-position) (line-end-position))))
-                             (setq found t)
-                           (forward-line 1))))
-                     found))' N "$(elisp_str "$1")")" = t ] || return 1
+  [ -n "$(dash_heading_line "$1")" ] || return 1
   ev_with '(with-current-buffer "*Agent Sessions*"
              (call-interactively (key-binding (kbd "@K@")))
              t)' K "$(elisp_str "$2")" >/dev/null
@@ -486,12 +491,21 @@ sorted_panes() { shown_panes | tr ' ' '\n' | sort | tr '\n' ' '; }
 sorted_of() { printf '%s\n' "$@" | sort | tr '\n' ' '; }
 # grab_new BEFORE: the owner id, buffer and row id of the terminal that appeared since BEFORE.
 grab_new() {
-  wait_for '[ "$(keel_ids | sort | wc -l)" -gt "$(echo "$1" | grep -c .)" ]' 10 || return 1
-  oid=$(comm -13 <(echo "$1") <(keel_ids | sort) | head -1)
+  local before=$1
+  wait_for '[ "$(keel_ids | wc -l)" -gt "$(echo "$before" | grep -c .)" ]' 10 || return 1
+  oid=$(comm -13 <(echo "$before") <(keel_ids | sort) | head -1)
   buf=$(ev "(buffer-name (rsr/agent-keel--buffer-for-owner-id \"$oid\"))" | tr -d '"')
   sid=$(row_id "$buf")
   sleep 1
 }
+# new_workspace_shell NAME DIR: create a workspace and open its first shell
+# in DIR.  Like new_shell, sets oid, buf and sid.
+new_workspace_shell() {
+  local before; before=$(keel_ids | sort)
+  ev_with '(rsr/agent-workspace-new "@N@" "@D@")' N "$(elisp_str "$1")" D "$(elisp_str "$2")" >/dev/null || return 1
+  grab_new "$before"
+}
+
 # split_below BUF: C-b " in BUF's window; the new shell's names land in oid, buf, sid.
 split_below() {
   local before; before=$(keel_ids | sort)

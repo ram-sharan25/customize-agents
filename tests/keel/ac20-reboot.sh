@@ -47,20 +47,6 @@ row_lost_glyph() {
                                (and (listp f) (memq (quote rsr/agent-session-status-not-running) f))
                                ) t)))))' S "$1"
 }
-# heading_line NAME: the text of the first repository or folder heading naming NAME ("" when none).
-heading_line() {
-  ev_with '(with-current-buffer "*Agent Sessions*"
-             (goto-char (point-min))
-             (let (found)
-               (while (and (not found) (not (eobp)))
-                 (let ((s (magit-section-at))
-                       (l (buffer-substring-no-properties (line-beginning-position) (line-end-position))))
-                   (if (and s (memq (oref s type) (quote (rsr/agent-session-repo rsr/agent-session-folder)))
-                            (string-search "@N@" l))
-                       (setq found l)
-                     (forward-line 1))))
-               (or found "")))' N "$(elisp_str "$1")" | sed -e 's/^"//' -e 's/"$//'
-}
 # owner_cwd ID: the owner's directory for terminal ID.
 owner_cwd() { keel list | awk -v i="$1" '$1==i{for(k=1;k<=NF;k++) if($k=="--"){print $(k-1)}}'; }
 # new_alive_ids: the alive owner ids.
@@ -69,13 +55,15 @@ alive_ids() { keel list | awk 'NR>1 && $2=="alive"{print $1}'; }
 buf_of() { ev_with '(buffer-name (rsr/agent-keel--buffer-for-owner-id "@O@"))' O "$1" | tr -d '"'; }
 
 # --- the terminals -------------------------------------------------------------
-# A and C: a set in alpha (C-b " from A); B: an agent in $KEEL_PROJECT; D in beta; E in gamma.
-new_shell "$keel_dir/alpha" || fail AC20 "no shell in alpha"; oa=$oid; ba=$buf; sa=$sid
-split_below "$ba" || fail AC20 "no second shell in alpha"; oc=$oid; bc=$buf; sc=$sid
+# A and C share a split set. B, D and E each have a workspace of their own.
+# Workspace names deliberately differ from checkout names.
+new_workspace_shell ac20-pair "$keel_dir/alpha" || fail AC20 "no shell in ac20-pair"; oa=$oid; ba=$buf; sa=$sid
+split_below "$ba" || fail AC20 "no second shell in ac20-pair"; oc=$oid; bc=$buf; sc=$sid
 [ "$(set_of "$ba")" = "$(set_of "$bc")" ] && [ "$(set_of "$ba")" != nil ] || fail AC20 "A and C are not a set"
-new_shell "$KEEL_PROJECT"   || fail AC20 "no agent shell"; ob=$oid; bb=$buf; sb=$sid
-new_shell "$keel_dir/beta"  || fail AC20 "no shell in beta"; od=$oid; bd=$buf; sd=$sid
-new_shell "$keel_dir/gamma" || fail AC20 "no shell in gamma"; oe=$oid; be=$buf; se=$sid
+new_workspace_shell ac20-agent "$KEEL_PROJECT" || fail AC20 "no agent shell"; ob=$oid; bb=$buf; sb=$sid
+agent_workspace=$(ev 'rsr/agent-workspace-current')
+new_workspace_shell ac20-ended "$keel_dir/beta" || fail AC20 "no shell in ac20-ended"; od=$oid; bd=$buf; sd=$sid
+new_workspace_shell ac20-spare "$keel_dir/gamma" || fail AC20 "no shell in ac20-spare"; oe=$oid; be=$buf; se=$sid
 
 pane_run "$ba" "cd /tmp; echo old-line-a-$$"
 pane_run "$bc" "cd $keel_dir/scratch; echo old-line-c-$$"
@@ -88,8 +76,8 @@ printf '{"hook_event_name":"SessionStart","session_id":"%s","cwd":"%s"}' "$asid"
 ev "(rsr/agent-hook-notify \"$sb\" \"claude\" \"$keel_dir/hook.json\")" >/dev/null
 printf '{"hook_event_name":"UserPromptSubmit","session_id":"%s","cwd":"%s"}' "$asid" "$KEEL_PROJECT" > "$keel_dir/hook2.json"
 ev "(rsr/agent-hook-notify \"$sb\" \"claude\" \"$keel_dir/hook2.json\")" >/dev/null
-# B in a folder, as AC19 does
-ev_with '(let* ((s (rsr/agent-sessions--session-for-id "@S@")) (f (rsr/agent-sessions--folder-create "ac20-folder" (rsr/agent-sessions--session-repo s)))) (rsr/agent-sessions--folder-set s (plist-get f :id)) t)' S "$sb" >/dev/null
+# Put B in a folder of its workspace.
+ev_with '(let* ((s (rsr/agent-sessions--session-for-id "@S@")) (f (rsr/agent-sessions--folder-create "ac20-folder" @W@))) (rsr/agent-sessions--folder-set s (plist-get f :id)) t)' S "$sb" W "$agent_workspace" >/dev/null || fail AC20 "could not file B"
 pane_run "$bb" "echo old-line-b-$$"
 wait_for "pane_text $oa | grep -q old-line-a-$$ && pane_text $oc | grep -q old-line-c-$$ && pane_text $ob | grep -q old-line-b-$$" 10 || fail AC20 "the shells did not print"
 # No sync is run: the exit record must ask the owner for each directory itself.
@@ -129,10 +117,10 @@ for o in "$oa" "$oc" "$ob" "$oe"; do
   case " $lost " in *" $o "*) ;; *) fail AC20 "owner id $o is not lost (lost: $lost)" ;; esac
 done
 case " $lost " in *" $od "*) fail AC20 "D, ended by hand, is lost: $lost" ;; esac
-[ -n "$(heading_line alpha)" ] || fail AC20 "no alpha heading"
-[ -n "$(heading_line gamma)" ] || fail AC20 "no gamma heading"
-[ -n "$(heading_line "${KEEL_PROJECT##*/}")" ] || fail AC20 "no heading for the project repository"
-[ -z "$(heading_line beta)" ] || fail AC20 "a beta heading (D's repository has no row): $(heading_line beta)"
+for w in ac20-pair ac20-agent ac20-spare; do
+  [ -n "$(dash_heading_line "$w")" ] || fail AC20 "no heading for workspace $w"
+done
+[ -z "$(dash_heading_line ac20-ended)" ] || fail AC20 "ac20-ended is still on the dashboard after losing its last row"
 [ "$(ev '(with-current-buffer "*Agent Sessions*" (how-many (char-to-string #x25cc) (point-min) (point-max)))')" = 4 ] \
   || fail AC20 "the dashboard does not show four not-running marks"
 [ "$(keel_alive)" = 0 ] || fail AC20 "something was started: $(keel list)"
@@ -149,7 +137,7 @@ msg_mark
 dash_key "$la" RET
 msg_has "Not running" || fail AC20 "RET on a lost row does not say \"Not running\""
 [ "$(keel_alive)" = 0 ] || fail AC20 "RET on a lost row started something"
-[[ "$(heading_line ac20-folder)" == *"(0)"* ]] || fail AC20 "the folder heading does not read (0): $(heading_line ac20-folder)"
+[[ "$(dash_heading_line ac20-folder)" == *"(0)"* ]] || fail AC20 "the folder heading does not read (0): $(dash_heading_line ac20-folder)"
 # N from the top lands on no lost row
 dash_select
 ev '(with-current-buffer "*Agent Sessions*" (goto-char (point-min)) t)' >/dev/null
@@ -179,19 +167,19 @@ wait_for "pane_all $na | grep -q old-line-a-$$" 10 || fail AC20 "the old line of
   || fail AC20 "no fresh prompt below A's old line"
 case " $(lost_ids) " in *" $ob "*) ;; *) fail AC20 "B is no longer lost after A and C were restarted: $(lost_ids)" ;; esac
 
-# B: by its repository's heading; its folder heading counts it once it runs
+# B: by its workspace heading; its folder heading counts it once it runs
 msg_mark
-dash_heading_key "${KEEL_PROJECT##*/}" R || fail AC20 "no heading for the project repository"
-wait_for '[ "$(keel_alive)" = 3 ]' 6 || fail AC20 "R on the project heading did not restart B within 6 s: $(keel list)"
+dash_heading_key ac20-agent R || fail AC20 "no heading for workspace ac20-agent"
+wait_for '[ "$(keel_alive)" = 3 ]' 6 || fail AC20 "R on the workspace heading did not restart B within 6 s: $(keel list)"
 nb=$(alive_ids | grep -vxF -e "$nc" -e "$na" | head -1)
 wait_for "pane_all $nb | tr -d ' \n' | grep -q claude--resume$asid" 15 \
   || { pane_all "$nb" >&2; fail AC20 "B's pane has no claude --resume $asid typed"; }
 # the restarted row joins its folder a moment after its pane opens
-wait_for '[[ "$(heading_line ac20-folder)" == *"(1)"* ]]' 15 \
-  || fail AC20 "the folder heading does not read (1): $(heading_line ac20-folder)"
+wait_for '[[ "$(dash_heading_line ac20-folder)" == *"(1)"* ]]' 15 \
+  || fail AC20 "the folder heading does not read (1): $(dash_heading_line ac20-folder)"
 msg_mark
-dash_heading_key "${KEEL_PROJECT##*/}" R || fail AC20 "no heading for the project repository (second R)"
-msg_has "Nothing to restart" || fail AC20 "R on the heading again does not say \"Nothing to restart\""
+dash_heading_key ac20-agent R || fail AC20 "no heading for workspace ac20-agent (second R)"
+msg_has "Nothing to restart under ac20-agent" || fail AC20 "R on the heading again does not say \"Nothing to restart\""
 [ "$(keel_alive)" = 3 ] || fail AC20 "the second R on the heading started something: $(keel list)"
 
 # RET on A: A and C in two windows, in the old places
