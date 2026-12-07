@@ -316,14 +316,23 @@ pane_count() {
 
 # --- helpers added with the Task 29 scripts ----------------------------------
 
-# detach_pane OID: kill the pane's buffer answering "n" (the terminal keeps
-# running), then wait for the adoption that follows at once; sets $buf to the
-# new pane's buffer.
+# detach_pane OID: kill the pane's buffer answering "n" to the kill prompt
+# (`y-or-n-p', see `rsr/agent-keel--query-kill'; the terminal keeps running),
+# then wait for the adoption that follows at once; sets $buf to the new pane's
+# buffer.  Fails unless the prompt was asked, the old buffer is gone and the
+# terminal is still alive.
 detach_pane() {
-  ev "(let ((b (rsr/agent-keel--buffer-for-owner-id \"$1\")))
-        (cl-letf (((symbol-function 'yes-or-no-p) (lambda (&rest _) nil))) (kill-buffer b)) t)" >/dev/null
+  local old asked
+  old=$(ev "(let ((b (rsr/agent-keel--buffer-for-owner-id \"$1\"))) (and b (buffer-name b)))" | tr -d '"')
+  [ -n "$old" ] && [ "$old" != nil ] || { echo "detach_pane: no pane for $1" >&2; return 1; }
+  asked=$(ev "(let ((b (rsr/agent-keel--buffer-for-owner-id \"$1\")) (asked nil))
+        (cl-letf (((symbol-function 'y-or-n-p) (lambda (&rest _) (setq asked t) nil)))
+          (kill-buffer b))
+        (format \"%s %s\" asked (buffer-live-p b)))" | tr -d '"')
+  [ "$asked" = "t nil" ] || { echo "detach_pane: asked/still-live was [$asked], wanted [t nil]" >&2; return 1; }
   wait_for "[ \"\$(ev '(and (rsr/agent-keel--buffer-for-owner-id \"$1\") t)')\" = t ]" 10 || return 1
   buf=$(ev "(buffer-name (rsr/agent-keel--buffer-for-owner-id \"$1\"))" | tr -d '"')
+  keel list | awk -v id="$1" 'NR>1 && $1==id && $2=="alive"{f=1} END{exit !f}' || { echo "detach_pane: terminal $1 is not alive after the detach" >&2; return 1; }
   sleep 1
 }
 
