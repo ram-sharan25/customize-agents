@@ -22,19 +22,39 @@ check_agent() { # NAME COMMAND
   # A project not yet trusted asks first.  The script does not answer: trusting
   # a folder is the user's grant in the agent's own configuration.  It records
   # the agent as UNCHECKED; trust $KEEL_PROJECT once by hand in agy, rerun.
-  wait_for 'pane_text "$o" | grep -qi "trust this folder" || [ "$(atype)" = "$name" ]' 30
+  # agy sends no hook before its first prompt, so its wait is the screen: the
+  # trust prompt, or the input box's footer when the folder is already trusted.
+  if [ "$name" = agy ]; then
+    wait_for 'pane_text "$o" | grep -qiF "trust this folder" || pane_text "$o" | grep -qF "? for shortcuts"' 30
+  else
+    wait_for 'pane_text "$o" | grep -qi "trust this folder" || [ "$(atype)" = "$name" ]' 30
+  fi
   if pane_text "$o" | grep -qi "trust this folder"; then
     echo "AC25 $name: UNCHECKED (it asks to trust $KEEL_PROJECT; trust it once by hand, then rerun)"
     unchecked="$unchecked $name"; return
   fi
   # AC7: the hooks reach the row: an agent type, then a status that follows the prompt.
-  if ! wait_for '[ "$(atype)" = "'"$name"'" ] && [ -n "$(status)" ] && [ "$(status)" != nil ]' 90; then
-    echo "AC25: $name: row after 90 s: type=$(atype) status=$(status)"; pane_text "$o" | tail -8
-    soft "$name" "no hook event reached the row (type '$(atype)', status '$(status)')"; return
+  # Pi sends its first event on start.  agy sends none until the first prompt
+  # (its SessionStart came only with a run), so it gets the prompt first and
+  # the hooks are awaited after it.
+  if [ "$name" = agy ]; then
+    wait_for 'pane_text "$o" | grep -qF "? for shortcuts"' 30 || {
+      echo "AC25: $name: no input box on screen"; pane_text "$o" | tail -8
+      soft "$name" "the input box never came up"; return; }
+    ev "(rsr/agent-sessions--terminal-send (get-buffer \"$b\") \"say hi. Answer in the terminal only: create no files and no artifacts.\")" >/dev/null
+    wait_for '[ "$(atype)" = "'"$name"'" ] && [ -n "$(status)" ] && [ "$(status)" != nil ]' 90 || {
+      echo "AC25: $name: row after the prompt: type=$(atype) status=$(status)"; pane_text "$o" | tail -8
+      soft "$name" "no hook event reached the row (type '$(atype)', status '$(status)')"; return; }
+    echo "AC25: $name: hooks arrived after the first prompt, type $(atype), status $(status)"
+  else
+    if ! wait_for '[ "$(atype)" = "'"$name"'" ] && [ -n "$(status)" ] && [ "$(status)" != nil ]' 90; then
+      echo "AC25: $name: row after 90 s: type=$(atype) status=$(status)"; pane_text "$o" | tail -8
+      soft "$name" "no hook event reached the row (type '$(atype)', status '$(status)')"; return
+    fi
+    echo "AC25: $name: hooks arrived, type $(atype), status $(status)"
+    sleep 4
+    ev "(rsr/agent-sessions--terminal-send (get-buffer \"$b\") \"say hi. Answer in the terminal only: create no files and no artifacts.\")" >/dev/null
   fi
-  echo "AC25: $name: hooks arrived, type $(atype), status $(status)"
-  sleep 4
-  ev "(rsr/agent-sessions--terminal-send (get-buffer \"$b\") \"say hi. Answer in the terminal only: create no files and no artifacts.\")" >/dev/null
   wait_for '[ "$(status)" = running ]' 60 && echo "AC25: $name: running after the prompt" || soft "$name" "the status never read running after a prompt (status $(status))"
   wait_for '[ "$(status)" = needs-attention ] || [ "$(status)" = stopped ]' 180 \
     && echo "AC25: $name: answered, status $(status)" || { soft "$name" "no stop after the answer (status $(status))"; return; }
