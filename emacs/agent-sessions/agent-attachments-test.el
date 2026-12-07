@@ -15,7 +15,6 @@
 (defvar embark-keymap-alist)
 (defvar embark-prompter)
 (defvar embark-quit-after-action)
-(defvar embark-transformer-alist)
 (declare-function embark--act "embark" (action target &optional quit))
 
 (defmacro rsr/agent-attachments-test--with-db (&rest body)
@@ -1047,26 +1046,6 @@ agent A2 (\"sid2\") in F; `f' is F's owner, `a1' and `a2' the agents' owners."
        (ignore a1 a2)
        ,@body)))
 
-(defun rsr/agent-attachments-test--inspect (command &optional choose)
-  "Run COMMAND and capture the real completion table and its annotations.
-CHOOSE takes the candidates and may select one or invoke a prompt-local key."
-  (let (picker (minibuffer-setup-hook nil) (rsr/agent-sessions-icons nil))
-    (cl-letf (((symbol-function 'rsr/agent-sessions--picker-consult-p) #'ignore)
-              ((symbol-function 'completing-read)
-               (lambda (prompt table &rest _)
-                 (let* ((metadata (completion-metadata "" table nil))
-                        (category (completion-metadata-get metadata 'category))
-                        (candidates (all-completions "" table))
-                        (affix (completion-metadata-get metadata 'affixation-function)))
-                   (setq picker (list :prompt prompt :category category :candidates candidates
-                                      :affixes (funcall affix candidates)))
-                   (if choose (funcall choose candidates) "")))))
-      (funcall command))
-    picker))
-
-(defmacro rsr/agent-attachments-test--inspect-picker (&rest body)
-  `(rsr/agent-attachments-test--inspect (lambda () ,@body)))
-
 (defun rsr/agent-attachments-test--inspect-search (command &optional choose)
   "Run COMMAND and inspect its search line and real completion candidates.
 If CHOOSE is supplied, select the candidate it returns."
@@ -1107,19 +1086,14 @@ If CHOOSE is supplied, select the candidate it returns."
 
 (defun rsr/agent-attachments-test--act (picker regexp key)
   "Invoke action KEY on the candidate matching REGEXP in PICKER."
-  (let* ((map (if (eq (plist-get picker :category) 'agent-attachment-history)
-                  rsr/agent-attachments-history-action-map
-                rsr/agent-attachments-action-map))
-         (rows (seq-filter (lambda (s) (get-text-property 0 'rsr/agent-attachment-row s))
+  (let* ((rows (seq-filter (lambda (s) (get-text-property 0 'rsr/agent-attachment-row s))
                            (plist-get picker :candidates)))
-         (target (rsr/agent-attachments-test--candidate regexp rows)))
-    (funcall (keymap-lookup map key) target)))
-
-(defun rsr/agent-attachments-test--prompt-key (key)
-  "In a simulated minibuffer, run KEY from the current reader's setup hook."
-  (with-temp-buffer
-    (run-hooks 'minibuffer-setup-hook)
-    (call-interactively (key-binding (kbd key)))))
+         (candidate (rsr/agent-attachments-test--candidate regexp rows))
+         (target (rsr/agent-search--embark (plist-get picker :category) candidate))
+         (map (if (eq (car target) 'agent-attachment-history)
+                  rsr/agent-attachments-history-action-map
+                rsr/agent-attachments-action-map)))
+    (funcall (keymap-lookup map key) (cdr target))))
 
 (ert-deftest rsr/agent-attachments-list-level-in-a-terminal-and-by-default ()
   (rsr/agent-attachments-test--with-tree
@@ -1480,98 +1454,46 @@ If CHOOSE is supplied, select the candidate it returns."
 ;;;; Completion metadata
 
 (ert-deftest rsr/agent-attachments-picker-metadata-and-unique-candidates ()
-  (let* ((path (expand-file-name (concat (make-string 55 ?x) "/end.md") "~/"))
-         (file (list :kind 'file :target (concat "file:" path) :label "Same"))
-         (member (list :kind 'agent :target "agent-session:claude::sid::/tmp/"
-                       :derived t :member t :label "Same"))
-         (inbox (list :kind 'pr :category 'inbox :target "https://example.invalid/p"
-                      :label "Same (2)"))
-         (worktree (list :kind 'worktree :target "file:/zz/tree/" :label "Tree"))
-         (rsr/agent-sessions-icons nil))
-    (cl-letf (((symbol-function 'rsr/agent-sessions--picker-consult-p) #'ignore)
-              ((symbol-function 'rsr/agent-attachments--missing-p)
-               (lambda (row) (eq row file)))
-              ((symbol-function 'completing-read)
-               (lambda (_prompt table _predicate require-match &rest _)
-                 (let* ((md (completion-metadata "" table nil))
-                        (group (completion-metadata-get md 'group-function))
-                        (affix (completion-metadata-get md 'affixation-function))
-                        (candidates (all-completions "" table))
-                        (annotations (funcall affix candidates)))
-                   (should require-match)
-                   (should (eq 'agent-attachment (completion-metadata-get md 'category)))
-                   (dolist (property '(display-sort-function cycle-sort-function))
-                     (should (eq 'identity (completion-metadata-get md property))))
-                   (should (= 4 (length (delete-dups (copy-sequence candidates)))))
-                   (should (equal '("Inbox" "Worktrees" "Agents" "Files")
-                                  (mapcar (lambda (c) (funcall group c nil)) candidates)))
-                   (should (equal (car candidates) (funcall group (car candidates) t)))
-                   (should (equal '("r " "w " "a " "f ") (mapcar #'cadr annotations)))
-                   (cl-loop for (_ _ suffix) in annotations
-                            for (state . face) in '(("unread" . warning) nil
-                                                   ("member" . success) ("missing" . error))
-                            when state do
-                            (should (eq face (get-text-property (string-search state suffix) 'face suffix))))
-                   (should (string-match-p "…[x]+/end\\.md" (nth 2 (car (last annotations)))))
-                   ;; RET can accept typed text with different case and no properties.
-                   (downcase (substring-no-properties (car (last candidates))))))))
-      (should (eq file (rsr/agent-attachments--select-row
-                        "Pick: " (list file member worktree inbox) 'agent-attachment))))))
-
-(ert-deftest rsr/agent-attachments-picker-does-not-load-consult ()
-  (let ((orig (symbol-function 'require))
-        (rsr/agent-sessions-icons nil))
-    (cl-letf (((symbol-function 'rsr/agent-sessions--picker-consult-p) #'ignore)
-              ((symbol-function 'require)
-               (lambda (feature &optional filename noerror)
-                 (should-not (eq feature 'consult))
-                 (funcall orig feature filename noerror)))
-              ((symbol-function 'completing-read) (lambda (&rest _) "")))
-      (should-not (rsr/agent-attachments--select-row "Pick: " nil 'agent-attachment)))))
-
-(ert-deftest rsr/agent-attachments-picker-consult-narrow-and-affixation ()
-  (let ((file '(:kind file :target "file:/zz/report" :label "Report"))
-        (issue '(:kind issue :target "https://example.invalid/i" :label "Issue"))
-        (inbox '(:kind file :category inbox :target "file:/zz/sent" :label "Sent"))
-        (unknown '(:kind retired :category inbox :target "https://example.invalid/old" :label "Old"))
-        (rsr/agent-sessions-icons nil))
-    (cl-letf (((symbol-function 'rsr/agent-sessions--picker-consult-p) (lambda () t))
-              ((symbol-function 'consult--read)
-               (lambda (candidates &rest opts)
-                 (let* ((narrow (plist-get opts :narrow))
-                        (pred (plist-get narrow :predicate))
-                        (group (plist-get opts :group)))
-                   (should (eq 'agent-attachment-history (plist-get opts :category)))
-                   (should (equal '(?b ?w ?a ?t ?p ?c ?i ?r ?n ?g ?f ?o)
-                                  (mapcar #'car (plist-get narrow :keys))))
-                   (should-not (plist-get opts :sort))
-                   (should (equal '("Inbox" "Inbox" "Issues" "Files")
-                                  (mapcar (lambda (c) (funcall group c nil)) candidates)))
-                   (with-temp-buffer
-                     (setq-local consult--narrow ?f)
-                     (should (equal '("Sent" "Report") (seq-filter pred candidates)))
-                     ;; An inbox row from a retired kind still belongs in Inbox.
-                     (setq-local consult--narrow ?b)
-                     (should (equal '("Sent" "Old") (seq-filter pred candidates))))
-                   (should (equal "i " (cadr (funcall (plist-get opts :annotate) "Issue"))))
-                   (should (equal "? " (cadr (funcall (plist-get opts :annotate) "Old"))))
-                   (funcall (plist-get opts :lookup) "Issue")))))
-      (should (eq issue (rsr/agent-attachments--select-row
-                         "History: " (list file issue inbox unknown) 'agent-attachment-history))))))
+  (rsr/agent-attachments-test--with-db
+    (let* ((path (expand-file-name (concat (make-string 55 ?x) "/end.md") "~/"))
+           (file (list :kind 'file :target (concat "file:" path) :label "Same"))
+           (member (list :kind 'agent :target "agent-session:claude::sid::/tmp/"
+                         :derived t :member t :label "Same"))
+           (inbox (list :kind 'pr :category 'inbox :target "https://example.invalid/p"
+                        :label "Same (2)"))
+           (worktree (list :kind 'worktree :target "file:/zz/tree/" :label "Tree"))
+           (rsr/agent-sessions-icons nil) opened)
+      (dolist (row (list file member worktree inbox))
+        (nconc row (list :owner-kind 'session :owner-key (cdr s))))
+      (cl-letf (((symbol-function 'rsr/agent-attachments--collect)
+                 (lambda (_) (list file member worktree inbox)))
+                ((symbol-function 'rsr/agent-attachments--missing-p) (lambda (row) (eq row file)))
+                ((symbol-function 'rsr/agent-attachments-visit) (lambda (row) (setq opened row))))
+        (let* ((picker (rsr/agent-attachments-test--inspect-search
+                        (lambda () (rsr/agent-search s))
+                        (lambda (candidates) (downcase (substring-no-properties (car (last candidates)))))))
+               (candidates (plist-get picker :candidates))
+               (annotations (plist-get picker :affixes)))
+          (should (eq 'agent-attachment (plist-get picker :category)))
+          (should (= 4 (length (delete-dups (copy-sequence candidates)))))
+          (should (equal '("Inbox" "Worktrees" "Agents" "Files")
+                         (mapcar (lambda (c) (rsr/agent-search--group c nil)) candidates)))
+          (should (equal (car candidates) (rsr/agent-search--group (car candidates) t)))
+          (should (equal '("r " "w " "a " "f ") (mapcar #'cadr annotations)))
+          (cl-loop for (_ _ suffix) in annotations
+                   for (state . face) in '(("unread" . warning) nil
+                                          ("member" . success) ("missing" . error))
+                   when state do
+                   (should (eq face (get-text-property (string-search state suffix) 'face suffix))))
+          (should (string-match-p "…[x]+/end\\.md" (nth 2 (car (last annotations)))))
+          (should (eq file opened)))))))
 
 (ert-deftest rsr/agent-attachments-picker-respects-icons-setting ()
   (let ((rsr/agent-sessions-icons nil)
         (row '(:kind file :target "file:/zz/report" :label "Report")))
     (cl-letf (((symbol-function 'nerd-icons-octicon)
-               (lambda (&rest _) (ert-fail "called nerd-icons when icons disabled")))
-              ((symbol-function 'rsr/agent-sessions--picker-consult-p) #'ignore)
-              ((symbol-function 'completing-read)
-               (lambda (_ table &rest _)
-                 (let ((affix (completion-metadata-get (completion-metadata "" table nil)
-                                                       'affixation-function)))
-                   (should (equal "f " (cadr (car (funcall affix '("Report")))))))
-                 "Report")))
-      (should (eq row (rsr/agent-attachments--select-row "Pick: " (list row) 'agent-attachment))))))
+               (lambda (&rest _) (ert-fail "called nerd-icons when icons disabled"))))
+      (should (equal "f " (cadr (rsr/agent-attachments--affix "Report" row)))))))
 
 (ert-deftest rsr/agent-attachments-picker-orders-unread-then-visits-within-kind ()
   (let* ((rows (append
@@ -1583,13 +1505,15 @@ If CHOOSE is supplied, select the candidate it returns."
                           ("Read-unvisited" "1" nil) ("Unread-recent" nil "9")
                           ("Unread-tie" nil "2") ("Read-old" "1" "8")))
                 (list (list :kind 'file :label "File-older" :target "file:/zz/old" :visited-at "10")
-                      (list :kind 'file :label "File-newer" :target "file:/zz/new" :visited-at "500"))))
-         (picker (rsr/agent-attachments-test--inspect-picker
-                   (rsr/agent-attachments--select-row "Pick: " rows 'agent-attachment))))
-    (should (equal '("Unread-recent" "Unread-old" "Unread-tie"
-                     "Read-recent" "Read-old" "Read-unvisited"
-                     "File-newer" "File-older")
-                   (plist-get picker :candidates)))))
+                      (list :kind 'file :label "File-newer" :target "file:/zz/new" :visited-at "500")))))
+    (rsr/agent-attachments-test--with-db
+      (dolist (row rows) (nconc row (list :owner-kind 'session :owner-key (cdr s))))
+      (cl-letf (((symbol-function 'rsr/agent-attachments--collect) (lambda (_) rows)))
+        (let ((picker (rsr/agent-attachments-test--search-at s)))
+          (should (equal '("Unread-recent" "Unread-old" "Unread-tie"
+                           "Read-recent" "Read-old" "Read-unvisited"
+                           "File-newer" "File-older")
+                         (rsr/agent-attachments-test--labels picker))))))))
 
 (ert-deftest rsr/agent-attachments-picker-embark-keymaps ()
   (skip-unless (require 'embark nil t))
@@ -1626,8 +1550,12 @@ If CHOOSE is supplied, select the candidate it returns."
                    (dead-shell '(:kind terminal :target "agent-terminal:dead-shell" :label "Dead Shell"))
                    (dead-agent '(:kind agent :target "agent-session:claude::dead-sid::/tmp/" :label "Dead Agent"))
                    (missing-file '(:kind file :target "file:/nonexistent/missing-preview-file" :label "Missing"))
-                   (issue '(:kind issue :target "https://example.invalid/ENG-1" :label "Issue")))
-              (cl-letf (((symbol-function 'rsr/agent-attachments--terminal-buffer)
+                   (issue '(:kind issue :target "https://example.invalid/ENG-1" :label "Issue"))
+                   (mock-rows (mapcar (lambda (r) (append r (list :owner-kind 'session :owner-key (cdr s))))
+                                      (list shell dead-shell dead-agent missing-file issue))))
+              (cl-letf (((symbol-function 'rsr/agent-attachments--collect)
+                         (lambda (_) (cons row mock-rows)))
+                        ((symbol-function 'rsr/agent-attachments--terminal-buffer)
                          (lambda (key) (and (equal key "123") pane)))
                         ((symbol-function 'rsr/agent-sessions--buffer-for-agent-session) #'ignore)
                         ((symbol-function 'rsr/agent-attachments--open) (lambda (_) (ert-fail "opened a row")))
@@ -1635,12 +1563,15 @@ If CHOOSE is supplied, select the candidate it returns."
                         ((symbol-function 'rsr/agent-sessions--create-terminal) (lambda (&rest _) (ert-fail "started terminal")))
                         ((symbol-function 'browse-url) (lambda (&rest _) (ert-fail "browsed url")))
                         ((symbol-function 'consult--read)
-                         (lambda (_ &rest opts)
-                           (let ((state (plist-get opts :state))
-                                 (lookup (plist-get opts :lookup)))
+                         (lambda (table &rest opts)
+                           (let* ((state (plist-get opts :state))
+                                  (initial (plist-get opts :initial))
+                                  (lookup (lambda (label)
+                                            (funcall (plist-get opts :lookup)
+                                                     (concat initial (car (all-completions
+                                                                           (concat initial label) table)))
+                                                     nil initial))))
                              (should state)
-                             ;; Attachment pickers use Consult's auto preview (no :preview-key override).
-                             (should-not (plist-member opts :preview-key))
                              (funcall state 'setup nil)
                              (funcall state 'preview (funcall lookup "Report"))
                              (should (eq original (window-buffer behind)))
@@ -1657,10 +1588,8 @@ If CHOOSE is supplied, select the candidate it returns."
                              (funcall state 'preview nil)
                              (funcall state 'exit nil)
                              (funcall state 'return nil))
-                           (funcall (plist-get opts :lookup) ""))))
-                (should-not (rsr/agent-attachments--select-row
-                             "Preview: " (list row shell dead-shell dead-agent missing-file issue)
-                             'agent-attachment)))
+                           'no-row)))
+                (should-not (rsr/agent-search s)))
               (should (window-configuration-equal-p before (current-window-configuration)))
               (should (buffer-live-p pane))
               (should (equal row (rsr/agent-attachments--row id)))))
@@ -1735,20 +1664,6 @@ folder F with a row, `empty' the old empty folder E, `a1' the ended agent."
               (rsr/agent-workspace-current w))
          ,@body))))
 
-(ert-deftest rsr/agent-attachments-history-picker-shows-old-rows-newest-first-within-kind ()
-  (rsr/agent-attachments-test--with-history
-    (rsr/agent-attachments--attach (rsr/agent-attachments--owner 'workspace w)
-                                   'plan "file:/zz/second-gen/" "Second generation")
-    (rsr/agent-workspace--end w)
-    (let* ((picker (rsr/agent-attachments-test--inspect-picker (rsr/agent-attachments-history "A")))
-           (text (rsr/agent-attachments-test--picker-text picker)))
-      (should (eq 'agent-attachment-history (plist-get picker :category)))
-      (should (equal "A (history) › " (plist-get picker :prompt)))
-      (should (string-match-p "Old folder plan.*folder F.*ended 20[0-9][0-9]-" text))
-      (should (string-match-p "Old report.*unread" text))
-      (should (string-match-p "Old agent link" text))
-      (should (< (string-match "Second generation" text) (string-match "Old workspace plan" text))))))
-
 (ert-deftest rsr/agent-attachments-history-folders-survive-a-restart-and-leave-the-live-tree ()
   (rsr/agent-attachments-test--with-history
     (sqlite-close (rsr/agent-sessions--db))
@@ -1759,48 +1674,6 @@ folder F with a row, `empty' the old empty folder E, `a1' the ended agent."
     (cl-letf (((symbol-function 'y-or-n-p) (lambda (_) t)))
       (rsr/agent-attachments-history-clear "A"))
     (should-not (rsr/agent-attachments--history-folders "A"))))
-
-(ert-deftest rsr/agent-attachments-history-a-attaches-one-again-to-the-current-workspace ()
-  (rsr/agent-attachments-test--with-history
-    (let ((picker (rsr/agent-attachments-test--inspect-picker (rsr/agent-attachments-history "A"))))
-      (rsr/agent-attachments-test--act picker "Old folder plan" "a")
-      (let ((rows (rsr/agent-attachments--rows (list (rsr/agent-attachments--owner 'workspace w)))))
-        (should (= 1 (length rows)))
-        (should (equal "file:/zz/old-folder-plan/" (plist-get (car rows) :target)))
-        (should (equal "Old folder plan" (plist-get (car rows) :label)))
-        (should (eq 'plan (plist-get (car rows) :kind))))
-      (should (= 4 (length (rsr/agent-attachments--history "A"))))
-      (let ((rsr/agent-workspace-current nil))
-        (should-error (rsr/agent-attachments-test--act picker "Old report" "a") :type 'user-error)))))
-
-(ert-deftest rsr/agent-attachments-history-D-clears-one-name-only ()
-  (rsr/agent-attachments-test--with-history
-    (let* ((v (rsr/agent-workspace--create "V"))
-           (owner (rsr/agent-attachments--owner 'workspace v)))
-      (rsr/agent-attachments--attach owner 'plan "file:/zz/v/" "V plan")
-      (rsr/agent-workspace--end v)
-      (let (asked)
-        (dolist (confirm '(nil t))
-          (cl-letf (((symbol-function 'y-or-n-p) (lambda (p) (setq asked p) confirm)))
-            (rsr/agent-attachments-test--inspect
-             (lambda () (rsr/agent-attachments-history "A"))
-             (lambda (_) (rsr/agent-attachments-test--prompt-key "C-c D"))))
-          (should (equal "Clear the history of A? " asked))
-          (should (eq confirm (null (rsr/agent-attachments--history "A"))))))
-      (should (= 1 (length (rsr/agent-attachments--history "V"))))
-      (should-not (plist-get (rsr/agent-attachments-test--inspect-picker
-                              (rsr/agent-attachments-history "A")) :candidates))
-      (should (rsr/agent-workspace--by-name "A")))))
-
-(ert-deftest rsr/agent-attachments-history-opens-the-picked-row ()
-  (rsr/agent-attachments-test--with-history
-    (let (opened)
-      (cl-letf (((symbol-function 'rsr/agent-attachments--open)
-                 (lambda (row) (push (plist-get row :target) opened) t)))
-        (rsr/agent-attachments-test--inspect
-         (lambda () (rsr/agent-attachments-history "A"))
-         (lambda (candidates) (rsr/agent-attachments-test--candidate "Old agent link" candidates))))
-      (should (equal '("https://example.invalid/old") opened)))))
 
 (ert-deftest rsr/agent-attachments-history-share-history-of-the-callers-workspace ()
   (rsr/agent-attachments-test--with-history
