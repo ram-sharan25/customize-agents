@@ -554,42 +554,54 @@
   "Search snapshot memoizes path/git reads during build and unbinds before prompt."
   (should-not rsr/agent-sessions--file-memo)
   (rsr/agent-attachments-test--with-db
-    (let* ((repo (file-name-as-directory (make-temp-file "search-memo-repo-" t)))
+    (let* ((tmp (file-name-as-directory
+                 (file-truename (make-temp-file "search-memo-" t))))
+           (repo (file-name-as-directory (expand-file-name "repo" tmp)))
+           (wt (file-name-as-directory (expand-file-name "wt" tmp)))
            (ws-id (rsr/agent-workspace--create "SearchRepo" repo))
            (ws (rsr/agent-attachments--owner 'workspace ws-id))
            (entries (list (list :title "worker"
                                 :session (list :id "T1" :agent-session-id "sid-1"
-                                               :agent-type 'claude :worktree-path repo))
+                                               :buffer (current-buffer)
+                                               :agent-type 'claude :worktree-path wt))
                           (list :title "worker2"
                                 :session (list :id "T2" :agent-session-id "sid-2"
-                                               :agent-type 'claude :worktree-path repo))))
+                                               :buffer (current-buffer)
+                                               :agent-type 'claude :worktree-path wt))))
            (truename-calls 0)
            (head-reads 0)
            (config-reads 0)
+           (in-truename nil)
            (orig-truename (symbol-function 'file-truename))
            (orig-insert (symbol-function 'insert-file-contents))
-           (prefix (directory-file-name repo))
+           (prefix (directory-file-name wt))
            tree-memo read-memo)
       (unwind-protect
           (progn
+            (make-directory repo t)
             (let ((default-directory repo))
-              (dolist (args '(("init" "-q" "-b" "main")
+              (dolist (args `(("init" "-q" "-b" "main")
                               ("-c" "user.email=t@t" "-c" "user.name=t"
-                               "commit" "-q" "--allow-empty" "-m" "init")))
+                               "commit" "-q" "--allow-empty" "-m" "init")
+                              ("worktree" "add" "-q" "-b" "feat" ,(directory-file-name wt))))
                 (apply #'call-process "git" nil nil nil args)))
             (with-temp-file (expand-file-name ".git/config" repo)
               (insert "[agent-sessions]\n\trepo-name = SearchDemo\n"))
             (rsr/agent-workspace--member-set "sid-1" ws-id)
             (rsr/agent-workspace--member-set "sid-2" ws-id)
             (cl-letf (((symbol-function 'rsr/agent-sessions--live-entries) (lambda () entries))
-                      ((symbol-function 'rsr/agent-attachments--worktrees)
-                       (lambda (_) (list (cons repo "main"))))
                       ((symbol-function 'rsr/agent-attachments--level) (lambda () ws))
                       ((symbol-function 'file-truename)
                        (lambda (filename &rest args)
-                         (when (string-prefix-p prefix (directory-file-name filename))
-                           (cl-incf truename-calls))
-                         (apply orig-truename filename args)))
+                         (if in-truename
+                             (apply orig-truename filename args)
+                           (unwind-protect
+                               (progn
+                                 (setq in-truename t)
+                                 (when (string-prefix-p prefix (directory-file-name filename))
+                                   (cl-incf truename-calls))
+                                 (apply orig-truename filename args))
+                             (setq in-truename nil)))))
                       ((symbol-function 'insert-file-contents)
                        (lambda (filename &rest args)
                          (cond
@@ -600,6 +612,14 @@
                        (lambda (_)
                          (setq read-memo rsr/agent-sessions--file-memo)
                          nil)))
+              ;; Unbound baseline: repeated lookups across workspace and sessions are not shared.
+              (let ((rsr/agent-attachments--entries entries))
+                (rsr/agent-attachments--collect (rsr/agent-attachments--below ws)))
+              (should (> truename-calls 1))
+              (should (> head-reads 1))
+              (should (> config-reads 1))
+              ;; Memoized snapshot: each lookup runs once, and the prompt runs unbound.
+              (setq truename-calls 0 head-reads 0 config-reads 0)
               (let ((orig-build-tree (symbol-function 'rsr/agent-search--build-tree)))
                 (cl-letf (((symbol-function 'rsr/agent-search--build-tree)
                            (lambda ()
@@ -610,15 +630,24 @@
               ;; The prompt loop runs outside the snapshot's memo binding.
               (should-not read-memo)
               (should-not rsr/agent-sessions--file-memo)
-              (should (<= truename-calls 1))
+              (should (= truename-calls 1))
               (should (= config-reads 1))
-              (should (<= head-reads 1))
+              (should (= head-reads 1))
+              ;; Changing git config after the snapshot is visible to a subsequent `--build-scope'.
+              (with-temp-file (expand-file-name ".git/config" repo)
+                (insert "[agent-sessions]\n\trepo-name = SearchNext\n"))
+              (let* ((rsr/agent-attachments--entries entries)
+                     (rsr/agent-search--tree (rsr/agent-search--build-tree))
+                     (scope (rsr/agent-search--build-scope ws)))
+                (should-not rsr/agent-sessions--file-memo)
+                (should (cl-some (lambda (cand) (string-match-p "SearchNext" cand))
+                                 (rsr/agent-search--scope-candidates scope))))
               ;; Error during snapshot build still leaves the memo unbound.
               (cl-letf (((symbol-function 'rsr/agent-search--build-tree)
                          (lambda () (error "snapshot boom"))))
                 (should-error (rsr/agent-search--snapshot nil nil nil))
                 (should-not rsr/agent-sessions--file-memo))))
-        (delete-directory repo t)))))
+        (delete-directory tmp t)))))
 
 (provide 'agent-search-test)
 ;;; agent-search-test.el ends here
