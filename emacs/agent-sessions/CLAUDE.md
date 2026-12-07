@@ -573,7 +573,7 @@ window (`--display-buffer-here`), never the dashboard.
 
 Files: `agent-sessions-keel.el` (the pane, the socket, adoption),
 `agent-sessions-keel-layout.el` (split sets, the C-b keys, the
-sessionizer and the agent commands), `agent-sessions-spool.el` (held events). The owner is the separate `keel` program; its protocol is in its own
+project search entry and the agent commands), `agent-sessions-spool.el` (held events). The owner is the separate `keel` program; its protocol is in its own
 `docs/PROTOCOL.md`. `tests/keel/leanness.sh` counts what this backend added.
 
 **Every terminal has a hidden pane, so the rest of the file is unchanged.**
@@ -1367,19 +1367,20 @@ rule of the keys: **lowercase finds, uppercase attaches one of that kind here,
 | `l` | attach the thing at point; always asks the owner, the level at point preselected |
 | `s` | switch workspace (`all › @workspace `); a new name creates one |
 | `m` | move the agent or shell at point (with its attachments) to another workspace or folder |
-| `h` | the current workspace's history |
+| `h` | search the current workspace name's history (`WORKSPACE › @ended `) |
 | `d` | the full dashboard |
-| `v` | working-view picker of agents and terminals (`C-u` opens the working-view sidebar) |
+| `v` | search working-view agents and terminals (`all › @view `); `C-u` opens the working-view sidebar |
 | `T` | a new shell, at the checkout's root, in the workspace and folder at point |
 
 `C-u` before a find key, or `C-c S` followed by the same key, starts at the
 current workspace. A find in a terminal starts at that session: `C-c ^` in the
 box goes up to its parent, and `C-u` before the find starts at the workspace.
 With no workspace alive these keys offer to create one. `C-b s` in a keel pane is the
-same workspace switch, and `C-b f` the sessionizer: a live workspace by name
-(switch, its screen restored) or a known project (the repository's workspace,
-made with its name and a shell when there is none; a project outside git is
-refused).
+same workspace switch. `C-b f` opens the same search with
+`all › @workspace @project ` prefilled: `RET` switches to a live workspace and
+restores its screen, or opens a project's repository workspace, named after
+the repository and made with a shell when there is none. A project outside git
+is refused.
 
 **Attaching names the find key.** After `P` the message says "Attached plan to
 agent A1 in folder F in workspace W; C-c s p opens it", the key being the kind's
@@ -1431,8 +1432,8 @@ version becomes unreachable; a trigger drops them with the row.
 versions exist so the user can ask "what changed between the last two times an
 agent sent me this file", without git and across uncommitted edits. That was
 the dashboard's `d`/`D` on a file row; when the dashboard stopped drawing file
-rows the diff moved to attachments. Use Embark `=` in the attachment search or
-history picker (`rsr/agent-attachments-submission-diff`). It acts on a stored inbox row of kind
+rows the diff moved to attachments. Use Embark `=` in the attachment search,
+including `@ended` (`rsr/agent-attachments-submission-diff`). It acts on a stored inbox row of kind
 `file` and refuses anything else. Without a prefix it diffs the newest two
 versions of the item, histories merged (`--submitted-versions`, oldest first,
 each history ordered by when it was last saved); `C-u` asks for any version of
@@ -1518,7 +1519,7 @@ id) to the new owner's.
 
 **The dashboard tree is workspaces, folders, rows.** `--build-tree` groups live and lost entries by their member's workspace id (`--workspace-assignments` loaded by `--load-folders`; rendering never writes a member), ordered manually or by workspace recency (`used_seq`). Workspace headings carry `● ` when current, ` [view]` when in the working view, ` !` when any row needs attention, and ` ✉N` for unread inbox rows across the workspace, its folders, and its members. Folder headings carry ` ✉N` for the folder's own unread items (the ones an agent's closing passes up) and its members', so `y` has a visible target. Workspace summaries and folder unread counts read membership from the same loaded member maps (`--workspace-members-cached` over `--workspace-assignments` and `--folder-assignments`, grouped once per redraw as `--members-by-workspace`), so one redraw reads membership from one place with zero `members` queries. A warm redraw runs only four fixed queries — `PRAGMA data_version` (which SQLite bumps when another connection commits, dropping stale load-once caches via `--sync-db-caches`), `rsr/agent-workspace--live`, `rsr/agent-workspace--working-view` (bound once per refresh as `rsr/agent-sessions--working-view-ids`), and `rsr/agent-attachments--unread-table` (bound as `rsr/agent-sessions--unread-table`) — never per-row or per-group queries; a load-once cache dropped by a write or a `data_version` bump reloads on the next redraw. Empty folders are shown dimmed; session rows carry ` ✉N` for unread inbox items and no file/link subsections. A live terminal whose member row is missing from every live workspace is not drawn as a row; the full dashboard ends with a `no workspace: TITLE, …` line so the miss is visible (rendering still writes nothing).
 
-**The working view shares the mode.** `rsr/agent-sessions-working-view` (`C-u C-c s v`) opens `*agent-sessions: working*` through `rsr/agent-sessions--open-buffer` with buffer-local `rsr/agent-sessions--view-filter` set to `'working`; `V` (`rsr/agent-sessions-toggle-dashboard-view`) toggles the sidebar between `*Agent Sessions*` and `*agent-sessions: working*` through `--open-buffer`, preserving `magit-section-ident` point when present. `rsr/agent-sessions-working-view-pick` (`C-c s v`, in `agent-sessions-commands.el`) presents `--working-view-entries` (in `agent-sessions-render.el`, sharing `--visible-nodes` and `--ordered-folder-entries` with `--refresh`) in one `rsr/agent-sessions--pick` call (`agent-working-view`), grouped by workspace and folder, with dashboard icons/faces and status, attention, and unread markers, plus on-demand (`M-.`) pane preview, jumping via `rsr/agent-sessions--show-terminal` (`SINGLE`). `rsr/agent-sessions--refresh` filters `--build-tree`'s workspace nodes via `--visible-nodes` against `rsr/agent-workspace--working-view` and inserts `"No workspace in the working view; W on a workspace adds it\n"` when none match (and "No active sessions." when no live workspace exists at all). `M-n`/`M-p` on a workspace heading there swap only among the workspaces the buffer draws (`--group-at-point` filters its key list by the working view; `--merge-order` keeps the hidden ones' slots), so a move is always visible. `rsr/agent-sessions--refresh-if-visible` refreshes whichever of `*Agent Sessions*` and `*agent-sessions: working*` a window shows and marks the other dirty (see "A dashboard no window shows is not drawn"). The on-screen mark (`--mark-on-screen-soon`/`-now`) and the point `+` leaves on the new row (`--goto-terminal-row`) cover both buffers (`rsr/agent-sessions--dashboard-buffers`); the keel pane order follows the full dashboard's order from data (`--display-order`), not its text. A command that changes what both show (titles, state, notes, order, folders) ends in `rsr/agent-sessions--refresh-all`: this buffer, then the other one if shown, else dirty.
+**The working view shares the mode.** `rsr/agent-sessions-working-view` (`C-u C-c s v`) opens `*agent-sessions: working*` through `rsr/agent-sessions--open-buffer` with buffer-local `rsr/agent-sessions--view-filter` set to `'working`; `V` (`rsr/agent-sessions-toggle-dashboard-view`) toggles the sidebar between `*Agent Sessions*` and `*agent-sessions: working*` through `--open-buffer`, preserving `magit-section-ident` point when present. `C-c s v` opens `all › @view ` in workspace search instead. `rsr/agent-sessions--refresh` filters `--build-tree`'s workspace nodes via `--visible-nodes` against `rsr/agent-workspace--working-view` and inserts `"No workspace in the working view; W on a workspace adds it\n"` when none match (and "No active sessions." when no live workspace exists at all). `M-n`/`M-p` on a workspace heading there swap only among the workspaces the buffer draws (`--group-at-point` filters its key list by the working view; `--merge-order` keeps the hidden ones' slots), so a move is always visible. `rsr/agent-sessions--refresh-if-visible` refreshes whichever of `*Agent Sessions*` and `*agent-sessions: working*` a window shows and marks the other dirty (see "A dashboard no window shows is not drawn"). The on-screen mark (`--mark-on-screen-soon`/`-now`) and the point `+` leaves on the new row (`--goto-terminal-row`) cover both buffers (`rsr/agent-sessions--dashboard-buffers`); the keel pane order follows the full dashboard's order from data (`--display-order`), not its text. A command that changes what both show (titles, state, notes, order, folders) ends in `rsr/agent-sessions--refresh-all`: this buffer, then the other one if shown, else dirty.
 
 **Alerts are gated by the working view, mail is not.** The attention path asks
 `rsr/agent-workspace--alerts-p` about the workspace of the agent whose status
@@ -1686,7 +1687,7 @@ level path, `@` filters, then search text on one line. For example,
 `W › F › @plan report` matches `report` against plans in that folder and below,
 including hidden target and owner text. Multiple kinds match any of those kinds;
 `@inbox`, `@unread`, and `@here` specialize or restrict them, and `@workspace`
-(`@s`) is offered at `all ›` (ignored in attachment matching below the root).
+(`@s`) and `@project` (`@j`) are offered at `all ›` (ignored in attachment matching below the root).
 At `all ›` with `@workspace` (`C-c s s`, `C-b s`), the rows are the live
 workspaces under `Live workspaces`, showing home, member count, current (`●`),
 working view (`[view]`), attention (`!`), and unread (`✉N`) markers, ordered
@@ -1701,6 +1702,22 @@ styles get fuzzy matching in this prompt when `rsr/agent-attachments-fuzzy` is o
 and `vertico-sort-override-function` preserves the `Create workspace` placement
 when `flex` adjusts metadata sorting.
 
+`@view` (`@v`, `C-c s v`) restricts search to the working view's agents and
+terminals, including not-running rows. The search builds its view index once
+on entering `@view` or offering filter chips, reusing its live-entries snapshot
+and `--working-view-entries` (the dashboard's workspace/folder/member ordering).
+Rows carry hidden workspace, folder and provider text and share the dashboard's
+icons, faces, and status, attention, and unread markers. The row itself isn't
+an attachment and doesn't participate in attachment actions. `@agent` and
+`@terminal` narrow by kind; `TAB` or `/` on a typed workspace or folder name
+settles that level while keeping `@view`. `RET` on a live row calls
+`--show-terminal` with `SINGLE`, not a workspace switch with screen restore.
+`@ended` and `@view` are not combined: when `@ended` is settled, history
+takes precedence and the working-view rows are hidden, in rows, lookup, counts
+and chip projections alike. `@ended` typed where it is not offered (`all ›`, or
+below a workspace) still parses and shows nothing, so the hint line says it
+searches a workspace breadcrumb.
+
 `TAB` completes a level or filter, and `TAB` or `/` enters a child level (type
 `/` after a uniquely matching level name, except in `@workspace` mode where `/`
 enters only on an empty field or an exact case-insensitive name match so names
@@ -1711,7 +1728,8 @@ removes it (from `all › @workspace `, `DEL` returns to the full `all › ` sea
 up, past the workspace to `all ›`; `C-c .` toggles `@here`; `C-c k` opens a
 transient keymap (`rsr/agent-search--kind-key`) showing all filter letters,
 even with the footer hidden. It drops labels if they do not fit in two lines,
-marks active chips, only includes `s` at `all ›`, and `C-g` cancels without
+marks active chips, includes `s` and `j` only at `all ›` and `h` only at a workspace
+breadcrumb, and `C-g` cancels without
 leaving the minibuffer. The next letter toggles that filter; `C-c DEL` clears
 settled filters but leaves an unfinished `@` word. `C-c ?` toggles key hints
 for the search session (also across `C-c f` and return). Setting
@@ -1734,7 +1752,7 @@ to the popup width. Its renderer reads cached row capabilities from affixation
 instead of querying SQLite or touching the disk, and offers `C-.` only when
 bound to `embark-act`. Typing an unfinished `@` word narrows the choices; `TAB`
 sets the selected chip and `DEL` only cancels a bare `@`. Chip annotations show
-the short letter, meaning, and how many attachment or workspace rows adding it
+the short letter, meaning, and how many search rows adding it
 would keep (with `0` dimmed). `rsr/agent-search--filter-counts` projects these
 from the snapshot, caching by scope and set of already settled chips.
 
@@ -1770,32 +1788,33 @@ from Embark's own optional confirmation). Derived rows are skipped in a batch.
 category, grouping, affixation and identity sorting to Consult and stock
 `completing-read`. The layer disambiguates `(label . value)` pairs once and
 uses the same index for group titles, affixes, preview, final selection and
-Embark. The sessionizer (`agent-sessionizer`, `C-b f`, grouping live
-workspaces and known projects) uses `rsr/agent-workspace--pick`.
-`agent-working-view` (`C-c s v`) uses the same
-layer to list working-view agents and terminals under `WORKSPACE › FOLDER`
-headings (plain `WORKSPACE` for unfiled entries). The candidate includes
-searchable, invisible workspace, folder and provider/terminal text. Consult
-narrows via `w` (unfiled), `f` (filed), `s` (agents), and `t` (terminals), then
-`SPC`. The affix reuses dashboard glyphs, row faces, and workspace markers;
-`--icon` and `--dress` take `face` for the picker instead of the dashboard's
-`font-lock-face`. The live kill picker uses `agent-live-session` so it keeps
-its original formatting and height. Workspace rows share marker formatting with the
-dashboard; `rsr/agent-workspace--ordered` puts unread workspaces first (preserving
-`used_seq` order) and the current workspace last. Workspace search, attachment
-history, the working-view picker, and the sessionizer can opt into
-Vertico-posframe. `agent-attachment-choice`
+Embark. In workspace search, `@project` (`@j`) at `all ›` adds a separate
+Projects group, from Magit's configured local repository scan and Projectile's
+already-known projects. The list is cached for the prompt, does not run git
+or load Projectile, and omits checkouts of a repository already open as a
+workspace, including linked worktrees. `@workspace @project` keeps both kinds
+and still offers the Create workspace row. Like `@workspace`, `@project` is
+offered only at `all ›` and is ignored once `@view` or `@ended` is settled
+(`@workspace` too under `@view`). Project rows rank by name: a name containing the
+typed text first, then a fuzzy name match, then a match on the path only; a
+query with `/` keeps the path order.
+The live kill picker uses `agent-live-session` and keeps its own formatting
+and height. Workspace rows share marker formatting with the dashboard;
+`rsr/agent-workspace--ordered` puts unread workspaces first (preserving
+`used_seq` order) and the current workspace last. Workspace search (including
+`@ended` history and `@view`) can opt into Vertico-posframe. `agent-attachment-choice`
 is separate for the ordinary minibuffer prompts to choose what or where to
 attach. The repo does not manage the popup.
 
 **Previews are not visits.** `rsr/agent-sessions--pick` takes one optional
 `:preview (MODE . FN)` argument, where `MODE` is `auto` (Consult's default
-preview key, used by attachment history) or `on-demand` (`M-.`, used by
-the sessionizer and the working-view picker). `FN` displays
+preview key, used by the file prompt) or `on-demand` (`M-.`, used by
+the live kill picker). `FN` displays
 the looked-up value using `rsr/agent-sessions--preview-file` for temporary file
 buffers. Workspace search uses the same preview state with a per-candidate
 `:preview-key` predicate: attachment rows preview on move (`auto`), while
-workspace rows preview only on demand (`M-.`).
+workspace and `@view` rows preview only on demand (`M-.`) and project rows do
+not preview.
 `rsr/agent-sessions-picker-preview` (boolean, default `t`) toggles preview
 globally; when `nil` or when Consult is not loaded, there is no preview.
 Consult state shows existing panes or temporary local file buffers, and
@@ -1809,15 +1828,20 @@ state restores the original frame configuration before the real selection or on
 abort. While a preview is displayed, `rsr/agent-keel--resize` also ignores the
 preview geometry so it cannot send a PTY resize to a live agent.
 
-**History is a separate completion category.** `rsr/agent-attachments-history`
-uses `--select-row` with `agent-attachment-history`: rows of ended workspaces
-with the selected name, with newest ended workspace breaking unread and
-visit-time ties. Embark `a` reattaches a row to
-the current workspace without removing the history row. `C-c D` asks before
-clearing the ended workspaces of that name, their folders and rows. The history
-picker omits actions that edit live attachments. `emacs-share history` is still
-backed by `rsr/agent-attachments--history-lines`, a tab-separated text view
-that also includes empty historical folders.
+**History is a filter at a workspace breadcrumb.** `C-c s h` starts at the
+current workspace with `@ended` (`@h`). It replaces the live rows with stored
+attachments of ended workspaces of that name; the newest ended workspace breaks
+unread and visit-time ties. The history snapshot is loaded once per name in the
+prompt, on entry to `@ended` or when projecting its chip count. It retains
+former owner and end date and combines with kind filters (`@ended @p` means
+historical plans). The completion category remains `agent-attachment`; only
+Embark's target type changes to `agent-attachment-history`, so live edit
+actions are not offered. `a` reattaches to the current workspace without
+removing the old row, `w` copies, and `=` diffs submitted versions. `C-c D`
+leaves the prompt and asks before clearing the breadcrumb name's ended
+workspaces, folders and rows. `emacs-share history` is still backed by
+`rsr/agent-attachments--history-lines`, a tab-separated text view that also
+includes empty historical folders.
 
 ## Editing
 

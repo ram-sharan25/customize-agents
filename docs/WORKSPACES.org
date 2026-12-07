@@ -14,7 +14,7 @@ The hierarchy is:
 : workspace -> folder -> member (agent or terminal) -> attachments
 
 - *Workspace*: a named container. Two live workspaces never share a name.
-  - *From a repository* (=M-x rsr/agent-workspace-from-repo=, or a project picked in the sessionizer, =C-b f=): named after the repository folder (the folder holding its worktrees, never a worktree's name). Starting from any worktree opens or switches to that one workspace. If that name is already in use by another live workspace, Emacs prompts =Name in use; another name: =.
+  - *From a repository* (=M-x rsr/agent-workspace-from-repo=, or a project picked with =C-b f=): named after the repository folder (the folder holding its worktrees, never a worktree's name). Starting from any worktree opens or switches to that one workspace. If that name is already in use by another live workspace, Emacs prompts =Name in use; another name: =.
   - *By name* (=M-x rsr/agent-workspace-switch=, =C-c s s=, =C-b s=): pick a live name to switch to it, or type an unknown name to create a new workspace (=rsr/agent-workspace-new=) with no home repository and add it to the working view.
   - A newly created workspace always opens with one plain terminal (at the home checkout if started from a repository, or =~= if started by name).
   - A repository or worktree can be attached to multiple workspaces at the same time.
@@ -43,7 +43,7 @@ The hierarchy is:
 * The two views, alerts, and saved screens
 
 - *Full dashboard* (=C-c s d= / =M-x rsr/agent-sessions-list=, buffer =*Agent Sessions*=): shows every live workspace with its folders, members, attention flags (=!=), and unread inbox counts (=✉N=).
-- *Working view* (=C-c s v= / =C-u C-c s v= / =M-x rsr/agent-sessions-working-view=, buffer =*agent-sessions: working*=): =C-c s v= opens the working-view picker of agents and terminals across workspaces in the working view, and =C-u C-c s v= opens the working-view sidebar (=*agent-sessions: working*=), which shows only the workspaces you have put into it with =W= (=rsr/agent-sessions-toggle-working-view=), or =No workspace in the working view; W on a workspace adds it= when empty. Pressing =V= in either sidebar buffer (=rsr/agent-sessions-toggle-dashboard-view=) toggles between =*Agent Sessions*= and =*agent-sessions: working*= in the same side window while keeping point on the same workspace or row. It uses =rsr/agent-sessions-mode=, supports every dashboard key, and =rsr/agent-sessions--refresh-if-visible= keeps both buffers in sync.
+- *Working view* (=C-c s v= / =C-u C-c s v= / =M-x rsr/agent-sessions-working-view=, buffer =*agent-sessions: working*=): =C-c s v= opens the search box at =all › @view =, and =C-u C-c s v= opens the working-view sidebar (=*agent-sessions: working*=), which shows only the workspaces you have put into it with =W= (=rsr/agent-sessions-toggle-working-view=), or =No workspace in the working view; W on a workspace adds it= when empty. Pressing =V= in either sidebar buffer (=rsr/agent-sessions-toggle-dashboard-view=) toggles between =*Agent Sessions*= and =*agent-sessions: working*= in the same side window while keeping point on the same workspace or row. It uses =rsr/agent-sessions-mode=, supports every dashboard key, and =rsr/agent-sessions--refresh-if-visible= keeps both buffers in sync.
 - *Alerts*: =rsr/agent-workspace--alerts-p= gates desktop notifications (=rsr/agent-session-notify-on-attention=) so they fire *only* for workspaces in the working view. Agents in other workspaces stay silent until you open the full dashboard (they still show =!= there). Agent-to-agent mail delivery is never gated by the working view.
 - *Saved screens*: whenever any workspace exists, you are in exactly one current workspace (shown in the mode line as = [NAME]= via =rsr/agent-workspace-mode-line=).
   - *Switching* (=rsr/agent-workspace--switch-to=, =rsr/agent-workspace-switch=, =rsr/agent-workspace-from-repo=, or =RET= on a workspace heading) calls =rsr/agent-workspace--leave= (saves the selected frame's layout via =window-state-get=) and =rsr/agent-workspace--arrive= (restores the target workspace's saved screen via =window-state-put=, finding keel panes by =keel:<owner-id>=, reopening existing files by path, and skipping missing buffers). Nothing in the workspace you left is closed.
@@ -71,9 +71,9 @@ Level at point: inside an agent or terminal window, that session; on a dashboard
 | =e=                   | Same search as =SPC=; use Embark to edit an attachment row |
 | =T=                   | Open a new terminal here                                                                             |
 | =m=                   | Move the agent or terminal at point to another workspace and folder                                  |
-| =h=                   | Open the current workspace's history                                                                 |
+| =h=                   | Search the current workspace name's history (=WORKSPACE › @ended =)                                  |
 | =d=                   | Open the full dashboard                                                                              |
-| =v=                   | Pick an agent or terminal in the working view (=C-u v= opens the working-view sidebar)               |
+| =v=                   | Search working-view agents and terminals (=all › @view =); =C-u C-c s v= opens the sidebar           |
 | =C-u= + find          | Start at the current workspace instead of the level at point |
 
 =C-c S= starts the same searches (=SPC=, =e=, =b= and the kind letters) directly at the current workspace.
@@ -83,7 +83,7 @@ Level at point: inside an agent or terminal window, that session; on a dashboard
 | Key     | Does                                                              |
 |---------+-------------------------------------------------------------------|
 | =C-b s= | Switch workspace (=rsr/agent-workspace-switch=): a live name switches, a new name creates one |
-| =C-b f= | Sessionizer (=rsr/agent-keel-sessionizer=): a live workspace by name, or a known project, which opens or creates that repository's workspace; a project outside git is refused |
+| =C-b f= | Search at =all › @workspace @project = (=rsr/agent-keel-find-project=): switch to a live workspace or open a known project's repository workspace |
 
 ** Dashboard and working view keys
 
@@ -104,7 +104,7 @@ Workspace heading markers (=rsr/agent-sessions--insert-workspace=): =● = on th
 
 ** Attachment search
 
-The search line starts with the level path, then =@= filters, then the words to match. For example, =W › F › @plan report= finds plans matching =report= in folder F and below. The words can match a label, target path, kind or owner name. Type =@= to see each filter word with its short letter, what it keeps, and how many rows would remain if you added it to the filters already set (=0= dimmed when none), or type a filter such as =@plan= or its find letter (=@p=) and press =TAB= to finish it. =@workspace= (=@s=) is offered at =all ›= to list live workspaces. Several kinds mean any of those kinds; =@inbox=, =@unread= and =@here= restrict the matches further. =@here= leaves out attachments below the current level.
+The search line starts with the level path, then =@= filters, then the words to match. For example, =W › F › @plan report= finds plans matching =report= in folder F and below. The words can match a label, target path, kind or owner name. Type =@= to see each filter word with its short letter, what it keeps, and how many rows would remain if you added it to the filters already set (=0= dimmed when none), or type a filter such as =@plan= or its find letter (=@p=) and press =TAB= to finish it. At =all ›=, =@workspace= (=@s=) lists live workspaces and =@project= (=@j=) lists known projects (with =@workspace= also set, one already open as a workspace shows as its workspace row). Several kinds mean any of those kinds; =@inbox=, =@unread= and =@here= restrict the matches further. =@here= leaves out attachments below the current level.
 
 The /Go to/ group shows child levels: workspaces under =all ›=, then folders and members where they belong. Use =TAB= or =/= to enter a child (or a workspace row under =@workspace=), or type its name and use =TAB= to complete it or =/= to enter a unique match (under =@workspace=, =/= enters only on an empty field or an exact case-insensitive workspace name, so typing =feat/x= inserts =/=). =DEL= just after a level or filter removes it (from =all › @workspace =, =DEL= widens back to the full search); =M-DEL= removes the preceding level, filter or search word. =C-c ^= goes up a level, =C-c .= toggles =@here=, =C-c k= shows the full filter-letter legend with active chips marked, even with the footer hidden, until you press a filter letter or =C-g=, and =C-c DEL= clears all filters. =C-c += attaches at the current level, even when nothing matches. With Vertico, the bottom row of the search popup (and the =C-c f= file prompt) lists the keys that act for the current state and selected row; =C-c ?= toggles it for the session, and setting =rsr/agent-search-key-hints= to =nil= starts each session with the footer hidden. =C-c ?= can still show it.
 
@@ -125,17 +125,19 @@ Use Embark (=C-.= if bound to =embark-act=) on a candidate:
 
 Use =embark-act-all= (=C-. A= with Embark's default action map) then =k=, =m=, or =l= to remove, move, or relabel all filtered matches. Remove confirms once; move asks for one destination and relabel for one label, with no extra confirmation beyond Embark's own setting. The action skips derived repository and member rows and reports how many it skipped.
 
-In history (=C-c s h=), the prompt shows =NAME (history) ›=. Embark =a= attaches the item again, =w= copies, and ~=~ diffs. =C-c D= clears history for the name after asking. History candidates show their former owner and the date the workspace ended; =emacs-share history= also lists empty historical folders.
+=C-c s h= opens the search at =NAME › @ended = for the current workspace. At any workspace breadcrumb, =@h= is the short form of =@ended=; =@ended @p= shows historical plans, and deleting =@ended= brings back live attachments. History rows show their former owner and the date the workspace ended; the newest ended workspace breaks unread and visit-time ties within each group. =RET= opens. Embark =a= reattaches to the current workspace, =w= copies the target, and ~=~ diffs submitted versions. History has no actions that edit live attachments. =@ended= takes precedence over =@view=, and typed where it is not offered (=all ›= or below a workspace) it shows nothing and the hint line says why. =C-c D= clears only the breadcrumb name's history after asking. =emacs-share history= also lists empty historical folders.
 
-** Working-view, workspace switch, and sessionizer pickers
+** Working view, workspace switch, and project search
 
-=C-c s v= shows =Working view ›= in dashboard order, with =WORKSPACE › FOLDER= headings for filed entries and plain =WORKSPACE= headings for unfiled entries. Rows show the dashboard's provider icon (and name) for agents, a distinct terminal icon for shells, or letters when icons are off. Dashboard faces mark on-screen, attention and error rows; status, =stopped=, on-screen (=●=), attention (=!=), and unread inbox (=✉N=) markers remain visible.
+=C-c s v= opens the search at =all › @view =. Rows keep dashboard order, with =WORKSPACE › FOLDER= headings for filed entries and plain =WORKSPACE= headings for unfiled entries. They show the dashboard's provider icon (and name) for agents, a distinct terminal icon for shells, or letters when icons are off. Dashboard faces mark on-screen, attention and error rows; status, =stopped=, on-screen (=●=), attention (=!=), and unread inbox (=✉N=) markers remain visible.
 
-Type a workspace, folder, provider or session title to find matching rows. With Consult, =w SPC= narrows to unfiled workspace members, =f SPC= to folder members, =s SPC= to agents, and =t SPC= to terminals. =RET= jumps straight to the selected pane, and =M-.= previews a live pane on demand with Consult. =C-u C-c s v= opens the working-view dashboard in the sidebar instead.
+Add =@agent= or =@terminal= to narrow by kind, or use =C-c k a= / =C-c k t=. Type a workspace or folder name followed by =/= or =TAB= to narrow to that level. For example, =A › Feature › @view @agent = shows the working-view agents in =A=’s =Feature= folder. =RET= jumps straight to the selected live pane, and =M-.= previews it on demand with Consult; moving over rows does not preview them. =DEL= on the lone =@view= chip returns to ordinary search. =C-u C-c s v= opens the working-view sidebar instead.
 
-=C-c s s= / =C-b s= opens the search at =all › @workspace =, grouped under /Live workspaces/. Typing text that is not an exact workspace name adds =Create workspace “TEXT”= under /New/ (first when no visible name matches, last when a name matches; =RET= on it creates the workspace), or press =DEL= to return to the full search. =C-b f= groups live workspaces separately from /Projects/. Live rows show the workspace home, member count, current (=●=), working view (=[view]=), attention (=!=), and unread inbox (=✉N=) markers. Workspaces with unread mail come first, followed by most recently used order; the current workspace is last among live workspaces. With no unread mail, =C-c s s RET= switches to the previous workspace.
+=C-c s s= / =C-b s= opens the search at =all › @workspace =, grouped under /Live workspaces/. Typing text that is not an exact workspace name adds =Create workspace “TEXT”= under /New/ (first when no visible name matches, last when a name matches; =RET= on it creates the workspace), or press =DEL= to return to the full search. Live rows show the workspace home, member count, current (=●=), working view (=[view]=), attention (=!=), and unread inbox (=✉N=) markers. Workspaces with unread mail come first, followed by most recently used order; the current workspace is last among live workspaces. With no unread mail, =C-c s s RET= switches to the previous workspace.
 
-With Consult loaded, pressing =M-.= over a live workspace temporarily shows its saved screen on the originating frame (on-demand preview; moving over workspace rows does not preview). Confirming makes the switch; quitting restores the original windows without changing which workspace is current, clearing attention, or saving anything to the database. Attachment rows in the search and history picker still preview automatically as you scroll: local files and directories appear in another window as temporary buffers, and already-running agents or shells appear behind the prompt without resizing their keel terminals. Missing targets, dead agents, and web links preview nothing and never start a terminal. =rsr/agent-sessions-picker-preview= defaults to =t= and can be set to =nil= to disable all picker previews. Consult's preview keys and delays can be customized as usual.
+=C-b f= opens at =all › @workspace @project =. It adds /Projects/ after /Live workspaces/, with Magit's configured local repositories and any projects already known to Projectile. =RET= on a project opens its repository's workspace (a linked worktree resolves to its main checkout), creating it with the repository's name and a shell if needed. A project outside Git is refused. The =Create workspace= row still works: when a workspace or project name matches, it comes after the existing rows. =@project= is root-only like =@workspace=, and =@view= or =@ended= takes precedence over it.
+
+With Consult loaded, pressing =M-.= over a live workspace temporarily shows its saved screen on the originating frame (on-demand preview; moving over workspace rows does not preview). Confirming makes the switch; quitting restores the original windows without changing which workspace is current, clearing attention, or saving anything to the database. Projects have no preview. Attachment rows in the search, including history, preview automatically as you scroll: local files and directories appear in another window as temporary buffers, and already-running agents or shells appear behind the prompt without resizing their keel terminals. Missing targets, dead agents, and web links preview nothing and never start a terminal. =rsr/agent-sessions-picker-preview= defaults to =t= and can be set to =nil= to disable all picker previews. Consult's preview keys and delays can be customized as usual.
 
 *** Optional Vertico popup
 
@@ -146,15 +148,12 @@ The completion categories below work with ordinary Emacs completion. Prompts for
   (require 'vertico-multiform)
   (setq vertico-posframe-vertico-multiform-key nil) ; no toggle in other prompts
   (require 'vertico-posframe)
-  (dolist (category '(agent-attachment agent-attachment-file agent-attachment-history
-                      agent-sessionizer agent-live-session))
+  (dolist (category '(agent-attachment agent-attachment-file agent-live-session))
     (setf (alist-get category vertico-multiform-categories) '(posframe)))
-  (setf (alist-get 'agent-working-view vertico-multiform-categories)
-        '(posframe (vertico-count . 25)))
   (vertico-multiform-mode 1))
 #+end_src
 
-Vertico-posframe centres on the frame by default. The working-view budget of 25 lines includes headings; longer lists scroll. Do not enable =vertico-posframe-mode= globally; the category settings enable it only for these pickers.
+Vertico-posframe centres on the frame by default. The working view uses the same =agent-attachment= category as the search box. Do not enable =vertico-posframe-mode= globally; the category settings enable it only for these pickers.
 
 * Attachment kinds and bring-in
 

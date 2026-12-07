@@ -555,7 +555,8 @@ everything in it."
       (list (rsr/agent-attachments--owner 'session (plist-get member :key))))))
 
 (defun rsr/agent-sessions--inbox-owner-label (owner)
-  "Return a short name for attachment OWNER: an agent's title, a folder or workspace name."
+  "Return a short name for attachment OWNER.
+It is an agent's title, a folder or a workspace name."
   (let ((key (cdr owner)))
     (pcase (car owner)
       ('session (or (car (seq-keep (lambda (e)
@@ -642,8 +643,9 @@ placement, or the background rule; this constructor never uses point."
 (defun rsr/agent-sessions--goto-terminal-row (buf)
   "Move each dashboard's point to the row for terminal BUF, if it has one.
 Creating a terminal re-renders the dashboards that are shown (a hidden one
-is marked dirty and given the id to move to when it is drawn), and that render restores point
-to the section it was on — the worktree or repo heading `+' was pressed on —
+is marked dirty and given the id to move to when it is drawn), and that render
+restores point to the section it was on — the worktree or repo heading `+'
+was pressed on —
 so a row that did not exist before it has to be sought out afterwards.  Both
 the full dashboard and the working view are tried: the one `+' was pressed in
 may be either, and a workspace the working view does not show leaves its
@@ -1017,8 +1019,8 @@ type's; both types follow to the session or the shell."
 
 (defun rsr/agent-sessions--org-store-link (&optional _interactive)
   "Store a link for the dashboard row at point, or for the session around point.
-A session row (or a terminal buffer) stores an `agent-session:' resume link for an agent and an
-`agent-terminal:' link for a shell."
+A session row (or a terminal buffer) stores an `agent-session:' resume link
+for an agent and an `agent-terminal:' link for a shell."
   (cond
    (t
     (let ((terminal (current-buffer)))
@@ -1029,8 +1031,8 @@ A session row (or a terminal buffer) stores an `agent-session:' resume link for 
               (rsr/agent-sessions--session-for-id
                (buffer-local-value 'rsr/agent-session-id terminal)))))))))
 
-(defun rsr/agent-sessions--working-view-title (item)
-  "Return display title for working-view picker ITEM."
+(defun rsr/agent-sessions--picker-item-title (item)
+  "Return display title for dashboard ITEM."
   (let* ((entry (plist-get item :entry))
          (session (plist-get entry :session))
          (buf (plist-get session :buffer))
@@ -1041,68 +1043,29 @@ A session row (or a terminal buffer) stores an `agent-session:' resume link for 
                    "session"))))
     (if (string-empty-p raw) "session" raw)))
 
-(defun rsr/agent-sessions--working-view-group (item &optional icon)
-  "Return ITEM's workspace/folder heading, with a folder ICON when supplied."
-  (let ((workspace (plist-get (plist-get item :workspace) :name)))
-    (if-let ((folder (plist-get item :folder)))
-        (concat workspace " › " icon folder)
-      workspace)))
-
-(defun rsr/agent-sessions--working-view-agent-kind (session)
-  "Return SESSION's provider, `agent' if unknown, or nil for a shell."
-  (or (unless (plist-get session :synthetic-terminal) (plist-get session :agent-type))
-      (and (plist-get session :agent-session-id) 'agent)))
-
-(defun rsr/agent-sessions--working-view-choice (item)
-  "Give ITEM a visible title plus searchable workspace, folder and type text."
-  (let ((agent (rsr/agent-sessions--working-view-agent-kind
-                (plist-get (plist-get item :entry) :session))))
-    (cons (concat (rsr/agent-sessions--working-view-title item)
-                  (propertize (format "  %s  %s" (rsr/agent-sessions--working-view-group item)
-                                      (or agent "terminal"))
-                              'invisible t))
-          item)))
-
-(defun rsr/agent-sessions--working-view-narrow-p (key item)
-  "Whether ITEM remains when narrowing to KEY."
-  (let ((folder (plist-get item :folder))
-        (agent (rsr/agent-sessions--working-view-agent-kind
-                (plist-get (plist-get item :entry) :session))))
-    (pcase key
-      (?w (not folder))
-      (?f folder)
-      (?s agent)
-      (?t (not agent)))))
-
-(defun rsr/agent-sessions--working-view-affix (candidate item on-screen &optional legacy)
-  "Affix CANDIDATE for ITEM, marking its buffer if in ON-SCREEN.
-With LEGACY, keep the kill picker's status and folder annotations."
+(defun rsr/agent-sessions--kill-picker-affix (candidate item on-screen)
+  "Affix kill-picker CANDIDATE for ITEM, marking its buffer if in ON-SCREEN."
   (let* ((entry (plist-get item :entry))
          (session (plist-get entry :session))
          (status (plist-get session :status))
          (buf (plist-get session :buffer))
          (current-p (and (buffer-live-p buf) (memq buf on-screen)))
          (folder (plist-get item :folder))
-         (agent-type (if legacy (plist-get session :agent-type)
-                       (rsr/agent-sessions--working-view-agent-kind session)))
+         (agent-type (plist-get session :agent-type))
          (unread (plist-get item :unread))
-         (status-face (cond ((and legacy (eq status 'needs-attention)) 'warning)
-                            ((and legacy (eq status 'error)) 'error)
-                            (t (rsr/agent-sessions--status-face status))))
+         (status-face (pcase status
+                        ('needs-attention 'warning)
+                        ('error 'error)
+                        (_ (rsr/agent-sessions--status-face status))))
          (markers (rsr/agent-sessions--workspace-markers
                    (list :current current-p
                          :attention (rsr/agent-sessions--attention-p status)
                          :unread unread)
                    'face))
-         (row-face (unless legacy
-                     (let ((face (rsr/agent-sessions--face-for status)))
-                       (if (eq face 'default)
-                           (and current-p 'rsr/agent-session-on-screen)
-                         face))))
          (prefix (propertize (concat (rsr/agent-sessions--status-glyph status) " ")
                              'face status-face))
          (suffix (concat
-                  (when (and legacy folder)
+                  (when folder
                     (propertize (concat "  " folder) 'face 'shadow))
                   (when agent-type
                     (propertize (concat "  " (format "%s" agent-type))
@@ -1113,62 +1076,14 @@ With LEGACY, keep the kill picker's status and folder annotations."
                     (propertize (concat "  " (car markers))
                                 'face 'rsr/agent-session-on-screen-glyph))
                   (cdr markers))))
-    (unless legacy
-      (let ((icon (rsr/agent-sessions--icon (or agent-type 'terminal) nil 'face)))
-        (setq prefix (concat prefix
-                             (if (string-empty-p icon)
-                                 (concat (upcase (truncate-string-to-width
-                                                  (format "%s" (or agent-type "T")) 1)) " ")
-                               (string-pad icon 2))))))
-    (when row-face
-      (setq candidate (rsr/agent-sessions--dress candidate row-face 'face)
-            prefix (rsr/agent-sessions--dress prefix row-face 'face)
-            suffix (rsr/agent-sessions--dress suffix row-face 'face)))
-    ;; Leave a gutter for Vertico's selection face even on highlighted rows.
-    (list candidate (if legacy prefix (concat " " prefix)) suffix)))
+    (list candidate prefix suffix)))
 
-(defun rsr/agent-sessions--working-view-preview (item)
+(defun rsr/agent-sessions--picker-item-preview (item)
   "Preview ITEM's live terminal pane behind the popup, or nothing if not live."
   (when-let* ((entry (and (consp item) (plist-get item :entry)))
               (buf (plist-get (plist-get entry :session) :buffer))
               ((buffer-live-p buf)))
     (rsr/agent-attachments--preview-in-window (selected-window) buf)))
-
-;;;###autoload
-(defun rsr/agent-sessions-working-view-pick ()
-  "Pick an agent or terminal from workspaces in the working view and jump to it."
-  (interactive)
-  (let* ((items (rsr/agent-sessions--working-view-entries))
-         (on-screen (rsr/agent-sessions--on-screen-buffers))
-         (choices (mapcar #'rsr/agent-sessions--working-view-choice items))
-         (folder-icon (rsr/agent-sessions--icon 'folder nil 'face))
-         ;; With basic completion, match inside every label even if one of
-         ;; them starts with the query. Keep configured styles like Orderless.
-         (completion-styles (if (eq (car completion-styles) 'basic)
-                                (cons 'substring completion-styles)
-                              (append completion-styles '(substring))))
-         (picked
-          (rsr/agent-sessions--pick
-           "Working view › " choices 'agent-working-view
-           :ignore-case t
-           :group (lambda (item) (rsr/agent-sessions--working-view-group item folder-icon))
-           :affix (lambda (candidate item)
-                    (rsr/agent-sessions--working-view-affix candidate item on-screen))
-           :narrow (list :keys '((?w . "Workspaces") (?f . "Folders")
-                                (?s . "Agents") (?t . "Terminals"))
-                         :predicate #'rsr/agent-sessions--working-view-narrow-p)
-           :preview (and choices
-                         (cons 'on-demand #'rsr/agent-sessions--working-view-preview)))))
-    (when picked
-      (let* ((entry (plist-get picked :entry))
-             (buf (plist-get (plist-get entry :session) :buffer)))
-        (cond ((plist-get entry :lost)
-               (message "Not running: R restarts it, k removes it"))
-              ((buffer-live-p buf)
-               (let ((display-buffer-overriding-action
-                      '(rsr/agent-sessions--display-buffer-here)))
-                 (rsr/agent-sessions--show-terminal buf nil t)))
-              (t (message "No live terminal.")))))))
 
 (defun rsr/agent-sessions--kill-target-title (session buf)
   "Return a human-readable title for SESSION and its terminal BUF."
@@ -1185,7 +1100,7 @@ With LEGACY, keep the kill picker's status and folder annotations."
   (let* ((items (rsr/agent-sessions--picker-entries nil t))
          (on-screen (rsr/agent-sessions--on-screen-buffers))
          (choices (mapcar (lambda (item)
-                            (cons (rsr/agent-sessions--working-view-title item) item))
+                            (cons (rsr/agent-sessions--picker-item-title item) item))
                           items)))
     (if (not choices)
         (progn (message "No live agents.") nil)
@@ -1195,10 +1110,8 @@ With LEGACY, keep the kill picker's status and folder annotations."
                            :group (lambda (item)
                                     (plist-get (plist-get item :workspace) :name))
                            :affix (lambda (candidate item)
-                                    (rsr/agent-sessions--working-view-affix
-                                     candidate item on-screen t))
-                           :preview (cons 'on-demand
-                                          #'rsr/agent-sessions--working-view-preview))))
+                                    (rsr/agent-sessions--kill-picker-affix candidate item on-screen))
+                           :preview (cons 'on-demand #'rsr/agent-sessions--picker-item-preview))))
         (plist-get (plist-get picked :entry) :session)))))
 
 ;;;###autoload

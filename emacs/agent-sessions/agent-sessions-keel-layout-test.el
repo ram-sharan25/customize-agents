@@ -7,8 +7,6 @@
 (require 'cl-lib)
 (require 'agent-sessions)
 (require 'agent-sessions-keel-layout)
-(defvar projectile-known-projects)
-(defvar projectile-known-projects-file)
 ;; The fake owner's helpers, without that file's tests: tests/run.sh loads
 ;; every test file itself, and batch ERT refuses a test defined twice.
 (unless (featurep 'agent-sessions-keel-test)
@@ -36,6 +34,7 @@
   (declare (indent 0) (debug t))
   `(rsr/agent-keel-test--with-ghostel
      (rsr/agent-keel-test--with-fake-owner
+       (ignore server) ; The fixture starts it; these tests only use the client.
        (let ((rsr/agent-keel--last-used (make-hash-table :test 'equal)))
          (save-window-excursion
            (delete-other-windows)
@@ -452,14 +451,14 @@
     (should (memq #'rsr/agent-keel--layout-changed
                   (default-value 'window-configuration-change-hook)))))
 
-;;; Keys, sessionizer
+;;; Keys
 
 (ert-deftest rsr/agent-keel-keys-are-bound ()
   (rsr/agent-keel-layout-test--with
     (dolist (pair '(("C-b %" . rsr/agent-keel-split-right)
                     ("C-b \"" . rsr/agent-keel-split-below)
                     ("C-b s" . rsr/agent-workspace-switch)
-                    ("C-b f" . rsr/agent-keel-sessionizer)
+                    ("C-b f" . rsr/agent-keel-find-project)
                     ("C-b C-b" . rsr/agent-keel-send-prefix)
                     ("C-b n" . rsr/agent-keel-next-terminal)
                     ("C-b p" . rsr/agent-keel-previous-terminal)
@@ -570,14 +569,6 @@ run on with no pane: the pane and its window stay, and the user is told."
                (lambda () (rsr/agent-keel-test--input-frames "ta"))))
       (should (equal "\x02" (car (last (rsr/agent-keel-test--input-frames "ta"))))))))
 
-(defun rsr/agent-keel-layout-test--sessionizer-candidates ()
-  "Gather the choices the sessionizer offers without opening a workspace."
-  (catch 'candidates
-    (cl-letf (((symbol-function 'rsr/agent-sessions--picker-consult-p) #'ignore)
-              ((symbol-function 'completing-read)
-               (lambda (_ table &rest _) (throw 'candidates (all-completions "" table)))))
-      (rsr/agent-keel-sessionizer))))
-
 (ert-deftest rsr/agent-keel-picker-defers-layout-writes-and-pane-recency ()
   (save-window-excursion
     (delete-other-windows)
@@ -636,129 +627,36 @@ run on with no pane: the pane and its window stay, and the user is told."
           (rsr/agent-keel--layout-save-now)
           (should (= 1 writes)))))))
 
-(ert-deftest rsr/agent-keel-sessionizer-shares-workspace-picker-metadata ()
-  (rsr/agent-keel-layout-test--with
-    (rsr/agent-workspace--create "Mine")
-    (let ((rsr/agent-sessions-icons nil))
-      (cl-letf (((symbol-function 'rsr/agent-sessions--picker-consult-p) #'ignore)
-                ((symbol-function 'rsr/agent-keel--known-projects) (lambda () '("~/my-project")))
-                ((symbol-function 'completing-read)
-                 (lambda (_prompt table pred match &rest _)
-                   (let* ((meta (completion-metadata "" table pred))
-                          (group (completion-metadata-get meta 'group-function))
-                          (affix (completion-metadata-get meta 'affixation-function))
-                          (choices (all-completions "" table pred)))
-                     (should match)
-                     (should (eq 'agent-sessionizer (completion-metadata-get meta 'category)))
-                     (should (equal '("Live workspaces" "Projects")
-                                    (mapcar (lambda (s) (funcall group s nil)) choices)))
-                     (should (equal '("W " "P ") (mapcar #'cadr (funcall affix choices))))
-                     (car choices))))
-                ((symbol-function 'rsr/agent-workspace--switch-to) #'identity))
-        (rsr/agent-keel-sessionizer))
-      (cl-letf (((symbol-function 'rsr/agent-sessions--picker-consult-p) (lambda () t))
-                ((symbol-function 'rsr/agent-keel--known-projects) (lambda () '("~/my-project")))
-                ((symbol-function 'consult--read)
-                 (lambda (_ &rest opts)
-                   (should (equal "M-." (plist-get opts :preview-key)))
-                   (should (plist-get opts :state))
-                   (funcall (plist-get opts :lookup) "workspace Mine")))
-                ((symbol-function 'rsr/agent-workspace--switch-to) #'identity))
-        (rsr/agent-keel-sessionizer)))))
+;;;; Project search from a pane
 
-(ert-deftest rsr/agent-keel-sessionizer-lists-projects ()
+(declare-function rsr/agent-search--table "agent-search" (string pred action))
+(declare-function rsr/agent-search--value "agent-search" (s))
+(declare-function rsr/agent-search--lookup "agent-search" (candidate &optional _ input &rest _ignored))
+
+(ert-deftest rsr/agent-keel-find-project-opens-a-repository-workspace-and-shell ()
+  (require 'agent-search)
   (rsr/agent-keel-layout-test--with
-    (let* ((root (make-temp-file "keel-roots-" t))
-           (known (expand-file-name "known.eld" root)))
+    (let* ((root (make-temp-file "keel-project-" t))
+           (repo (expand-file-name "a/" root))
+           (magit-repository-directories (list (cons root 1))))
       (unwind-protect
           (progn
-            (make-directory (expand-file-name "a/.git" root) t)
-            (make-directory (expand-file-name "b/c/.git" root) t)
-            (with-temp-file known
-              (prin1 (list "~/zz-known-project/" (concat root "/d/")) (current-buffer)))
-            (require 'projectile)
-            (let ((magit-repository-directories (list (cons root 1)))
-                  (projectile-known-projects-file known)
-                  (projectile-known-projects nil))
-              (projectile-load-known-projects)
-              (let ((projects (rsr/agent-keel--known-projects)))
-                (should (seq-find (lambda (p) (string-suffix-p "/a" p)) projects))
-                (should (seq-find (lambda (p) (string-suffix-p "/d" p)) projects))
-                (should (member "~/zz-known-project" projects))
-                (should-not (seq-find (lambda (p) (string-suffix-p "/b/c" p)) projects)))
-              (should-not (fboundp 'rsr/agent-keel--projects))
-              (should-not (boundp 'rsr/agent-keel-project-roots))
-              (should-not (string-search
-                           "\"find\""
-                           (with-temp-buffer
-                             (insert-file-contents (locate-library "agent-sessions-keel-layout.el"))
-                             (buffer-string))))
-              (rsr/agent-workspace--create "g1")
-              (should (member "workspace g1" (rsr/agent-keel-layout-test--sessionizer-candidates)))
-              (should-not (rsr/agent-workspace--by-name "a"))
-              (cl-letf (((symbol-function 'rsr/agent-sessions--picker-consult-p) #'ignore)
-                        ((symbol-function 'completing-read)
-                         (lambda (&rest _) (format "project %s/a" (abbreviate-file-name root)))))
-                (rsr/agent-keel-sessionizer))
-              (should (equal (file-name-as-directory (concat root "/a"))
-                             (file-name-as-directory
-                              (alist-get 'cwd (car (last (rsr/agent-keel-test--starts)))))))
-              (should (eq (window-buffer (selected-window))
-                          (rsr/agent-keel-layout-test--new-pane)))
-              ;; A project with no workspace made one, named after the repository.
-              (should (rsr/agent-workspace--by-name "a"))
-              (should (equal (file-name-as-directory (file-truename (concat root "/a")))
-                             (plist-get (rsr/agent-workspace--by-name "a") :home)))))
-        (delete-directory root t)))))
-
-(ert-deftest rsr/agent-keel-sessionizer-switches-to-a-workspace ()
-  (rsr/agent-keel-layout-test--with
-    (let ((id (rsr/agent-workspace--create "Other")) switched)
-      (rsr/agent-workspace--create "Mine")
-      (cl-letf (((symbol-function 'rsr/agent-sessions--picker-consult-p) #'ignore)
-                ((symbol-function 'completing-read) (lambda (&rest _) "workspace Other"))
-                ((symbol-function 'rsr/agent-workspace--by-name)
-                 (lambda (_) (ert-fail "looked up the selected workspace again")))
-                ((symbol-function 'rsr/agent-workspace--switch-to)
-                 (lambda (to) (setq switched to))))
-        (rsr/agent-keel-sessionizer))
-      (should (eql id switched)))))
-
-(ert-deftest rsr/agent-keel-sessionizer-without-projectile ()
-  (rsr/agent-keel-layout-test--with
-    (let ((root (make-temp-file "keel-roots-" t))
-          (had (boundp 'projectile-known-projects))
-          (saved (and (boundp 'projectile-known-projects) projectile-known-projects)))
-      (unwind-protect
-          (progn
-            (makunbound 'projectile-known-projects)
-            (make-directory (expand-file-name "m/.git" root) t)
-            (rsr/agent-workspace--create "g1")
-            (let* ((magit-repository-directories (list (cons root 1)))
-                   (cands (rsr/agent-keel-layout-test--sessionizer-candidates)))
-              (should (equal (sort (copy-sequence cands) #'string<)
-                             (sort (list "workspace g1"
-                                         (concat "project " (abbreviate-file-name root) "/m"))
-                                   #'string<)))))
-        (when had (setq projectile-known-projects saved))
-        (delete-directory root t)))))
-
-(ert-deftest rsr/agent-keel-sessionizer-is-fast ()
-  (rsr/agent-keel-layout-test--with
-    (let ((root (make-temp-file "keel-roots-" t)))
-      (unwind-protect
-          (progn
-            (dotimes (i 81)
-              (make-directory (expand-file-name (format "r%02d/.git" i) root) t))
-            (rsr/agent-workspace--create "g1")
-            (let ((magit-repository-directories (list (cons root 1)))
-                  (projectile-known-projects
-                   (cl-loop for i below 91 collect (format "~/p%d/" i)))
-                  cands)
-              (should (< (car (benchmark-run 1
-                                (setq cands (rsr/agent-keel-layout-test--sessionizer-candidates))))
-                         0.1))
-              (should (= (length cands) (+ 1 81 91)))))
+            (make-directory (expand-file-name ".git" repo) t)
+            (rsr/agent-workspace--create "Prior workspace")
+            (cl-letf (((symbol-function 'rsr/agent-search--read-prompt)
+                       (lambda (line _resume)
+                         (should (equal "all › @workspace @project " line))
+                         (let* ((candidates (all-completions line #'rsr/agent-search--table))
+                                (project (seq-find (lambda (s)
+                                                     (equal repo (plist-get (rsr/agent-search--value s) :project)))
+                                                   candidates)))
+                           (should project)
+                           (rsr/agent-search--lookup (concat line (substring-no-properties project)) nil line)))))
+              (call-interactively (keymap-lookup rsr/agent-keel-prefix-map "f")))
+            (should (equal repo (file-name-as-directory
+                                 (alist-get 'cwd (car (last (rsr/agent-keel-test--starts)))))))
+            (should (eq (window-buffer (selected-window)) (rsr/agent-keel-layout-test--new-pane)))
+            (should (equal (file-truename repo) (plist-get (rsr/agent-workspace--by-name "a") :home))))
         (delete-directory root t)))))
 
 (ert-deftest rsr/agent-keel-open-retries-without-history ()
@@ -1397,7 +1295,8 @@ A is the pane \"ta\"; b is made from it by C-b \"."
                  rsr/agent-keel-restore-previous rsr/agent-keel--enter-group
                  rsr/agent-keel--group-has-panes-p rsr/agent-keel--open-in-group
                  rsr/agent-keel--window-set rsr/agent-keel--abbreviate-projects
-                 rsr/agent-keel--magit-projects rsr/agent-keel--projectile-projects))
+                 rsr/agent-keel--magit-projects rsr/agent-keel--projectile-projects
+                 rsr/agent-keel--known-projects rsr/agent-keel-sessionizer rsr/agent-workspace--pick))
     (should-not (fboundp sym)))
   (dolist (sym '(rsr/agent-keel--last-group rsr/agent-keel--arrangements
                  rsr/agent-keel--arrangement-index rsr/agent-keel-other-window))

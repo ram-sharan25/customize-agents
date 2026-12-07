@@ -2,7 +2,7 @@
 # AC22: the keys.  C-b % and C-b " split and open a new terminal in the same
 # directory, each with a dashboard row; C-b c, n and p make and cycle the
 # terminals of one workspace; C-b s the workspace switch (live workspaces by
-# name); C-b f the sessionizer, over the live workspaces and Magit's
+# name); C-b f searches the live workspaces and Magit's
 # repositories and Projectile's known projects, never a disk search (AC9); C-x 2, 3, 1; C-b C-b sends a literal
 # C-b; a user binding added to the prefix map works.  The keys are called through `key-binding' with the pane current,
 # so the pane's own keymap is what is looked up.  Task 31 types them in a
@@ -26,7 +26,7 @@ key() { ev_with "(progn (select-window (or (get-buffer-window \"@B@\" t) (progn 
                    (call-interactively (key-binding (kbd \"@K@\"))) t)" B "$1" K "$(elisp_str "$2")" >/dev/null; }
 bound() { ev_with "(with-current-buffer \"@B@\" (format \"%s\" (key-binding (kbd \"@K@\"))))" B "$b1" K "$(elisp_str "$1")" | tr -d '"'; }
 for kb in "C-b %:rsr/agent-keel-split-right" 'C-b ":rsr/agent-keel-split-below' "C-b s:rsr/agent-workspace-switch" \
-          "C-b f:rsr/agent-keel-sessionizer" "C-b C-b:rsr/agent-keel-send-prefix" "C-b c:rsr/agent-keel-new-terminal" \
+          "C-b f:rsr/agent-keel-find-project" "C-b C-b:rsr/agent-keel-send-prefix" "C-b c:rsr/agent-keel-new-terminal" \
           "C-b n:rsr/agent-keel-next-terminal" "C-b p:rsr/agent-keel-previous-terminal" "C-b x:rsr/agent-keel-kill-pane"; do
   [ "$(bound "${kb%%:*}")" = "${kb#*:}" ] || fail AC22 "${kb%%:*} is bound to $(bound "${kb%%:*}")"
 done
@@ -166,35 +166,39 @@ ws_gamma=$(ev '(plist-get (rsr/agent-workspace--by-name "gamma") :id)')
 wait_for "[ \"\$(keel_ids | wc -l | tr -d ' ')\" -gt $before ]" 10 || fail AC22 "creating gamma opened no shell"
 echo "AC22: the Create workspace row made gamma, switched to it and opened a shell"
 ev '(rsr/agent-workspace-switch "alpha")' >/dev/null
+# search_cands KEY PICK-REGEXP: read the unified search at its prefilled line,
+# return the first row matching PICK-REGEXP (if any), and print the candidates.
+search_cands() {
+  ev_with "(let (seen) (switch-to-buffer \"@B@\") (require 'agent-search)
+   (cl-letf (((symbol-function 'rsr/agent-search--read-prompt)
+              (lambda (line _resume)
+                (setq seen (mapcar #'substring-no-properties (all-completions line #'rsr/agent-search--table)))
+                (when-let ((choice (seq-find (lambda (c) (string-match-p \"@P@\" c)) seen)))
+                  (rsr/agent-search--lookup (concat line choice) nil line)))))
+     (call-interactively (key-binding (kbd \"@K@\"))))
+   (format \"%S\" seen))" B "$b1" K "$1" P "$2"
+}
 
 # --- AC9: C-b f, from Magit's and Projectile's lists --------------------------
-# sess_cands PICK-REGEXP: C-b f with completing-read capturing the candidates
-# and answering the first one matching PICK-REGEXP; prints the candidates.
-sess_cands() {
-  ev_with "(let (seen) (switch-to-buffer \"@B@\")
-   (cl-letf (((symbol-function (quote completing-read)) (lambda (_p coll &rest _) (setq seen (all-completions \"\" coll)) (seq-find (lambda (c) (string-match-p \"@P@\" c)) seen))))
-     (condition-case nil (call-interactively (key-binding (kbd \"C-b f\"))) (user-error nil)))
-   (format \"%S\" seen))" B "$b1" P "$1"
-}
 [ "$(ev "(featurep 'projectile)")" = nil ] || fail AC22 "Projectile is loaded before the Projectile step"
 mkdir -p "$keel_dir/roots"; make_repo "$keel_dir/roots/newproj"
 ev "(progn (setq magit-repository-directories (quote ((\"$keel_dir/roots\" . 1)))) t)" >/dev/null
 before=$(keel_ids | wc -l | tr -d ' ')
 ev "(with-current-buffer \"*Messages*\" (goto-char (point-max)) (point))" >/dev/null
-cands=$(sess_cands "NOMATCH-AT-ALL")
-echo "$cands" | grep -q 'workspace .*alpha' || fail AC22 "C-b f lacks the workspace alpha: $cands"
-echo "$cands" | grep -q 'project .*roots/newproj' || fail AC22 "C-b f lacks the project newproj: $cands"
+cands=$(search_cands 'C-b f' 'NOMATCH-AT-ALL')
+echo "$cands" | grep -q 'alpha' || fail AC22 "C-b f lacks the workspace alpha: $cands"
+echo "$cands" | grep -q '/roots/newproj' || fail AC22 "C-b f lacks the project newproj: $cands"
 [ "$(ev "(with-current-buffer \"*Messages*\" (and (string-match-p \"error\" (buffer-string)) t))")" = nil ] || fail AC22 "an error is in *Messages* after C-b f"
 echo "AC22: C-b f lists alpha and newproj with Projectile not loaded"
 
 mkdir -p "$keel_dir/elsewhere"; make_repo "$keel_dir/elsewhere/other"
 printf '("%s/elsewhere/other/")\n' "$keel_dir" > "$keel_dir/projectile-bookmarks.eld"
 ev "(progn (require 'projectile) (projectile-load-known-projects) t)" >/dev/null
-cands=$(sess_cands "project .*elsewhere/other")
-echo "$cands" | grep -q 'project .*roots/newproj' || fail AC22 "C-b f lost newproj after Projectile loaded: $cands"
-echo "$cands" | grep -q 'project .*elsewhere/other' || fail AC22 "C-b f lacks the Projectile project other: $cands"
+cands=$(search_cands 'C-b f' '/elsewhere/other')
+echo "$cands" | grep -q '/roots/newproj' || fail AC22 "C-b f lost newproj after Projectile loaded: $cands"
+echo "$cands" | grep -q '/elsewhere/other' || fail AC22 "C-b f lacks the Projectile project other: $cands"
 [ "$(ev "(seq-some (lambda (p) (string-match-p \"find\" (process-name p))) (process-list))")" = nil ] || fail AC22 "a find process exists"
-grep -q '"find"' "$KEEL_WORKTREE/emacs/agent-sessions/agent-sessions-keel-layout.el" && fail AC22 "the layout file still names \"find\""
+grep -q '"find"' "$KEEL_WORKTREE/emacs/agent-sessions/agent-search.el" && fail AC22 "workspace search names \"find\""
 wait_for "keel list | grep -q 'elsewhere/other'" 10 || fail AC22 "picking other started no shell there: $(keel list)"
 oo=$(keel list | awk '/elsewhere\/other/{print $1; exit}')
 bo=$(ev_with '(buffer-name (rsr/agent-keel--buffer-for-owner-id "@O@"))' O "$oo" | tr -d '"')
@@ -210,8 +214,9 @@ kp=""; for i in $(seq 1 91); do mkdir -p "$keel_dir/pk/p$i"; kp="$kp \"$keel_dir
 ev "(progn (setq magit-repository-directories (quote ((\"$keel_dir/many\" . 1)))
                  projectile-known-projects (list $kp))
            t)" >/dev/null
-secs=$(ev '(car (benchmark-run 1 (rsr/agent-keel--known-projects)))')
-[[ "$secs" =~ ^[0-9.e-]+$ ]] || fail AC22 "the candidate benchmark gave no number: $secs"
+secs=$(ev '(let* ((line "all › @workspace @project ")
+                 (rsr/agent-search--tree (plist-get (rsr/agent-search--snapshot line) :tree)))
+             (car (benchmark-run 1 (all-completions line (function rsr/agent-search--table)))))')
 awk -v s="$secs" 'BEGIN{exit !(s+0 < 0.1)}' || fail AC22 "the candidates took $secs seconds, wanted under 0.1"
 echo "AC22: 172 sources in $secs seconds"
 

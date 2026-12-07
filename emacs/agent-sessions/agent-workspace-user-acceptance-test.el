@@ -582,7 +582,7 @@ ones, F's too, and one can be attached again."
                   (should (/= new w))
                   (should-not (rsr/agent-attachments--rows (list (rsr/agent-acceptance-test--ws new))))
                   (should-not (rsr/agent-sessions--folders-for-workspace new))
-                  (let* ((picker (rsr/agent-attachments-test--inspect-picker (rsr/agent-attachments-history "repo")))
+                  (let* ((picker (rsr/agent-attachments-test--inspect-search #'rsr/agent-jump-history))
                          (text (rsr/agent-attachments-test--picker-text picker)))
                     (dolist (label '("W plan" "F plan" "A1 link" "folder F"))
                       (should (string-match-p label text)))

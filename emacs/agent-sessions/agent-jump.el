@@ -17,8 +17,6 @@
 ;; During a hot reload, only the old checkout may be on `load-path'.
 (require 'agent-search (expand-file-name "agent-search" rsr/agent-sessions--dir))
 
-(declare-function rsr/agent-attachments-history "agent-attachments" (name))
-
 ;;;; Where a key looks
 
 (defun rsr/agent-jump--owner (&optional all)
@@ -171,19 +169,17 @@ workspace or folder."
         (`(,workspace ,folder) (rsr/agent-workspace-move (cdr owner) workspace folder))))))
 
 (defun rsr/agent-jump-history ()
-  "The history of the current workspace's name: what ended workspaces of it held."
+  "Search what ended workspaces of the current workspace's name held."
   (interactive)
-  (require 'agent-attachments)
-  (rsr/agent-attachments-history
-   (plist-get (rsr/agent-workspace--get (rsr/agent-workspace--require-current)) :name)))
+  (rsr/agent-search (rsr/agent-jump--owner t) '(ended)))
 
 (defun rsr/agent-jump-working-view (&optional sidebar)
-  "Pick an agent or terminal in the working view and jump to it.
+  "Search agents and terminals in the working view and jump to one.
 With a prefix argument SIDEBAR, open the working-view dashboard in the sidebar."
   (interactive "P")
   (if sidebar
       (rsr/agent-sessions-working-view)
-    (rsr/agent-sessions-working-view-pick)))
+    (rsr/agent-search "all › @view ")))
 
 (defun rsr/agent-jump-dashboard ()
   "Open the full dashboard."
