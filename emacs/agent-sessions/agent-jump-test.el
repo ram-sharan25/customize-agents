@@ -434,7 +434,7 @@ knowing all four.  Agents A1 and A2 are in F."
           (cl-letf (((symbol-function 'completing-read)
                      (lambda (_ _ _ _ initial &rest _)
                        (push initial initials)
-                       (concat initial "Brand new"))))
+                       (concat initial "Create workspace “Brand new”"))))
             (call-interactively (lookup-key rsr/agent-keel-prefix-map (kbd "s"))))
           (let ((created (rsr/agent-workspace--by-name "Brand new")))
             (should created)
