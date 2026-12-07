@@ -587,24 +587,26 @@ running Emacs holds it."
     (rsr/agent-workspace--screen-restore
      state (selected-frame) #'rsr/agent-sessions--preview-file)))
 
+(defun rsr/agent-workspace--ordered (workspaces summaries)
+  "Order WORKSPACES (MRU first): unread first, then MRU, current last."
+  (let ((rank (lambda (row)
+                (cond ((eql (plist-get row :id) rsr/agent-workspace-current) 2)
+                      ((zerop (plist-get (gethash (plist-get row :id) summaries) :unread)) 1)
+                      (t 0)))))
+    (seq-sort (lambda (left right) (< (funcall rank left) (funcall rank right)))
+              workspaces)))
+
 (cl-defun rsr/agent-workspace--pick (prompt category live
                                     &key projects prefix require-match empty-first)
   "Pick from LIVE workspaces and optional PROJECTS, using completion CATEGORY.
 PREFIX, if non-nil, is added to workspace names."
-  (let ((summaries (rsr/agent-sessions--workspace-summaries live))
-        (project-icon (when projects (rsr/agent-workspace--picker-icon 'folder "P "))))
+  (let* ((summaries (rsr/agent-sessions--workspace-summaries live))
+         (ordered (rsr/agent-workspace--ordered live summaries))
+         (project-icon (when projects (rsr/agent-workspace--picker-icon 'folder "P "))))
     (rsr/agent-sessions--pick
-     prompt (append (mapcar (lambda (row) (cons (concat prefix (plist-get row :name)) row)) live)
+     prompt (append (mapcar (lambda (row) (cons (concat prefix (plist-get row :name)) row)) ordered)
                     (mapcar (lambda (path) (cons (concat "project " path) path)) projects))
      category :require-match require-match :empty-first empty-first
-     ;; Preserve used_seq and project order within each group and rank.
-     :order (let ((rank (lambda (row)
-                          (cond ((eql (plist-get row :id) rsr/agent-workspace-current) 2)
-                                ((zerop (plist-get (gethash (plist-get row :id) summaries) :unread)) 1)
-                                (t 0)))))
-              (lambda (left right)
-                (and (consp left) (consp right)
-                     (< (funcall rank left) (funcall rank right)))))
      :preview (and live
                    (let ((screens (make-hash-table :test #'eql)))
                      (cons 'on-demand (lambda (row) (rsr/agent-workspace--preview row screens)))))

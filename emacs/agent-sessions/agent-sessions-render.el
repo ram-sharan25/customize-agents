@@ -551,15 +551,19 @@ Workspaces are in manual order, else most recently used first (`used_at')."
           :member-count (length members)
           :unread (rsr/agent-sessions--workspace-unread-count id folders members entries))))
 
-(defun rsr/agent-sessions--workspace-summaries (workspaces)
-  "Snapshot dashboard summaries for WORKSPACES, keyed by id."
+(defun rsr/agent-sessions--workspace-summaries (workspaces &optional live-entries)
+  "Snapshot dashboard summaries for WORKSPACES, keyed by id.
+When LIVE-ENTRIES is non-nil (or `none' for an empty snapshot), reuse it
+instead of scanning live entries again."
   (when workspaces
     (rsr/agent-sessions--sync-db-caches)
     (let ((rsr/agent-sessions--unread-table (rsr/agent-attachments--unread-table))
           (rsr/agent-sessions--members-by-workspace
            (rsr/agent-sessions--members-by-workspace-table))
           (working-ids (rsr/agent-workspace--working-view))
-          (entries (rsr/agent-sessions--entries-by-workspace (rsr/agent-sessions--live-entries)))
+          (entries (rsr/agent-sessions--entries-by-workspace
+                    (if live-entries (unless (eq live-entries 'none) live-entries)
+                      (rsr/agent-sessions--live-entries))))
           (summaries (make-hash-table :test #'eql)))
       (dolist (ws workspaces summaries)
         (let ((id (plist-get ws :id)))
