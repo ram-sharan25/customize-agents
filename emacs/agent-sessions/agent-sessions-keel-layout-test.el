@@ -1350,17 +1350,19 @@ leaves it there, so each test checks the window and puts its buffer back."
           (should (eq (rsr/agent-sessions--display-buffer-here a nil) main))
           (set-window-buffer mini own))))))
 
-(ert-deftest rsr/agent-keel-restart-never-fills-a-minibuffer-window ()
-  ;; The restart replaces the dead pane where it was shown; a dead pane left in
-  ;; the minibuffer window must not be replaced by the live one there.
+(ert-deftest rsr/agent-keel-restart-replaces-the-dead-pane-only-in-ordinary-windows ()
+  ;; `rsr/agent-keel-restart-lost' replaces the dead pane in every window that
+  ;; shows it; one left in the minibuffer window is not one of them.
   (rsr/agent-keel-layout-test--with
     (let* ((dead (rsr/agent-keel-layout-test--pane "td" "g1"))
-           (live (rsr/agent-keel-layout-test--pane "tl" "g1")))
+           (live (rsr/agent-keel-layout-test--pane "tl" "g1"))
+           (main (selected-window)))
+      (set-window-buffer main dead)
       (rsr/agent-keel-layout-test--with-prompt
         (let ((mini (minibuffer-window)) (own (window-buffer (minibuffer-window))))
           (set-window-buffer mini dead)
-          (dolist (w (get-buffer-window-list dead 'nomini t))
-            (rsr/agent-sessions--put-buffer w live))
+          (rsr/agent-keel--replace-in-windows dead live)
+          (should (eq (window-buffer main) live))
           (should (eq (window-buffer mini) dead))
           (set-window-buffer mini own))))))
 
@@ -1373,9 +1375,58 @@ leaves it there, so each test checks the window and puts its buffer back."
       (rsr/agent-keel--set-join "tb" set)
       (rsr/agent-keel-layout-test--with-prompt
         (let ((mini (minibuffer-window)) (own (window-buffer (minibuffer-window))))
-          (should-error (rsr/agent-keel--put-set set a mini))
-          (should-error (rsr/agent-keel--state-put '(leaf) mini))
+          ;; The guard of `--put-set' itself, before it reads the saved state.
+          (should (string-match-p
+                   "no ordinary window"
+                   (cadr (should-error (rsr/agent-keel--put-set set a mini)))))
+          ;; A real state, so only the guard of `--state-put' stops it.
+          (let ((state (window-state-get (frame-root-window) t)))
+            (should (string-match-p
+                     "minibuffer window"
+                     (cadr (should-error (rsr/agent-keel--state-put state mini))))))
           (should (eq (window-buffer mini) own)))))))
+
+(ert-deftest rsr/agent-sessions-excursion-leaves-the-minibuffer-window-alone ()
+  ;; `save-window-excursion' restores the buffer it saved for the minibuffer
+  ;; window over the active one, hiding the prompt.  Ours asks Emacs not to.
+  (rsr/agent-keel-layout-test--with
+    (let ((pane (rsr/agent-keel-layout-test--pane "ta" "g1"))
+          (main (selected-window))
+          (args nil))
+      (rsr/agent-keel-layout-test--with-prompt
+        (let ((orig (symbol-function 'set-window-configuration)))
+          (cl-letf (((symbol-function 'set-window-configuration)
+                     (lambda (c &optional frame no-mini)
+                       (setq args (list frame no-mini))
+                       (funcall orig c frame no-mini))))
+            (rsr/agent-sessions--save-window-excursion
+              (set-window-buffer main pane)))
+          (should (cadr args))
+          (should (eq (window-buffer main) (get-buffer "*scratch*"))))))))
+
+(ert-deftest rsr/agent-sessions-tripwire-puts-the-prompt-back ()
+  ;; A configuration restored from elsewhere, saved while a pane sat in the
+  ;; minibuffer window, writes it over the active prompt; the tripwire undoes it.
+  (rsr/agent-keel-layout-test--with
+    (let ((pane (rsr/agent-keel-layout-test--pane "ta" "g1"))
+          (mini (minibuffer-window))
+          (rsr/agent-sessions--minibuffer-trips nil))
+      (set-window-buffer mini pane)
+      (let ((conf (current-window-configuration)))
+        (set-window-buffer mini (get-buffer-create " *Echo Area 0*"))
+        (rsr/agent-keel-layout-test--with-prompt
+          (let ((own (window-buffer mini)))
+            (set-window-configuration conf)
+            (should (eq (window-buffer mini) own))
+            (should (= 1 (length rsr/agent-sessions--minibuffer-trips)))
+            (should (equal (buffer-name pane)
+                           (plist-get (car rsr/agent-sessions--minibuffer-trips) :buffer)))
+            ;; And a pane put there by plain `set-window-buffer' is found at
+            ;; the next window change.
+            (set-window-buffer mini pane)
+            (rsr/agent-sessions--guard-minibuffer-window)
+            (should (eq (window-buffer mini) own))
+            (should (= 2 (length rsr/agent-sessions--minibuffer-trips)))))))))
 
 (ert-deftest rsr/agent-sessions-ace-pick-never-returns-the-minibuffer-window ()
   ;; ace-window lists the active minibuffer window; picking its letter used to

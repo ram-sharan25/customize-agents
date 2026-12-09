@@ -222,6 +222,59 @@ where it did, rather than hiding a prompt."
            (if (window-live-p window) "a minibuffer window" "a dead window")))
   (set-window-buffer window buffer))
 
+;; A window configuration restored without DONT-SET-MINIWINDOW (what
+;; `save-window-excursion' does) writes the buffer it saved for the minibuffer
+;; window into the ACTIVE minibuffer window, hiding the prompt: a timer that
+;; wraps a terminal open in it, firing while a prompt is up, restores the echo
+;; area's buffer, or a pane that was ever in that window, over the prompt.
+
+(defun rsr/agent-sessions--call-with-window-excursion (fn)
+  "Call FN, then put the windows back as they were, minibuffer window excepted.
+Like `save-window-excursion', but the restore leaves the minibuffer window's
+buffer alone, so a prompt that opened meanwhile stays visible."
+  (let ((configuration (current-window-configuration)))
+    (unwind-protect (funcall fn)
+      (set-window-configuration configuration nil t))))
+
+(defmacro rsr/agent-sessions--save-window-excursion (&rest body)
+  "Run BODY, then restore the windows but not the minibuffer window's buffer.
+Every timer or background action that shows a terminal uses this, not
+`save-window-excursion'."
+  (declare (indent 0) (debug t))
+  `(rsr/agent-sessions--call-with-window-excursion (lambda () ,@body)))
+
+;; A tripwire for what the placement rules cannot see: the C-level restore
+;; above, from code outside this package, and anything else that leaves a pane
+;; in the active minibuffer window.  It puts the prompt's own buffer back and
+;; keeps the evidence (the command, the keys, a backtrace) in
+;; `rsr/agent-sessions--minibuffer-trips'.
+
+(defvar rsr/agent-sessions--minibuffer-trips nil
+  "The newest-first record of panes found in a minibuffer window and put back.
+Each entry is a plist (:time :buffer :command :last-command :keys :backtrace).")
+
+(defun rsr/agent-sessions--guard-minibuffer-window (&rest _)
+  "Put the prompt's buffer back when a pane has taken the active minibuffer window.
+Run after `set-window-configuration' and from `window-buffer-change-functions'.
+Silent when all is well; otherwise it records the trip and says so."
+  (when-let* ((mini (active-minibuffer-window))
+              (buffer (window-buffer mini))
+              ((and (not (minibufferp buffer)) (rsr/agent-keel-pane-p buffer)))
+              (own (get-buffer (format " *Minibuf-%d*" (minibuffer-depth)))))
+    (push (list :time (current-time-string) :buffer (buffer-name buffer)
+                :command this-command :last-command last-command
+                :keys (key-description (recent-keys))
+                :backtrace (with-output-to-string (backtrace)))
+          rsr/agent-sessions--minibuffer-trips)
+    (setq rsr/agent-sessions--minibuffer-trips
+          (seq-take rsr/agent-sessions--minibuffer-trips 20))
+    (set-window-buffer mini own)
+    (message "agent-sessions: %s was in the minibuffer window; put the prompt back"
+             (buffer-name buffer))))
+
+(advice-add 'set-window-configuration :after #'rsr/agent-sessions--guard-minibuffer-window)
+(add-hook 'window-buffer-change-functions #'rsr/agent-sessions--guard-minibuffer-window)
+
 (defun rsr/agent-sessions--display-buffer-in-selected-window (buffer alist)
   "`display-buffer' action: the selected window, when nothing else will do.
 That is when it already shows BUFFER, or is the only ordinary window in the

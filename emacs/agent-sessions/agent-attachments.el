@@ -1593,8 +1593,9 @@ is not dedicated, and nothing when the frame has none."
                                           (not (window-dedicated-p window))
                                           (not (window-parameter window 'window-side))))
                                    (window-list (selected-frame) 'nomini))
-                         (ignore-errors (split-window here nil 'right))
-                         (ignore-errors (split-window here nil 'below)))))
+                         (and (rsr/agent-sessions--pane-window-p here)
+                              (or (ignore-errors (split-window here nil 'right))
+                                  (ignore-errors (split-window here nil 'below)))))))
     (rsr/agent-attachments--preview-in-window other buffer)))
 
 (defun rsr/agent-attachments--preview-target (row)
