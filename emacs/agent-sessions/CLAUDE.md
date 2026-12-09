@@ -44,7 +44,8 @@ code says *what* it does; this file records *why*, so the intent survives edits.
   - `agent-sessions-restore.el` — the log rows and the `R` picker.
   - `agent-sessions-orchestration.el` — delivery, spawn, the `emacs-agent` verbs.
   - `agent-sessions-worktrees.el` — worktree migration and `Z`.
-  - `agent-sessions-hooks.el` — desktop notification and the hook ingest.
+  - `agent-sessions-hooks.el` — desktop notification, the hook ingest and
+    the OSC 7501 change hook, the two sources of a row's status.
 
   The keel backend (`agent-sessions-keel.el`), its layouts
   (`agent-sessions-keel-layout.el`), held events (`agent-sessions-spool.el`)
@@ -256,7 +257,44 @@ independent async processes with no delivery-order guarantee, so an
 informational event can land *after* a `Stop`. The status map therefore only
 promotes known events and leaves everything else untouched — status must never
 be clobbered back to "running" by a straggler. This is the single most
-important invariant when editing the status logic.
+important invariant when editing the status logic. A row whose program
+reports its own state (OSC 7501, below) takes its status from that report
+instead, which arrives in order; the hooks' status is still kept, by this
+rule, for the rows without one and for what reads the registry.
+
+**A row's status has two sources, and the program's own report wins.** The
+hooks are one (`rsr/agent-session-status-alist`). The other is OSC 7501: a
+program writes its state into its terminal's output (`idle`, `working`,
+`done`, `blocked` with a kind `permission`, `question` or `auth`, `error`,
+optional progress and message, and child records by id), and ghostel, which
+draws every keel pane, keeps the reports as the buffer-local
+`ghostel-program-status`. Claude sends a root record (id `""`) and a child per
+running subagent; pi a root record; about ten panes older than 2026-12-09
+carry none. `rsr/agent-sessions--row-session` is the one place that decides
+what a row shows: with a root record, the record's state mapped by
+`rsr/agent-session-program-status-alist` (`working` → `running`, `blocked` and
+`done` → `needs-attention`, `error` → `error`, `idle` → `stopped`), the record
+itself riding on the row session as `:program-status`; without one, the
+hooks' status, reconciled. Not a merge of the two: a merge is two answers to
+"what is it doing", and the ordered one is right where it exists. The status
+vocabulary stays the dashboard's own, so `N`/`P`, the `u` mark, alerts and the
+on-screen mark need nothing new; the record is a detail on top, which the row
+draws (the kind of block, done apart from blocked, progress, the message in
+`help-echo` and eldoc). `rsr/agent-sessions--program-records` is the only
+reader of ghostel's variable, a variable read the render path may make; the
+subagent count `↳N` comes from it too, as `:subagents`.
+
+The hooks keep everything else: the session id, title, fork parentage, mail
+delivery (its gates read the registry's hook status), the session log, keel's
+record and restore. They also keep the registry's status current, because it
+is what a row falls back to the moment its record goes.
+
+Seen follows ghostel, not the dashboard. ghostel drops `done` and `error`
+records when the user types into the pane (`ghostel-status-auto-acknowledge`
+`input`); a row with a record shows `✓` until then, focus or no focus. The
+focus hook still demotes the registry's `needs-attention` to `stopped`: that
+is the fallback the row shows once the record is dropped, and without it a
+typed-into pane would fall back to the hooks' stale `Stop` and turn amber.
 
 **`running` means mid-turn, and two guards keep it that way.**
 `SessionStart` maps to `stopped` for pi and Claude — both fire it when the TUI
@@ -273,7 +311,12 @@ time when the terminal can name a foreground group (`tpgid` present in
 no turn can be in progress. An idle pi still holds the foreground with its
 TUI, which is why the SessionStart mapping exists at all. Demotion is
 display-time only, on a copy, exactly like the unread mark — the registry
-stays the hook's record.
+stays the hook's record. A record has the same hole in a keel pane. ghostel
+drops `working` and `blocked` at the program's exit or the next shell prompt,
+but a pane's process is the owner's connection, and the owner's shell sends no
+prompt marks (no pane had any on 2026-12-09), so neither ever comes. So
+`--program-records` leaves those two out when the shell is in front, by the
+same test; `done` and `error` outlive their program by design.
 
 The opposite hole: a `PermissionRequest` (a tool approval, or Claude's
 question picker) sets needs-attention mid-turn, looking at it turns that
@@ -290,7 +333,16 @@ the attention before it was seen.
 of the working view trigger an alert; this does not gate attention state or
 agent mail. A session that
 sits waiting must not re-announce on every subsequent event. If you add states,
-preserve "edge-triggered, not level-triggered."
+preserve "edge-triggered, not level-triggered." Both sources alert through
+`rsr/agent-sessions--alert-on-attention`, each with the status the row takes
+from its source before and after its change (`rsr/agent-session--status-of`).
+A hook event in a pane with a record leaves that status as it was, so the
+`Stop` and the `done` of one turn alert once, whichever lands first; a record
+removed hands the status back to the hooks, quietly when they agree. Records a
+keel replay writes again (`rsr/agent-keel--replaying`) are old output and
+alert nothing, or every reattach would announce old turns. ghostel's own
+alert for records stays off in keel panes, which set `ghostel-notification-functions`
+to nil.
 
 **The manual unread mark (`u`) rides on the buffer, not on the status.** It
 makes a row *look* like needs-attention (face, marker, `N`/`P`)
@@ -304,6 +356,8 @@ So the flag is buffer-local and applied at display time on a *copy* of the
 plist — never mutate the registry entry from the render path. It clears the
 same way a real one does, by focusing the session, and is deliberately not
 persisted: it's session state, which by the rule above evaporates on restart.
+On a row whose record does not already claim attention it also drops the
+record, which would otherwise draw a state the row no longer shows.
 
 **A row with no registry entry names whatever is running, from the kernel.**
 Hooks can't be relied on to say what a terminal is running, because Codex
@@ -369,10 +423,22 @@ deterministic final tie-break (hash iteration order must never leak into the
 layout), so a row never moves on its own.
 Repos and worktrees are alphabetical.
 A row reads status glyph, title, (for a plain terminal, its abbreviated cwd),
-agent (`claude`, `pi`, or the terminal backend), and `↳N` when the pane's
-`ghostel-program-status` has N child records, then the workflow state last,
-so it reads "claude is planning" and a row with no state spends no blank column
-before its title. The body after the status glyph is built from
+agent, `↳N` when its program has N child records (subagents), a progress bar
+(`▰▰▰▱▱ 60%`) when a working program reports one, then the workflow state
+last, so a row with no state spends no blank column before its title. An agent
+with an icon of its own (claude, pi, codex, agy) is the icon alone, which pays
+for the bar's width; anything else keeps its name (a command in a plain
+terminal, the backend at its prompt, every agent with icons off), since a
+generic icon would not say what runs. The glyph is the status's, refined by
+the record: `●` working (filling `◔◑◕` with progress), `!` `?` `⚷` blocked on a
+permission, a question or a login (`!` for a block of no kind), `✓` done, `✖`
+error, `○` idle; a row without a record keeps the hooks' glyphs. Each status
+that wants the user has a band across the row: green
+(`rsr/agent-session-done`) for done, amber for any other attention, red for
+an error, so "finished, look when you like" reads apart from "stuck until you
+act". Only the progress bar is extra text: a message chip was tried in the
+mockup and rejected as noise, so the message is the row's `help-echo`, which
+eldoc shows as point moves. The body after the status glyph is built from
 `rsr/agent-sessions-row-parts`, an ordered list of functions returning a string
 or nil, so parts can be reordered or extended without touching `--insert-session`.
 The title drops the `✳`/spinner glyph Claude puts in front of it, which the
@@ -387,10 +453,15 @@ true. A `cd` sends no event; keel's minute `--sync` copies the owner's cwd into
 `default-directory` and redraws, so the path is up to one sync interval stale
 after a `cd`. Each row part runs under `condition-case`: one that signals adds
 nothing to the row and is logged once, so a part never fails the dashboard.
-Every part takes `(ENTRY CTX)`. The child count reads only the pane's in-memory
-OSC 7501 records, including children in any state. A child appearing or
-vanishing schedules the existing coalesced hook refresh; changes to the root
-or to an existing child do not change the count and do not schedule a redraw.
+Every part takes `(ENTRY CTX)`. The subagent count and the progress bar read
+the row session (`:subagents`, `:program-status`), never the pane: one reader
+of the records, in `--row-session`. Children count in any state.
+`rsr/agent-sessions--program-status-changed`, the one function on
+`ghostel-program-status-functions`, schedules the coalesced hook refresh for
+any change to the root record and for a child appearing or vanishing; a
+child's own changes show nowhere and redraw nothing. A terminal the dashboard
+does not track is ignored. Progress reports are frequent, and the coalescing
+caps them at one redraw per delay, as it does a burst of hooks.
 
 **Manual order overrides the automatic one per group, and only per group.**
 `M-n`/`M-p` move the repo, worktree, folder, or row at point within its siblings and
@@ -1535,7 +1606,7 @@ A restarted shell has a new owner too, so `--take-lost-place` also moves its
 note and workflow state from the old owner's key (or, older, its terminal
 id) to the new owner's.
 
-**The dashboard tree is workspaces, folders, rows.** `--build-tree` groups live and lost entries by their member's workspace id (`--workspace-assignments` loaded by `--load-folders`; rendering never writes a member), ordered manually or by workspace recency (`used_seq`). Workspace headings carry `● ` when current, ` [view]` when in the working view, ` !` when any row needs attention, and ` ✉N` for unread inbox rows across the workspace, its folders, and its members. Folder headings carry ` ✉N` for the folder's own unread items (the ones an agent's closing passes up) and its members', so `y` has a visible target. Workspace summaries and folder unread counts read membership from the same loaded member maps (`--workspace-members-cached` over `--workspace-assignments` and `--folder-assignments`, grouped once per redraw as `--members-by-workspace`), so one redraw reads membership from one place with zero `members` queries. A warm redraw runs only four fixed queries — `PRAGMA data_version` (which SQLite bumps when another connection commits, dropping stale load-once caches via `--sync-db-caches`), `rsr/agent-workspace--live`, `rsr/agent-workspace--working-view` (bound once per refresh as `rsr/agent-sessions--working-view-ids`), and `rsr/agent-attachments--unread-table` (bound as `rsr/agent-sessions--unread-table`) — never per-row or per-group queries; a load-once cache dropped by a write or a `data_version` bump reloads on the next redraw. Empty folders are shown dimmed; session rows carry ` ✉N` for unread inbox items and no file/link subsections. A live terminal whose member row is missing from every live workspace is not drawn as a row; the full dashboard ends with a `no workspace: TITLE` line for each so the miss is visible (rendering still writes nothing), and `k` on that line ends the terminal (asking, as on a row) or forgets a not-running one.
+**The dashboard tree is workspaces, folders, rows.** `--build-tree` groups live and lost entries by their member's workspace id (`--workspace-assignments` loaded by `--load-folders`; rendering never writes a member), ordered manually or by workspace recency (`used_seq`). Workspace headings carry `● ` when current, ` [view]` when in the working view, the rows that want the user counted by kind (` !1 ?1 ⚷1 ✓1 ✖1`, `rsr/agent-sessions--status-counts`: each under its glyph, a hooks' `needs-attention` of no kind under `!`), and ` ✉N` for unread inbox rows across the workspace, its folders, and its members, so a folded workspace still says whether something is stuck or just finished. The dashboard's mode name carries the same counts over the rows the buffer drew, with `●N` for working ones (`rsr/agent-sessions--mode-line-counts`, set by each render; in `mode-name`, as `emacs-lisp-mode` puts its binding there, because some mode lines, the owner's doom-modeline layout among them, show the name and not `mode-line-process`). Folder headings carry ` ✉N` for the folder's own unread items (the ones an agent's closing passes up) and its members', so `y` has a visible target. Workspace summaries and folder unread counts read membership from the same loaded member maps (`--workspace-members-cached` over `--workspace-assignments` and `--folder-assignments`, grouped once per redraw as `--members-by-workspace`), so one redraw reads membership from one place with zero `members` queries. A warm redraw runs only four fixed queries — `PRAGMA data_version` (which SQLite bumps when another connection commits, dropping stale load-once caches via `--sync-db-caches`), `rsr/agent-workspace--live`, `rsr/agent-workspace--working-view` (bound once per refresh as `rsr/agent-sessions--working-view-ids`), and `rsr/agent-attachments--unread-table` (bound as `rsr/agent-sessions--unread-table`) — never per-row or per-group queries; a load-once cache dropped by a write or a `data_version` bump reloads on the next redraw. Empty folders are shown dimmed; session rows carry ` ✉N` for unread inbox items and no file/link subsections. A live terminal whose member row is missing from every live workspace is not drawn as a row; the full dashboard ends with a `no workspace: TITLE` line for each so the miss is visible (rendering still writes nothing), and `k` on that line ends the terminal (asking, as on a row) or forgets a not-running one.
 
 **The working view shares the mode.** `rsr/agent-sessions-working-view` (`C-u C-c s v`) opens `*agent-sessions: working*` through `rsr/agent-sessions--open-buffer` with buffer-local `rsr/agent-sessions--view-filter` set to `'working`; `V` (`rsr/agent-sessions-toggle-dashboard-view`) toggles the sidebar between `*Agent Sessions*` and `*agent-sessions: working*` through `--open-buffer`, preserving `magit-section-ident` point when present. `--open-buffer` writes the view it opens to `meta` (`dashboard_view`), a choice the user made and so persisted, and `C-c s d` (`rsr/agent-sessions-open-last-view`) opens that view: the sidebar comes back as it was left, across restarts. `C-c s v` opens `all › @view ` in workspace search instead. `rsr/agent-sessions--refresh` filters `--build-tree`'s workspace nodes via `--visible-nodes` against `rsr/agent-workspace--working-view` and inserts `"No workspace in the working view; W on a workspace adds it\n"` when none match (and "No active sessions." when no live workspace exists at all). `M-n`/`M-p` on a workspace heading there swap only among the workspaces the buffer draws (`--group-at-point` filters its key list by the working view; `--merge-order` keeps the hidden ones' slots), so a move is always visible. `rsr/agent-sessions--refresh-if-visible` refreshes whichever of `*Agent Sessions*` and `*agent-sessions: working*` a window shows and marks the other dirty (see "A dashboard no window shows is not drawn"). The on-screen mark (`--mark-on-screen-soon`/`-now`) and the point `+` leaves on the new row (`--goto-terminal-row`) cover both buffers (`rsr/agent-sessions--dashboard-buffers`); the keel pane order follows the full dashboard's order from data (`--display-order`), not its text. A command that changes what both show (titles, state, notes, order, folders) ends in `rsr/agent-sessions--refresh-all`: this buffer, then the other one if shown, else dirty.
 
@@ -1725,7 +1796,8 @@ terminals, including not-running rows. The search builds its view index once
 on entering `@view` or offering filter chips, reusing its live-entries snapshot
 and `--working-view-entries` (the dashboard's workspace/folder/member ordering).
 Rows carry hidden workspace, folder and provider text and share the dashboard's
-icons, faces, and status, attention, and unread markers. The row itself isn't
+icons, faces, status glyphs and unread markers; the glyph says what a row
+wants, so no attention marker repeats it. The row itself isn't
 an attachment and doesn't participate in attachment actions. `@agent` and
 `@terminal` narrow by kind; `TAB` or `/` on a typed workspace or folder name
 settles that level while keeping `@view`. `RET` on a live row calls
