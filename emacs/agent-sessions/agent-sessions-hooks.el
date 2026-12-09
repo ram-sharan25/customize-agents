@@ -50,6 +50,8 @@ change the row's status, so it alerts on the transition into attention
 \(`rsr/agent-sessions--alert-on-attention'; a removed record hands the status
 back to the hooks) and redraws; a child appearing or going changes the row's
 subagent count, so it redraws too, but a child's own changes show nowhere.
+ghostel runs this for a report that repeats the record unchanged as well;
+that notes its job and nothing more.
 Both sides of the change are read by `rsr/agent-sessions--source-status', the
 rule the row is drawn by, so an alert follows what the row does.  Every
 report the program sends also notes the job now in front as the one its
@@ -75,12 +77,13 @@ does not track is left alone."
       ;; The program speaks for its turn from now on, after its record too.
       (when (and root new)
         (setq-local rsr/agent-session--turn-reported t))
-      (when (and root (not rsr/agent-keel--replayed))
-        (rsr/agent-sessions--alert-on-attention
-         buf before
-         (plist-get (rsr/agent-sessions--source-status session buf) :status)))
-      (when (or root (not (eq (null old) (null new))))
-        (rsr/agent-sessions--schedule-hook-refresh)))))
+      (unless (equal old new)
+        (when (and root (not rsr/agent-keel--replayed))
+          (rsr/agent-sessions--alert-on-attention
+           buf before
+           (plist-get (rsr/agent-sessions--source-status session buf) :status)))
+        (when (or root (not (eq (null old) (null new))))
+          (rsr/agent-sessions--schedule-hook-refresh))))))
 
 (defun rsr/agent-sessions--records-before (id old)
   "The current terminal's records as they were before record ID was OLD's.

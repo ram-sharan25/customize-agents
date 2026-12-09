@@ -661,6 +661,10 @@ No program is in front unless BODY rebinds `--foreground-command'."
         (rsr/agent-sessions--program-status-changed
          "" '(:state working) '(:state working :progress 30))
         (should (= calls 2))
+        ;; A report repeating the record changes nothing on the row.
+        (rsr/agent-sessions--program-status-changed
+         "" '(:state working :progress 30) '(:state working :progress 30))
+        (should (= calls 2))
         (rsr/agent-sessions--program-status-changed "a" nil '(:state working))
         (rsr/agent-sessions--program-status-changed "a" '(:state working) '(:state blocked))
         (rsr/agent-sessions--program-status-changed "a" '(:state blocked) nil)
