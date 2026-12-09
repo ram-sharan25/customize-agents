@@ -929,13 +929,16 @@ See `rsr/agent-sessions--picker-entries' for the item format."
             (let ((placed (mapcar (lambda (e) (plist-get e :id))
                                   (mapcan (lambda (node) (copy-sequence (plist-get node :entries)))
                                           nodes))))
-              (when-let ((strays (seq-remove (lambda (e) (member (plist-get e :id) placed))
-                                             entries)))
+              ;; One line each, carrying its id and buffer, so `k' on it ends
+              ;; the terminal or forgets a not-running one.
+              (dolist (e (seq-remove (lambda (e) (member (plist-get e :id) placed))
+                                     entries))
                 (insert (propertize
-                         (format "no workspace: %s\n"
-                                 (mapconcat (lambda (e) (or (plist-get e :title) "terminal"))
-                                            strays ", "))
-                         'font-lock-face 'warning)))))))
+                         (format "no workspace: %s\n" (or (plist-get e :title) "terminal"))
+                         'font-lock-face 'warning
+                         'rsr/agent-sessions-stray
+                         (cons (plist-get e :id)
+                               (plist-get (plist-get e :session) :buffer)))))))))
       (setq rsr/agent-sessions--row-status (nreverse rsr/agent-sessions--row-status))
       ;; Freshly inserted sections carry the visibility magit cached for them
       ;; (e.g. a note folded with TAB) in their `hidden' slot, but nothing has

@@ -1272,6 +1272,44 @@ and reopening or reloading resets the per-handle version."
               (should-not (rsr/agent-workspace--member "sid-stray"))))
         (mapc #'kill-buffer (list buf dashboard))))))
 
+(ert-deftest rsr/agent-sessions-k-on-a-no-workspace-line-ends-that-terminal ()
+  "Each stray has its own line; `k' there ends a running one, forgets a lost one."
+  (rsr/agent-sessions-test--with-temp-db
+    (let* ((buf (generate-new-buffer " *stray-live*"))
+           (dashboard (generate-new-buffer " *stray-dash*"))
+           (rsr/agent-sessions-icons nil)
+           (lost (list :owner-id "o-gone" :id "tg"))
+           forgotten
+           (entries (list (list :id "tl" :title "Live stray"
+                                :session (list :buffer buf :agent-type "claude" :status 'stopped))
+                          (list :id "tg" :title "Gone stray" :lost t
+                                :session (list :buffer nil :status 'not-running)))))
+      (rsr/agent-workspace--create "W")
+      (unwind-protect
+          (with-current-buffer dashboard
+            (rsr/agent-sessions-mode)
+            (cl-letf (((symbol-function 'rsr/agent-sessions--live-entries) (lambda () entries))
+                      ((symbol-function 'rsr/agent-keel-lost-p)
+                       (lambda (id) (and (equal id "tg") lost)))
+                      ((symbol-function 'rsr/agent-keel-forget-lost)
+                       (lambda (l) (push l forgotten)
+                         (setq entries (seq-remove (lambda (e) (equal (plist-get e :id) "tg"))
+                                                   entries)))))
+              (rsr/agent-sessions--refresh)
+              (should (string-match-p "no workspace: Live stray\nno workspace: Gone stray"
+                                      (buffer-string)))
+              (goto-char (point-min))
+              (search-forward "Gone stray")
+              (rsr/agent-sessions--kill-session)
+              (should (equal forgotten (list lost)))
+              (should-not (string-match-p "Gone stray" (buffer-string)))
+              (goto-char (point-min))
+              (search-forward "Live stray")
+              (cl-letf (((symbol-function 'y-or-n-p) (lambda (&rest _) t)))
+                (rsr/agent-sessions--kill-session))
+              (should-not (buffer-live-p buf))))
+        (mapc (lambda (b) (when (buffer-live-p b) (kill-buffer b))) (list buf dashboard))))))
+
 (ert-deftest rsr/agent-sessions-tree-working-view-and-attention ()
   "A workspace in the working view shows [view] and attention shows !."
   (rsr/agent-sessions-test--with-temp-db

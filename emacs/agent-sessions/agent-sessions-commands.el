@@ -132,9 +132,27 @@ ended: killing it would only detach, and the terminal would go on running."
   (interactive)
   (rsr/agent-sessions--kill-session))
 
+(defun rsr/agent-sessions--kill-stray (stray)
+  "End STRAY, a terminal the dashboard names on a `no workspace:' line.
+STRAY is (ID . BUFFER): a not-running one is forgotten, a running one is
+ended as `k' ends a row, asking first."
+  (let ((lost (rsr/agent-keel-lost-p (car stray)))
+        (buf (cdr stray)))
+    (cond (lost (rsr/agent-keel-forget-lost lost))
+          ((buffer-live-p buf) (rsr/agent-sessions--end-buffer buf t))
+          (t (message "That terminal is already gone.")))
+    (rsr/agent-sessions--refresh-all)))
+
 (defun rsr/agent-sessions--kill-session ()
   "Kill the session at point and move to a neighboring session row.
-A not-running row is forgotten: its record ends and its row goes."
+A not-running row is forgotten: its record ends and its row goes.  On a
+`no workspace:' line, the terminal it names is ended or forgotten."
+  (if-let ((stray (get-text-property (line-beginning-position) 'rsr/agent-sessions-stray)))
+      (rsr/agent-sessions--kill-stray stray)
+    (rsr/agent-sessions--kill-row)))
+
+(defun rsr/agent-sessions--kill-row ()
+  "Kill the session row at point and move to a neighboring session row."
   (let* ((dashboard (current-buffer))
          (section (magit-current-section))
          (lost (and section (eq (oref section type) 'rsr/agent-session-row)
