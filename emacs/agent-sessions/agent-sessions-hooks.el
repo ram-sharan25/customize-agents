@@ -66,7 +66,7 @@ does not track is left alone."
            (root (string-empty-p id))
            ;; The registry entry, nil before any hook: only its `:status' is read.
            (session (gethash rsr/agent-session-id rsr/agent-sessions))
-           (before (and root
+           (before (and root (not (equal old new))
                         (plist-get (rsr/agent-sessions--source-status
                                     session buf
                                     (rsr/agent-sessions--records-before id old))
