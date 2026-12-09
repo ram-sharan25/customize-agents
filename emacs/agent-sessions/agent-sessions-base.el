@@ -644,7 +644,8 @@ The owner's report of the kill that caused it must not end it a second time.")
   "The job in front of this terminal when its OSC 7501 records last changed.
 A process group, `shell' when none was (the report was a dead program's late
 output), or nil when the platform could not say.  The records that describe a
-job hold only while it holds the terminal (`rsr/agent-sessions--holding-records').")
+job hold only while it holds the terminal
+\(`rsr/agent-sessions--holding-records').")
 
 (defvar-local rsr/agent-session--turn-over nil
   "Non-nil when this terminal's program last reported its turn over.
