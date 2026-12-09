@@ -716,6 +716,9 @@ itself and (type) the user typing into the terminal, which acknowledges."
                            (let ((old (cdr (assoc "" ghostel-program-status))))
                              (setq-local ghostel-program-status
                                          (and record (list (cons "" record))))
+                             ;; As ghostel marks an OSC 7501 report, and its
+                             ;; root clear.
+                             (setq-local ghostel-status--osc7501-seen (and record t))
                              (rsr/agent-sessions--program-status-changed
                               "" old record))))
                        (report (state &optional kind)
@@ -828,6 +831,20 @@ though the hooks' PermissionRequest was answered only in the program."
     (setq groups '(100 . 100))
     (should (eq 'stopped (rsr/agent-sessions-test--row-status term)))))
 
+(ert-deftest rsr/agent-sessions-progress-bar-speaks-for-no-turn ()
+  "OSC 9;4 progress shows while it lasts; once it goes, the hooks speak again."
+  (rsr/agent-sessions-test--with-ghostel-alerts
+    (setq groups '(200 . 100))
+    (dolist (event '("Stop" "PermissionRequest"))
+      (setq alerts nil)
+      (rsr/agent-hook-test--notify-event "term" "UserPromptSubmit" "sid" directory)
+      (with-current-buffer term (ghostel--osc-progress "set" 40))
+      (should (eq 'running (rsr/agent-sessions-test--row-status term)))
+      (with-current-buffer term (ghostel--osc-progress "remove" nil))
+      (rsr/agent-hook-test--notify-event "term" event "sid" directory)
+      (should (eq 'needs-attention (rsr/agent-sessions-test--row-status term)))
+      (should (equal alerts '(("claude" . needs-attention)))))))
+
 (ert-deftest rsr/agent-sessions-terminal-end-alerts-nothing ()
   "A keel terminal ending mid-turn, after an answered permission, alerts nothing."
   (skip-unless (and (require 'ghostel nil t) (fboundp 'ghostel-make-terminal)))
@@ -854,6 +871,33 @@ though the hooks' PermissionRequest was answered only in the program."
         (sleep-for 0.05)
         (should (= 1 (length alerts)))
         (should (eq 'stopped (rsr/agent-sessions-test--row-status term)))))))
+
+(ert-deftest rsr/agent-sessions-teammate-idle-between-turns-alerts ()
+  "A teammate gone idle after a turn typed past is news, not a late hook."
+  (rsr/agent-sessions-test--with-ghostel-alerts
+    (rsr/agent-hook-test--notify-event "term" "UserPromptSubmit" "sid" directory)
+    (report 'working)
+    (report 'done)
+    (rsr/agent-session--clear-attention term)
+    (type)
+    (rsr/agent-hook-test--notify-event "term" "Stop" "sid" directory)
+    (should (eq 'stopped (rsr/agent-sessions-test--row-status term)))
+    (rsr/agent-hook-test--notify-event "term" "TeammateIdle" "sid" directory)
+    (should (eq 'needs-attention (rsr/agent-sessions-test--row-status term)))
+    (should (= 2 (length alerts)))))
+
+(ert-deftest rsr/agent-sessions-teammate-idle-mid-turn-keeps-the-turn ()
+  "A teammate gone idle while the program reports leaves its turn its own:
+killed afterwards, the row settles to stopped, not the hooks' attention."
+  (rsr/agent-sessions-test--with-ghostel-alerts
+    (setq groups '(200 . 100))
+    (rsr/agent-hook-test--notify-event "term" "UserPromptSubmit" "sid" directory)
+    (report 'working)
+    (rsr/agent-hook-test--notify-event "term" "TeammateIdle" "sid" directory)
+    (should (eq 'running (rsr/agent-sessions-test--row-status term)))
+    (setq groups '(100 . 100))
+    (should (eq 'stopped (rsr/agent-sessions-test--row-status term)))
+    (should (null alerts))))
 
 (ert-deftest rsr/agent-sessions-hook-error-stays-until-a-new-turn ()
   "Without a report an error stays red when looked at, and a new turn clears it."

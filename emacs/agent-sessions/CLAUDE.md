@@ -340,19 +340,35 @@ records when the user types into the pane (`ghostel-status-auto-acknowledge`
 the row shows once the record is dropped cannot be the hooks of that turn:
 their `Stop` may have landed while the user was already looking (so focus
 never demoted it), their `StopFailure` is never demoted, and their `Stop` may
-come after the typing and alert a second time. The same holds when the
-program goes away mid-turn: a `PermissionRequest` answered in the program
-leaves the hooks at `needs-attention` until the next tool event, and a kill
-(or the keel terminal ending) in between would bring that back, amber, and on
-`?x` with a second alert. So the pane notes that its program has reported on
-the current turn, `rsr/agent-session--turn-reported`: set by any root report,
-cleared by a hook that opens a turn (`UserPromptSubmit`, `PreInvocation`) and
-by a new agent. With it set and no record holding, the turn is settled, the
-program having said it was over or gone away in it, and the row is `stopped`
-until the next turn, whatever the hooks of this one say. It is the pane's,
-apart from the registry, which stays as the hooks wrote it for mail and the
-log; the focus hook still demotes the registry's `needs-attention` there, for
-the panes with no report.
+come after the typing and alert a second time. The same holds when the program
+goes away mid-turn: a `PermissionRequest` answered in the program leaves the
+hooks at `needs-attention` until the next tool event, and a kill (or the keel
+terminal ending) in between would bring that back, amber, and on `?x` with a
+second alert. So the pane notes that its program has reported on the current
+turn, `rsr/agent-session--turn-reported`: set by a root OSC 7501 report,
+cleared by a hook that opens a turn (`UserPromptSubmit`, `PreInvocation`), by
+a new agent, and by a `TeammateIdle` while no record holds. A teammate gone
+idle between turns is news of another agent, not a late hook of the reported
+turn, so it shows and alerts, even when it arrives after a turn already typed
+past; mid-turn, with the program's record holding, the program still speaks
+for its turn, and a kill then settles it as any other would. With the mark set
+and no record holding, the turn is settled, the program having said it was
+over or gone away in it, and the row is `stopped` until the next turn,
+whatever the hooks of this one say. ConEmu OSC 9;4 progress does not set it:
+ghostel puts that on the root record too (only while no 7501 report has been
+seen, `ghostel-status--osc7501-seen`), but a bar that comes and goes speaks
+for no turn, and setting the mark on it silenced the hooks' `Stop` and
+`PermissionRequest` once the bar went. A 7501 root `clear` from a program
+still running settles the turn too; that is kept, because Claude sends one as
+it exits, racing the shell taking the terminal back, so "is its job still in
+front" cannot tell an exit from a mid-session clear, and checking it would
+bring back a killed agent's stale hooks. One residual of unordered hooks
+stays: a `UserPromptSubmit` delivered after the whole turn it opened (its
+`working` and `done` already read) opens the turn again for the hooks, and
+once the `done` is typed past that turn's `Stop` turns the row amber; it needs
+a hook later than a turn. The mark is the pane's, apart from the registry,
+which stays as the hooks wrote it for mail and the log; the focus hook still
+demotes the registry's `needs-attention` there, for the panes with no report.
 
 **`running` means mid-turn, and two guards keep it that way.**
 `SessionStart` maps to `stopped` for pi and Claude — both fire it when the TUI
