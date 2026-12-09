@@ -388,12 +388,21 @@ A keel pane's is kept current by the minute `rsr/agent-keel--sync'."
          (concat "  " (rsr/agent-sessions--short-path dir)))))))
 
 (defun rsr/agent-sessions--row-part-agent (entry _ctx)
-  "The agent icon and name for ENTRY.
-The agent goes last: the title is what tells rows apart."
+  "The agent for ENTRY: its own icon alone, else the icon and its name.
+The agent goes last: the title is what tells rows apart.  An agent with an
+icon of its own (`rsr/agent-sessions--icon-specs') needs no name beside it,
+which leaves the width to the progress bar.  Anything else keeps its name: a
+command in a plain terminal or the backend at its prompt, whose generic icon
+would not say what runs, and every agent when icons are off."
   (when-let ((agent (plist-get (plist-get entry :session) :agent-type)))
-    (concat "  " (rsr/agent-sessions--icon agent)
-            (propertize (format "%s" agent)
-                        'font-lock-face 'rsr/agent-session-agent))))
+    (let ((icon (rsr/agent-sessions--icon agent)))
+      (if (and (stringp agent)
+               (assoc agent rsr/agent-sessions--icon-specs)
+               (not (string-empty-p icon)))
+          (concat "  " (string-trim-right icon))
+        (concat "  " icon
+                (propertize (format "%s" agent)
+                            'font-lock-face 'rsr/agent-session-agent))))))
 
 (defface rsr/agent-session-progress
   '((t :inherit font-lock-constant-face))

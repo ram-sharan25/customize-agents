@@ -757,6 +757,20 @@ No program is in front unless BODY rebinds `--foreground-command'."
         (set-record '(:state error))
         (should (equal alerts '(("claude" . error))))))))
 
+(ert-deftest rsr/agent-sessions-row-part-agent-is-its-icon ()
+  "An agent with its own icon is the icon alone; anything else keeps its name."
+  (let ((part (lambda (agent)
+                (substring-no-properties
+                 (rsr/agent-sessions--row-part-agent
+                  (list :session (list :agent-type agent)) nil)))))
+    (cl-letf (((symbol-function 'rsr/agent-sessions--icon)
+               (lambda (kind &rest _) (if (equal kind "claude") "C " "T "))))
+      (should (equal "  C" (funcall part "claude")))
+      (should (equal "  T python" (funcall part "python")))
+      (should (equal "  T keel" (funcall part 'keel))))
+    (cl-letf (((symbol-function 'rsr/agent-sessions--icon) (lambda (&rest _) "")))
+      (should (equal "  claude" (funcall part "claude"))))))
+
 (ert-deftest rsr/agent-sessions-row-parts-custom-part ()
   "A custom function added to `rsr/agent-sessions-row-parts' appears in the row."
   (with-temp-buffer
