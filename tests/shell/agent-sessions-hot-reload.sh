@@ -122,4 +122,48 @@ else
     grep -qxF -- "$line" <<<"$out" || fail "hot reload over main: expected '$line'; got: $(tail -n 12 <<<"$out")"
   done
 fi
+
+# The release with the subagent count (16c2422), with a dashboard open: the
+# defcustom keeps the row parts that release set, and a dashboard keeps the
+# settings its mode made then.  After loading this checkout over it, the row
+# parts are today's (the retired part gone, the subagent count and progress
+# there), and the open dashboard counts rows in its mode name and gives eldoc
+# the row's message, without its mode being run again.
+count_release=16c2422
+if ! git -C "$repo" cat-file -e "$count_release^{commit}" 2>/dev/null; then
+  fail "hot reload: release $count_release is not in this repository's history"
+elif ! test_emacs_check magit; then
+  fail 'hot reload: batch Emacs prerequisites missing'
+else
+  rm -rf "$tmp/count" && mkdir "$tmp/count"
+  git -C "$repo" archive "$count_release" emacs/agent-sessions | tar -x -C "$tmp/count"
+  out=$(cd "$tmp/count" && HOT_RELOAD_NEW="$repo/emacs/agent-sessions" "$EMACS_BIN" -Q --batch \
+    --eval "$TEST_EMACS_ISOLATE" \
+    --eval '(progn (setq package-user-dir (getenv "EMACS_PACKAGE_DIR")) (package-initialize))' \
+    -L "$tmp/count/emacs/agent-sessions" -l agent-sessions \
+    --eval '(progn
+  (global-eldoc-mode 1)
+  (with-current-buffer (get-buffer-create rsr/agent-sessions-buffer-name)
+    (rsr/agent-sessions-mode)
+    (setq-local rsr/agent-sessions--view-filter (quote kept)))
+  (let ((inhibit-message t))
+    (load-file (expand-file-name "agent-sessions.el" (getenv "HOT_RELOAD_NEW"))))
+  (princ (format "children %s\n" (and (memq (quote rsr/agent-sessions--row-part-children)
+                                            rsr/agent-sessions-row-parts) t)))
+  (princ (format "subagents %s\n" (and (memq (quote rsr/agent-sessions--row-part-subagents)
+                                             rsr/agent-sessions-row-parts) t)))
+  (princ (format "progress %s\n" (and (memq (quote rsr/agent-sessions--row-part-progress)
+                                            rsr/agent-sessions-row-parts) t)))
+  (with-current-buffer rsr/agent-sessions-buffer-name
+    (princ (format "mode-name %s\n" (and (consp mode-name)
+                                          (memq (quote rsr/agent-sessions--mode-line-counts) mode-name)
+                                          t)))
+    (princ (format "eldoc %s %s\n"
+                   (and (memq (quote rsr/agent-sessions--eldoc) eldoc-documentation-functions) t)
+                   (and eldoc-mode t)))
+    (princ (format "view %s\n" rsr/agent-sessions--view-filter))))' 2>&1)
+  for line in 'children nil' 'subagents t' 'progress t' 'mode-name t' 'eldoc t t' 'view kept'; do
+    grep -qxF -- "$line" <<<"$out" || fail "hot reload over $count_release: expected '$line'; got: $(tail -n 8 <<<"$out")"
+  done
+fi
 finish

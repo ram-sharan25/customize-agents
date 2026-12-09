@@ -956,6 +956,20 @@ applies it from a timer after the replay's end; live output then alerts."
     (cl-letf (((symbol-function 'rsr/agent-sessions--icon) (lambda (&rest _) "")))
       (should (equal "  claude" (funcall part "claude"))))))
 
+(ert-deftest rsr/agent-sessions-reload-migrates-row-parts ()
+  "An earlier default becomes today's; a list the user wrote is kept."
+  (let ((today (eval (car (get 'rsr/agent-sessions-row-parts 'standard-value)) t)))
+    (dolist (past rsr/agent-sessions--past-row-parts)
+      (let ((rsr/agent-sessions-row-parts (copy-sequence past)))
+        (rsr/agent-sessions--migrate-row-parts)
+        (should (equal today rsr/agent-sessions-row-parts))))
+    (let* ((mine '(rsr/agent-sessions--row-part-children rsr/agent-sessions--row-part-title))
+           (rsr/agent-sessions-row-parts (copy-sequence mine)))
+      (rsr/agent-sessions--migrate-row-parts)
+      (should (equal mine rsr/agent-sessions-row-parts))
+      (should (equal "  ↳2" (rsr/agent-sessions--row-part-children
+                             (list :session (list :subagents 2)) nil))))))
+
 (ert-deftest rsr/agent-sessions-row-parts-custom-part ()
   "A custom function added to `rsr/agent-sessions-row-parts' appears in the row."
   (with-temp-buffer

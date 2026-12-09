@@ -445,6 +445,37 @@ return values.  A function that signals contributes nothing to the row."
   :type '(repeat function)
   :group 'rsr/agent-sessions)
 
+(defconst rsr/agent-sessions--past-row-parts
+  '((rsr/agent-sessions--row-part-title rsr/agent-sessions--row-part-unread
+     rsr/agent-sessions--row-part-badge rsr/agent-sessions--row-part-at-label
+     rsr/agent-sessions--row-part-branched-from rsr/agent-sessions--row-part-branch
+     rsr/agent-sessions--row-part-agent)
+    (rsr/agent-sessions--row-part-title rsr/agent-sessions--row-part-unread
+     rsr/agent-sessions--row-part-badge rsr/agent-sessions--row-part-at-label
+     rsr/agent-sessions--row-part-branched-from rsr/agent-sessions--row-part-branch
+     rsr/agent-sessions--row-part-path rsr/agent-sessions--row-part-agent)
+    (rsr/agent-sessions--row-part-title rsr/agent-sessions--row-part-unread
+     rsr/agent-sessions--row-part-badge rsr/agent-sessions--row-part-at-label
+     rsr/agent-sessions--row-part-branched-from rsr/agent-sessions--row-part-branch
+     rsr/agent-sessions--row-part-path rsr/agent-sessions--row-part-agent
+     rsr/agent-sessions--row-part-children))
+  "The defaults `rsr/agent-sessions-row-parts' had in earlier releases.")
+
+(defun rsr/agent-sessions--migrate-row-parts ()
+  "Bring a value of `rsr/agent-sessions-row-parts' from an earlier release up to date.
+A reload keeps the value the earlier defcustom set, so one still an earlier
+default takes today's.  A list the user wrote is theirs, order and all; the
+part it may name from before, `rsr/agent-sessions--row-part-children', is an
+alias of the one that replaced it."
+  (when (member rsr/agent-sessions-row-parts rsr/agent-sessions--past-row-parts)
+    (setq rsr/agent-sessions-row-parts
+          (eval (car (get 'rsr/agent-sessions-row-parts 'standard-value)) t))))
+
+(define-obsolete-function-alias 'rsr/agent-sessions--row-part-children
+  #'rsr/agent-sessions--row-part-subagents "2026-12-09")
+
+(rsr/agent-sessions--migrate-row-parts)
+
 (defvar rsr/agent-sessions--failed-row-parts nil
   "Row parts that already signalled, so each is reported once, not per redraw.")
 

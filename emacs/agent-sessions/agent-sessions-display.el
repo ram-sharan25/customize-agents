@@ -497,6 +497,13 @@ This makes `C-x p' project commands (and anything else keyed off
 workspace > folder > session tree.
 Sections fold with TAB; Shift+TAB toggles overview; `F' manages moves,
 folders and workspace names; `W' toggles working-view membership."
+  (rsr/agent-sessions--set-up-dashboard))
+
+(defun rsr/agent-sessions--set-up-dashboard ()
+  "Give the current buffer what a dashboard has beyond its mode's keymap.
+The mode's body, and run again by a reload for the dashboards already open:
+running the mode there would clear their buffer-local state (the view, the
+rows drawn), so a setting added here reaches them only this way."
   ;; Cut long titles at the window edge rather than wrapping them: the
   ;; dashboard is meant to fit a narrow side window, one line per row.
   (setq-local truncate-lines t)
@@ -504,10 +511,19 @@ folders and workspace names; `W' toggles working-view membership."
   ;; binding: mode lines that show only the mode's name still show them.
   (setq mode-name '("Agent-Sessions" rsr/agent-sessions--mode-line-counts))
   (add-hook 'eldoc-documentation-functions #'rsr/agent-sessions--eldoc nil t)
+  ;; What `global-eldoc-mode' does for a buffer whose mode has just started.
+  (when (bound-and-true-p global-eldoc-mode)
+    (turn-on-eldoc-mode))
   (add-hook 'post-command-hook
             #'rsr/agent-sessions--sync-default-directory nil t)
   (add-hook 'window-size-change-functions
             #'rsr/agent-sessions--remember-window-width nil t))
+
+;; Dashboards open across a reload keep what their mode set up then.
+(dolist (buf (rsr/agent-sessions--dashboard-buffers))
+  (with-current-buffer buf
+    (when (derived-mode-p 'rsr/agent-sessions-mode)
+      (rsr/agent-sessions--set-up-dashboard))))
 
 (defun rsr/agent-sessions--remember-window-width (window)
   "Record WINDOW's width when it is the dashboard's left or right side window."
