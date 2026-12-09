@@ -877,18 +877,25 @@ itself and (type) the user typing into the terminal, which acknowledges."
     (should (equal alerts '(("claude" . needs-attention))))))
 
 (ert-deftest rsr/agent-sessions-replayed-record-does-not-alert ()
-  "Records a keel replay writes again redraw the row but alert nothing."
-  (let ((redraws 0))
+  "A report in replayed output is applied but alerts nothing, though ghostel
+applies it from a timer after the replay's end; live output then alerts."
+  (skip-unless (and (require 'ghostel nil t) (fboundp 'ghostel-make-terminal)))
+  (let ((ghostel-spinner-type nil))
     (rsr/agent-sessions-test--with-alerts
-      (cl-letf (((symbol-function 'rsr/agent-sessions--schedule-hook-refresh)
-                 (lambda () (cl-incf redraws))))
-        (with-current-buffer term (setq-local rsr/agent-keel--replaying t))
-        (set-record '(:state done))
+      (with-current-buffer term
+        (ghostel-make-terminal term :size '(80 . 20) :send #'ignore)
+        (setq-local rsr/agent-session-id "term")
+        (setq-local ghostel-notification-functions nil)
+        (setq-local rsr/agent-keel--replaying t)
+        ;; Frames are handled in their pane, as the connection's filter does.
+        (rsr/agent-keel--handle term ?o "\e]7501;state=done\e\\")
+        (rsr/agent-keel--handle term ?r "")
+        (sleep-for 0.1)
+        (should (eq 'done (plist-get (cdr (assoc "" ghostel-program-status)) :state)))
         (should (null alerts))
-        (should (= 1 redraws))
-        (with-current-buffer term (setq-local rsr/agent-keel--replaying nil))
-        (set-record nil)
-        (set-record '(:state error))
+        (rsr/agent-keel--handle term ?o "\e]7501;state=working\e\\")
+        (rsr/agent-keel--handle term ?o "\e]7501;state=error\e\\")
+        (sleep-for 0.1)
         (should (equal alerts '(("claude" . error))))))))
 
 (ert-deftest rsr/agent-sessions-row-part-agent-is-its-icon ()

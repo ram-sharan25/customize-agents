@@ -377,16 +377,31 @@ when it went nowhere.  Does nothing for a buffer that is not a pane."
   "ghostel's effects a replay must never run: clipboard writes, evals, bells
 and notifications that the program sent long ago.")
 
+(defvar rsr/agent-keel--replayed nil
+  "Non-nil while an effect of replayed output runs.
+What it applies is what the program said long ago: a status record it sets
+is kept, so the pane shows what its program last reported, but it is old
+news and alerts nothing (`rsr/agent-sessions--program-status-changed').")
+
+(defun rsr/agent-keel--run-replayed (fn &rest args)
+  "Apply FN to ARGS as an effect of replayed output (`rsr/agent-keel--replayed')."
+  (let ((rsr/agent-keel--replayed t))
+    (apply fn args)))
+
 (defun rsr/agent-keel--write-replay (payload)
   "Write replayed PAYLOAD with no replies and none of its side effects.
 ghostel only schedules an effect while it parses (`ghostel--defer') and runs
-it from a timer, after the `r' frame may have come; so the effects are
-dropped here, as they are scheduled."
-  (let ((defer (symbol-function 'ghostel--defer)))
+it from a timer, after the `r' frame may have come, when the pane no longer
+reads as replaying; so each effect is settled here, as it is scheduled.  The
+ones a replay must never run are dropped; the rest, OSC 7501 records among
+them, run as replayed (`rsr/agent-keel--run-replayed'), which they carry to
+their timer."
+  (let ((defer (symbol-function 'ghostel--defer))
+        (rsr/agent-keel--replayed t))
     (cl-letf (((symbol-function 'ghostel--defer)
                (lambda (fn &rest args)
                  (unless (memq fn rsr/agent-keel--replay-dropped-effects)
-                   (apply defer fn args)))))
+                   (apply defer #'rsr/agent-keel--run-replayed fn args)))))
       (ghostel-write-output payload t))))
 
 (defun rsr/agent-keel--handle (buf type payload)

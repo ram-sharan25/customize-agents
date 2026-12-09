@@ -54,9 +54,10 @@ Both sides of the change are read by `rsr/agent-sessions--source-status', the
 rule the row is drawn by, so an alert follows what the row does.  Every
 change also notes the job now in front as the one the records describe
 \(`rsr/agent-sessions--records-job').  The redraw is the coalesced one hook
-events use.  Records a keel replay writes again, or ghostel sets quietly, are
-old news and alert nothing.  A terminal the dashboard does not track is left
-alone."
+events use.  Records a keel replay writes again are old news and alert
+nothing, even when ghostel applies them from a timer after the replay ended
+\(`rsr/agent-keel--replayed' rides with the effect).  A terminal the dashboard
+does not track is left alone."
   (when rsr/agent-session-id
     (let* ((buf (current-buffer))
            (root (string-empty-p id))
@@ -74,9 +75,7 @@ alone."
         (pcase (plist-get new :state)
           ((or 'done 'error 'idle) (setq-local rsr/agent-session--turn-over t))
           ((or 'working 'blocked) (setq-local rsr/agent-session--turn-over nil))))
-      (when (and root
-                 (not (or rsr/agent-keel--replaying
-                          (bound-and-true-p ghostel-status-inhibit-notify))))
+      (when (and root (not rsr/agent-keel--replayed))
         (rsr/agent-sessions--alert-on-attention
          buf before
          (plist-get (rsr/agent-sessions--source-status session buf) :status)))
