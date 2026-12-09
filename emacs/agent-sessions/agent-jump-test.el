@@ -65,7 +65,8 @@
                     (keymap-lookup rsr/agent-jump-map (upcase key)))))))
   (dolist (case '(("SPC" . rsr/agent-jump-list) ("b" . rsr/agent-jump-inbox)
                   ("e" . rsr/agent-jump-edit) ("l" . rsr/agent-jump-attach)
-                  ("s" . rsr/agent-jump-switch) ("m" . rsr/agent-jump-move)
+                  ("s" . rsr/agent-jump-switch) ("j" . rsr/agent-jump-project)
+                  ("m" . rsr/agent-jump-move)
                   ("h" . rsr/agent-jump-history) ("d" . rsr/agent-jump-dashboard)
                   ("v" . rsr/agent-jump-working-view) ("T" . rsr/agent-jump-new-terminal)))
     (should (eq (cdr case) (keymap-lookup rsr/agent-jump-map (car case))))
@@ -413,6 +414,16 @@ knowing all four.  Agents A1 and A2 are in F."
         (should (equal "Nothing to attach here"
                        (cadr (should-error (rsr/agent-jump-attach) :type 'user-error))))))))
 
+(ert-deftest rsr/agent-jump-project-opens-the-keel-project-search ()
+  "`C-c s j' prefills the same search as `C-b f' in a keel pane."
+  (let (initials)
+    (cl-letf (((symbol-function 'rsr/agent-search)
+               (lambda (initial &rest _) (push initial initials))))
+      (call-interactively (keymap-lookup rsr/agent-jump-map "j"))
+      (call-interactively (lookup-key rsr/agent-keel-prefix-map (kbd "f"))))
+    (should (equal '("all › @workspace @project " "all › @workspace @project ")
+                   initials))))
+
 (ert-deftest rsr/agent-jump-switch-creates-a-new-name-and-switches-to-an-old-one ()
   (rsr/agent-jump-test--with-tree
     (let ((other (rsr/agent-workspace--create "Other"))
@@ -465,7 +476,7 @@ knowing all four.  Agents A1 and A2 are in F."
     (let (calls)
       (cl-letf (((symbol-function 'rsr/agent-search) (lambda (&rest args) (push args calls)))
                 ((symbol-function 'rsr/agent-sessions-working-view) (lambda () (push 'working-sidebar calls)))
-                ((symbol-function 'rsr/agent-sessions-list) (lambda () (push 'dashboard calls))))
+                ((symbol-function 'rsr/agent-sessions-open-last-view) (lambda () (push 'dashboard calls))))
         (rsr/agent-jump-history)
         (call-interactively #'rsr/agent-jump-working-view)
         (let ((current-prefix-arg '(4)))

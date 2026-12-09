@@ -2,10 +2,10 @@
 
 ;; The keys: `rsr/agent-jump-map' (C-c s) and `rsr/agent-jump-all-map' (C-c S).
 ;; Lowercase finds a kind of thing, uppercase attaches one of that kind, `l'
-;; attaches the thing at point, `s' switches workspace.  Every command is a thin
-;; caller of workspace search (`agent-search.el'), the attachments core
-;; (`agent-attachments.el') or the workspace model (`agent-workspace.el');
-;; nothing here stores, recognises or opens anything itself.
+;; attaches the thing at point, `s' switches workspace, `j' also offers projects.
+;; Every command is a thin caller of workspace search (`agent-search.el'), the
+;; attachments core (`agent-attachments.el') or the workspace model
+;; (`agent-workspace.el'); nothing here stores, recognises or opens anything itself.
 ;; The keys are the user's to bind: this file binds none globally.
 
 ;;; Code:
@@ -155,6 +155,11 @@ or shell, a heading, a file, a URL."
   (interactive)
   (call-interactively #'rsr/agent-workspace-switch))
 
+(defun rsr/agent-jump-project ()
+  "Search live workspaces and known projects, as `C-b f' does in a keel pane."
+  (interactive)
+  (rsr/agent-keel-find-project))
+
 (defun rsr/agent-jump-move ()
   "Move the agent or shell at point, with what is attached to it, to another
 workspace or folder."
@@ -182,9 +187,9 @@ With a prefix argument SIDEBAR, open the working-view dashboard in the sidebar."
     (rsr/agent-search "all › @view ")))
 
 (defun rsr/agent-jump-dashboard ()
-  "Open the full dashboard."
+  "Open the dashboard in the view it was last opened in (`V' switches)."
   (interactive)
-  (rsr/agent-sessions-list))
+  (rsr/agent-sessions-open-last-view))
 
 (defun rsr/agent-jump-new-terminal ()
   "Open a shell beside this window, in the workspace and folder at point.
@@ -207,6 +212,7 @@ Start it at this checkout's root, or this directory outside a checkout."
 (keymap-set rsr/agent-jump-map "e" #'rsr/agent-jump-edit)
 (keymap-set rsr/agent-jump-map "l" #'rsr/agent-jump-attach)
 (keymap-set rsr/agent-jump-map "s" #'rsr/agent-jump-switch)
+(keymap-set rsr/agent-jump-map "j" #'rsr/agent-jump-project)
 (keymap-set rsr/agent-jump-map "m" #'rsr/agent-jump-move)
 (keymap-set rsr/agent-jump-map "h" #'rsr/agent-jump-history)
 (keymap-set rsr/agent-jump-map "d" #'rsr/agent-jump-dashboard)
