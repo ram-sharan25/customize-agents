@@ -1302,5 +1302,111 @@ A is the pane \"ta\"; b is made from it by C-b \"."
                  rsr/agent-keel--arrangement-index rsr/agent-keel-other-window))
     (should-not (boundp sym))))
 
+;;; No pane in a minibuffer window
+
+(defmacro rsr/agent-keel-layout-test--with-prompt (&rest body)
+  "Run BODY with a minibuffer active and its window selected.
+A pane put in that window hides the prompt and a window configuration restore
+leaves it there, so each test checks the window and puts its buffer back."
+  (declare (indent 0) (debug t))
+  `(let ((executing-kbd-macro t)
+         (enable-recursive-minibuffers t)
+         (unread-command-events (list ?\r)))
+     (minibuffer-with-setup-hook
+         (lambda ()
+           (let ((mini (minibuffer-window)) (own (window-buffer (minibuffer-window))))
+             (unwind-protect (progn ,@body)
+               (set-window-buffer mini own))))
+       (read-string "Prompt: "))))
+
+(ert-deftest rsr/agent-keel-show-never-uses-the-minibuffer-window ()
+  (rsr/agent-keel-layout-test--with
+    (let* ((a (rsr/agent-keel-layout-test--pane "ta" "g1"))
+           (main (selected-window)))
+      (rsr/agent-keel-layout-test--with-prompt
+        (let ((mini (minibuffer-window)) (own (window-buffer (minibuffer-window))))
+          (should (window-minibuffer-p (selected-window)))
+          (let ((w (rsr/agent-keel-show a)))
+            (should (eq w main))
+            (should (eq (window-buffer main) a))
+            (should (eq (window-buffer mini) own))))))))
+
+(ert-deftest rsr/agent-keel-show-ignores-a-pane-stuck-in-the-minibuffer-window ()
+  ;; A pane that got into the minibuffer window once is not "on screen": the
+  ;; next show would take that window and keep the prompt hidden.
+  (rsr/agent-keel-layout-test--with
+    (let* ((a (rsr/agent-keel-layout-test--pane "ta" "g1"))
+           (main (selected-window)))
+      (rsr/agent-keel-layout-test--with-prompt
+        (let ((mini (minibuffer-window)) (own (window-buffer (minibuffer-window))))
+          (set-window-buffer mini a)
+          (let ((w (rsr/agent-keel-show a)))
+            (should-not (window-minibuffer-p w))
+            (should (eq (window-buffer main) a))
+            (should (eq (selected-window) main)))
+          (set-window-buffer mini own)
+          (set-window-buffer main (get-buffer "*scratch*"))
+          (set-window-buffer mini a)
+          (should (eq (rsr/agent-sessions--display-buffer-here a nil) main))
+          (set-window-buffer mini own))))))
+
+(ert-deftest rsr/agent-keel-restart-never-fills-a-minibuffer-window ()
+  ;; The restart replaces the dead pane where it was shown; a dead pane left in
+  ;; the minibuffer window must not be replaced by the live one there.
+  (rsr/agent-keel-layout-test--with
+    (let* ((dead (rsr/agent-keel-layout-test--pane "td" "g1"))
+           (live (rsr/agent-keel-layout-test--pane "tl" "g1")))
+      (rsr/agent-keel-layout-test--with-prompt
+        (let ((mini (minibuffer-window)) (own (window-buffer (minibuffer-window))))
+          (set-window-buffer mini dead)
+          (dolist (w (get-buffer-window-list dead 'nomini t))
+            (rsr/agent-sessions--put-buffer w live))
+          (should (eq (window-buffer mini) dead))
+          (set-window-buffer mini own))))))
+
+(ert-deftest rsr/agent-keel-put-set-refuses-a-minibuffer-window ()
+  (rsr/agent-keel-layout-test--with
+    (let* ((a (rsr/agent-keel-layout-test--pane "ta" "g1"))
+           (b (rsr/agent-keel-layout-test--pane "tb" "g1"))
+           (set (rsr/agent-keel--set-new)))
+      (rsr/agent-keel--set-join "ta" set)
+      (rsr/agent-keel--set-join "tb" set)
+      (rsr/agent-keel-layout-test--with-prompt
+        (let ((mini (minibuffer-window)) (own (window-buffer (minibuffer-window))))
+          (should-error (rsr/agent-keel--put-set set a mini))
+          (should-error (rsr/agent-keel--state-put '(leaf) mini))
+          (should (eq (window-buffer mini) own)))))))
+
+(ert-deftest rsr/agent-sessions-ace-pick-never-returns-the-minibuffer-window ()
+  ;; ace-window lists the active minibuffer window; picking its letter used to
+  ;; show the terminal there.
+  (skip-unless (require 'ace-window nil t))
+  (rsr/agent-keel-layout-test--with
+    (let* ((a (rsr/agent-keel-layout-test--pane "ta" "g1"))
+           (main (selected-window))
+           (other (split-window-right)))
+      (rsr/agent-keel-layout-test--with-prompt
+        (let ((mini (minibuffer-window)) (own (window-buffer (minibuffer-window))))
+          (cl-letf (((symbol-function 'aw-window-list) (lambda () (list main other mini)))
+                    ((symbol-function 'aw-select) (lambda (&rest _) mini)))
+            (should-error (rsr/agent-sessions--display-buffer-in-ace-window a nil)
+                          :type 'user-error))
+          ;; With one ordinary window the minibuffer window is no choice at all.
+          (delete-window other)
+          (cl-letf (((symbol-function 'aw-window-list) (lambda () (list main mini)))
+                    ((symbol-function 'aw-select) (lambda (&rest _) mini)))
+            (should-not (rsr/agent-sessions--ace-pick)))
+          (should (eq (window-buffer mini) own))
+          (should-not (rsr/agent-sessions--pane-window-p mini))
+          (should (rsr/agent-sessions--pane-window-p main)))))))
+
+(ert-deftest rsr/agent-sessions-window-for-pane-leaves-the-minibuffer ()
+  (rsr/agent-keel-layout-test--with
+    (let ((main (selected-window)))
+      (rsr/agent-keel-layout-test--with-prompt
+        (should (eq (rsr/agent-sessions--window-for-pane) main))
+        (should (eq (rsr/agent-sessions--window-for-pane (minibuffer-window)) main))
+        (should-error (rsr/agent-sessions--put-buffer (minibuffer-window) (current-buffer)))))))
+
 (provide 'agent-sessions-keel-layout-test)
 ;;; agent-sessions-keel-layout-test.el ends here

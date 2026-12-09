@@ -109,6 +109,29 @@ no other beside it (a notification click, an Org link, a new terminal), its
 is used then, and also when it already shows the buffer (otherwise a second
 copy appeared beside it). Only `o` and ace's `b`/`v` split.
 
+**No pane or file ever goes in a minibuffer window.** A buffer put in the
+active minibuffer window stays there: a window-configuration restore
+(`save-window-excursion`, the preview's `reset`) leaves that window alone, so
+the prompt is hidden until someone puts ` *Minibuf-N*` back by hand.  Timers
+(a staggered restore, a spawn) and the preview run while a prompt is up and the
+selected window is the minibuffer window, so "the selected window" is not a
+place to show anything.  One set of helpers in `agent-sessions-base.el` is the
+rule, and every placement uses it, not a guard per call site:
+`rsr/agent-sessions--pane-window-p` (live, not a minibuffer window),
+`rsr/agent-sessions--window-for-pane` (the window to start from: itself when
+ordinary, else the window the minibuffer was entered from, else the frame's
+first ordinary, non-dedicated one; the preview uses it too),
+`rsr/agent-sessions--buffer-window` (`get-buffer-window` that does not count a
+minibuffer window, so a pane stuck there is not "already on screen" and the
+next show moves it), and `rsr/agent-sessions--put-buffer` (`set-window-buffer`
+that signals for a minibuffer window; keel's puts, splits and the restart's
+replacement go through it).  The display actions and the ace picker (whose
+`aw-window-list` includes the active minibuffer window) filter with the same
+predicate.  A new `set-window-buffer`, `window-state-put` or display action in
+this package takes its window from these, never from `(selected-window)` alone.
+Found by audit, not by a trace: the live path that first put a pane there was
+not identified (the ace picker and a timer-driven show are the candidates).
+
 **The per-buffer id is the identity, not the agent's own session id.** Sessions
 sharing a worktree must still resolve to the right buffer, and the agent's own
 UUID isn't known until a hook fires (and isn't in every payload). So the stable

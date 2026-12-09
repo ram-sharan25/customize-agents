@@ -178,6 +178,50 @@ on every open.  From an ordinary window with no other beside it (a
 notification click, an Org link, a new terminal), there is no other window,
 so the selected one is used rather than split.")
 
+(defun rsr/agent-sessions--pane-window-p (window)
+  "Non-nil when a pane or file may be shown in WINDOW: live, and not a minibuffer.
+The one rule behind every place agent-sessions or keel puts a buffer in a
+window.  A buffer put in the active minibuffer window stays there (a window
+configuration restore leaves that window alone) and hides the prompt."
+  (and (window-live-p window) (not (window-minibuffer-p window))))
+
+(defun rsr/agent-sessions--buffer-window (buffer &optional all-frames)
+  "A window showing BUFFER that is not a minibuffer window, or nil.
+Like `get-buffer-window' (the selected window first, ALL-FRAMES the same), but
+a minibuffer window showing BUFFER does not count as BUFFER being on screen."
+  (let ((selected (selected-window)))
+    (if (and (eq (window-buffer selected) buffer)
+             (rsr/agent-sessions--pane-window-p selected))
+        selected
+      (car (get-buffer-window-list buffer 'nomini all-frames)))))
+
+(defun rsr/agent-sessions--window-for-pane (&optional window)
+  "The window to show a pane in, starting from WINDOW (default the selected one).
+WINDOW itself when it is an ordinary window, neither a minibuffer nor a side
+window.  From a minibuffer window (selected while a prompt is up) the window
+the minibuffer was entered from, if that is ordinary; else the first window of
+the frame that is ordinary and not dedicated.  Nil when the frame has none."
+  (let* ((window (or window (selected-window)))
+         (usable (lambda (w) (and (rsr/agent-sessions--pane-window-p w)
+                                  (not (window-parameter w 'window-side)))))
+         (origin (if (window-minibuffer-p window) (minibuffer-selected-window) window)))
+    (if (funcall usable origin)
+        origin
+      (seq-find (lambda (other) (and (funcall usable other)
+                                     (not (window-dedicated-p other))))
+                (window-list (window-frame (if (window-live-p origin) origin window))
+                             'nomini)))))
+
+(defun rsr/agent-sessions--put-buffer (window buffer)
+  "Show BUFFER in WINDOW, as `set-window-buffer', but never in a minibuffer window.
+Signals an error for one, so a caller that picked its window wrongly fails
+where it did, rather than hiding a prompt."
+  (unless (rsr/agent-sessions--pane-window-p window)
+    (error "agent-sessions: refusing to put %s in %s"
+           (buffer-name buffer)
+           (if (window-live-p window) "a minibuffer window" "a dead window")))
+  (set-window-buffer window buffer))
+
 (defun rsr/agent-sessions--display-buffer-in-selected-window (buffer alist)
   "`display-buffer' action: the selected window, when nothing else will do.
 That is when it already shows BUFFER, or is the only ordinary window in the
@@ -186,7 +230,7 @@ beside it, or split it.  The dashboard's side window is never used."
   (let ((window (selected-window)))
     (when (and (not (window-parameter window 'window-side))
                (not (window-dedicated-p window))
-               (not (window-minibuffer-p window))
+               (rsr/agent-sessions--pane-window-p window)
                (or (eq (window-buffer window) buffer)
                    (not (get-mru-window nil nil t))))
       (window--display-buffer buffer window 'reuse alist))))
