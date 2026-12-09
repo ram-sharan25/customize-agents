@@ -376,32 +376,43 @@ Platforms whose `process-attributes' omits `tpgid' make every
        (rsr/agent-sessions--foreground-groups buf)
        t))
 
-(defun rsr/agent-sessions--reconcile-status (session buf)
-  "SESSION with `running' demoted to `stopped' when BUF's terminal is idle.
+(defun rsr/agent-sessions--shell-in-front-p (buf)
+  "Non-nil when BUF's terminal names its foreground group and it is the shell's.
+No program holds the terminal then, so none can be mid-turn.  Where the
+platform cannot name the group, nil: that is `unknown', not `shell in front'."
+  (and (rsr/agent-sessions--tpgid-readable-p buf)
+       (not (rsr/agent-sessions--foreground-command buf))))
+
+(defun rsr/agent-sessions--reconcile-status (status buf)
+  "STATUS, with `running' demoted to `stopped' when the shell is in front of BUF.
 Status only becomes `running' from a hook event, and only a later event moves
 it off — so an agent killed mid-turn (no `session_shutdown' / `SessionEnd'
 fires) freezes there forever.  Demote only when the platform can name a
 foreground group and it is empty: the shell then owns the terminal, so no turn
 can be in progress.  An idle pi still holds the foreground with its TUI, which
 is why the SessionStart mapping in `rsr/agent-session-status-alist' — not this
-— covers the idle-at-prompt case.  Returns a copy; the registry stays the
-hook's record, exactly as `rsr/agent-sessions--unread-status' does."
-  (if (and (eq (plist-get session :status) 'running)
-           (rsr/agent-sessions--tpgid-readable-p buf)
-           (not (rsr/agent-sessions--foreground-command buf)))
-      (plist-put (copy-sequence session) :status 'stopped)
-    session))
+— covers the idle-at-prompt case."
+  (if (and (eq status 'running)
+           (rsr/agent-sessions--shell-in-front-p buf))
+      'stopped
+    status))
 
-(defun rsr/agent-sessions--unread-status (session buf)
-  "SESSION with its status forced to `needs-attention' if BUF is marked unread.
-Returns a *copy* — the registry plist must not be mutated, or the mark would
-leak into the status a later hook event inherits.  An `error' status outranks
-the mark and is left alone."
-  (if (and (buffer-live-p buf)
-           (buffer-local-value 'rsr/agent-session--marked-unread buf)
-           (not (memq (plist-get session :status) '(needs-attention error))))
-      (plist-put (copy-sequence session) :status 'needs-attention)
-    session))
+(defun rsr/agent-sessions--row-session (session buf)
+  "SESSION as the row of BUF's terminal shows it: a copy with its `:status'.
+The one place that decides what a row shows; every reader of a row's status
+gets it from here, through `rsr/agent-sessions--live-entries'.  The hooks'
+status is demoted by `rsr/agent-sessions--reconcile-status', and the `u' mark
+goes on top: it forces `needs-attention', unless the status already claims
+attention (`error' outranks it).  Both are display-time only: the registry
+entry is never changed, or the mark and the demotion would leak into the
+status a later hook event inherits."
+  (let* ((status (rsr/agent-sessions--reconcile-status
+                  (plist-get session :status) buf))
+         (marked (and (buffer-live-p buf)
+                      (buffer-local-value 'rsr/agent-session--marked-unread buf)
+                      (not (rsr/agent-sessions--attention-p status)))))
+    (plist-put (copy-sequence session) :status
+               (if marked 'needs-attention status))))
 
 (defun rsr/agent-sessions--live-entries ()
   "Return (:id ID :session PLIST :title TITLE) for each live terminal buffer.
@@ -420,9 +431,7 @@ buffer killed without running local hooks)."
           ((rsr/agent-keel-gone-pane-p buf))
           ((buffer-live-p buf)
            (push (list :id id
-                       :session (rsr/agent-sessions--unread-status
-                                 (rsr/agent-sessions--reconcile-status session buf)
-                                 buf)
+                       :session (rsr/agent-sessions--row-session session buf)
                        :title (or (buffer-local-value 'rsr/agent-session-title-override buf)
                                   (buffer-local-value 'rsr/agent-session-title buf)))
                  entries))
@@ -441,7 +450,7 @@ buffer killed without running local hooks)."
              ((not (equal id (buffer-local-value 'rsr/agent-session-id buf))))
              ((not (gethash id rsr/agent-sessions))
               (push (list :id id
-                          :session (rsr/agent-sessions--unread-status
+                          :session (rsr/agent-sessions--row-session
                                     (rsr/agent-sessions--terminal-session buf) buf)
                           :title (or (buffer-local-value 'rsr/agent-session-title-override buf)
                                     (buffer-local-value 'rsr/agent-session-title buf)))

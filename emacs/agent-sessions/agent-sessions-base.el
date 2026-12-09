@@ -730,7 +730,7 @@ It takes the place of the row's first indent column, so nothing shifts."
   "Alist of (LINE-POS . STATUS) for the rows as last rendered, in buffer order.
 Filled by the render path and consumed by `N'/`P'.  It exists because the
 status a row *shows* is not the one in the registry — `rsr/agent-sessions--
-unread-status' overlays the `u' mark onto a copy at display time — so a
+row-session' overlays the `u' mark onto a copy at display time — so a
 navigation command that re-derives status from the registry silently skips
 every manually marked row.  Record what was drawn; don't derive it twice.")
 

@@ -2537,17 +2537,16 @@ The step runs on a schema-1 database without the changeover to 4, which is
           ;; mid-turn — the killed-mid-turn freeze must read as stopped.
           (cl-letf (((symbol-function 'rsr/agent-sessions--foreground-command)
                      (lambda (_) nil)))
-            (let ((reconciled (rsr/agent-sessions--reconcile-status session buffer)))
-              (should (eq 'stopped (plist-get reconciled :status)))
-              ;; Display-time only: the registry plist must survive untouched,
-              ;; the way `rsr/agent-sessions--unread-status' works.
+            (let ((row (rsr/agent-sessions--row-session session buffer)))
+              (should (eq 'stopped (plist-get row :status)))
+              ;; Display-time only: the registry plist must survive untouched.
               (should (eq 'running (plist-get session :status)))))
           ;; pi idling at its own prompt still holds the foreground with its
           ;; TUI — no demotion; the SessionStart mapping covers that case.
           (cl-letf (((symbol-function 'rsr/agent-sessions--foreground-command)
                      (lambda (_) "pi")))
             (should (eq 'running
-                        (plist-get (rsr/agent-sessions--reconcile-status
+                        (plist-get (rsr/agent-sessions--row-session
                                     session buffer)
                                    :status)))))
       (kill-buffer buffer))))
@@ -2563,9 +2562,28 @@ The step runs on a schema-1 database without the changeover to 4, which is
                   ((symbol-function 'rsr/agent-sessions--foreground-command)
                    (lambda (_) nil)))
           (should (eq 'running
-                      (plist-get (rsr/agent-sessions--reconcile-status
+                      (plist-get (rsr/agent-sessions--row-session
                                   session buffer)
                                  :status))))
+      (kill-buffer buffer))))
+
+(ert-deftest rsr/agent-sessions-row-session-unread-mark ()
+  "The `u' mark makes a row needs-attention on a copy; an error outranks it."
+  (let ((buffer (generate-new-buffer " *row-session-mark*")))
+    (unwind-protect
+        (cl-letf (((symbol-function 'rsr/agent-sessions--tpgid-readable-p)
+                   (lambda (_) nil)))
+          (with-current-buffer buffer
+            (setq-local rsr/agent-session--marked-unread t))
+          (let ((stopped (list :status 'stopped :buffer buffer))
+                (failed (list :status 'error :buffer buffer)))
+            (should (eq 'needs-attention
+                        (plist-get (rsr/agent-sessions--row-session stopped buffer)
+                                   :status)))
+            (should (eq 'stopped (plist-get stopped :status)))
+            (should (eq 'error
+                        (plist-get (rsr/agent-sessions--row-session failed buffer)
+                                   :status)))))
       (kill-buffer buffer))))
 
 (ert-deftest rsr/agent-sessions-never-saved-claude-session-is-detected ()
