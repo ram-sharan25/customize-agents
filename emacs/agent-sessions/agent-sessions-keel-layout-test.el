@@ -1306,8 +1306,9 @@ A is the pane \"ta\"; b is made from it by C-b \"."
 
 (defmacro rsr/agent-keel-layout-test--with-prompt (&rest body)
   "Run BODY with a minibuffer active and its window selected.
-A pane put in that window hides the prompt and a window configuration restore
-leaves it there, so each test checks the window and puts its buffer back."
+A pane put in that window hides the prompt until a restore without
+DONT-SET-MINIWINDOW or a hand puts the prompt's buffer back, so each test
+checks the window and puts its buffer back."
   (declare (indent 0) (debug t))
   `(let ((executing-kbd-macro t)
          (enable-recursive-minibuffers t)
@@ -1350,17 +1351,19 @@ leaves it there, so each test checks the window and puts its buffer back."
           (should (eq (rsr/agent-sessions--display-buffer-here a nil) main))
           (set-window-buffer mini own))))))
 
-(ert-deftest rsr/agent-keel-restart-never-fills-a-minibuffer-window ()
-  ;; The restart replaces the dead pane where it was shown; a dead pane left in
-  ;; the minibuffer window must not be replaced by the live one there.
+(ert-deftest rsr/agent-keel-restart-replaces-the-dead-pane-only-in-ordinary-windows ()
+  ;; `rsr/agent-keel-restart-lost' replaces the dead pane in every window that
+  ;; shows it; one left in the minibuffer window is not one of them.
   (rsr/agent-keel-layout-test--with
     (let* ((dead (rsr/agent-keel-layout-test--pane "td" "g1"))
-           (live (rsr/agent-keel-layout-test--pane "tl" "g1")))
+           (live (rsr/agent-keel-layout-test--pane "tl" "g1"))
+           (main (selected-window)))
+      (set-window-buffer main dead)
       (rsr/agent-keel-layout-test--with-prompt
         (let ((mini (minibuffer-window)) (own (window-buffer (minibuffer-window))))
           (set-window-buffer mini dead)
-          (dolist (w (get-buffer-window-list dead 'nomini t))
-            (rsr/agent-sessions--put-buffer w live))
+          (rsr/agent-keel--replace-in-windows dead live)
+          (should (eq (window-buffer main) live))
           (should (eq (window-buffer mini) dead))
           (set-window-buffer mini own))))))
 
@@ -1373,9 +1376,58 @@ leaves it there, so each test checks the window and puts its buffer back."
       (rsr/agent-keel--set-join "tb" set)
       (rsr/agent-keel-layout-test--with-prompt
         (let ((mini (minibuffer-window)) (own (window-buffer (minibuffer-window))))
-          (should-error (rsr/agent-keel--put-set set a mini))
-          (should-error (rsr/agent-keel--state-put '(leaf) mini))
+          ;; The guard of `--put-set' itself, before it reads the saved state.
+          (should (string-match-p
+                   "no ordinary window"
+                   (cadr (should-error (rsr/agent-keel--put-set set a mini)))))
+          ;; A real state, so only the guard of `--state-put' stops it.
+          (let ((state (window-state-get (frame-root-window) t)))
+            (should (string-match-p
+                     "minibuffer window"
+                     (cadr (should-error (rsr/agent-keel--state-put state mini))))))
           (should (eq (window-buffer mini) own)))))))
+
+(ert-deftest rsr/agent-sessions-excursion-leaves-the-minibuffer-window-alone ()
+  ;; `save-window-excursion' restores the buffer it saved for the minibuffer
+  ;; window over the active one, hiding the prompt.  Ours asks Emacs not to.
+  (rsr/agent-keel-layout-test--with
+    (let ((pane (rsr/agent-keel-layout-test--pane "ta" "g1"))
+          (main (selected-window))
+          (args nil))
+      (rsr/agent-keel-layout-test--with-prompt
+        (let ((orig (symbol-function 'set-window-configuration)))
+          (cl-letf (((symbol-function 'set-window-configuration)
+                     (lambda (c &optional frame no-mini)
+                       (setq args (list frame no-mini))
+                       (funcall orig c frame no-mini))))
+            (rsr/agent-sessions--save-window-excursion
+              (set-window-buffer main pane)))
+          (should (cadr args))
+          (should (eq (window-buffer main) (get-buffer "*scratch*"))))))))
+
+(ert-deftest rsr/agent-sessions-tripwire-puts-the-prompt-back ()
+  ;; A configuration restored from elsewhere, saved while a pane sat in the
+  ;; minibuffer window, writes it over the active prompt; the tripwire undoes it.
+  (rsr/agent-keel-layout-test--with
+    (let ((pane (rsr/agent-keel-layout-test--pane "ta" "g1"))
+          (mini (minibuffer-window))
+          (rsr/agent-sessions--minibuffer-trips nil))
+      (set-window-buffer mini pane)
+      (let ((conf (current-window-configuration)))
+        (set-window-buffer mini (get-buffer-create " *Echo Area 0*"))
+        (rsr/agent-keel-layout-test--with-prompt
+          (let ((own (window-buffer mini)))
+            (set-window-configuration conf)
+            (should (eq (window-buffer mini) own))
+            (should (= 1 (length rsr/agent-sessions--minibuffer-trips)))
+            (should (equal (buffer-name pane)
+                           (plist-get (car rsr/agent-sessions--minibuffer-trips) :buffer)))
+            ;; And a pane put there by plain `set-window-buffer' is found at
+            ;; the next window change.
+            (set-window-buffer mini pane)
+            (rsr/agent-sessions--guard-minibuffer-window)
+            (should (eq (window-buffer mini) own))
+            (should (= 2 (length rsr/agent-sessions--minibuffer-trips)))))))))
 
 (ert-deftest rsr/agent-sessions-ace-pick-never-returns-the-minibuffer-window ()
   ;; ace-window lists the active minibuffer window; picking its letter used to
@@ -1407,6 +1459,105 @@ leaves it there, so each test checks the window and puts its buffer back."
         (should (eq (rsr/agent-sessions--window-for-pane) main))
         (should (eq (rsr/agent-sessions--window-for-pane (minibuffer-window)) main))
         (should-error (rsr/agent-sessions--put-buffer (minibuffer-window) (current-buffer)))))))
+
+;; The ?r refit and a terminal opened by a timer, with a prompt up.
+
+(ert-deftest rsr/agent-keel-replay-refit-skips-the-minibuffer-window ()
+  (rsr/agent-keel-layout-test--with
+    (let ((pane (rsr/agent-keel-layout-test--pane "ta" "g1"))
+          (main (selected-window))
+          (fitted nil))
+      (set-window-buffer main pane)
+      (rsr/agent-keel-layout-test--with-prompt
+        (let ((mini (minibuffer-window)) (own (window-buffer (minibuffer-window))))
+          (set-window-buffer mini pane)
+          (cl-letf (((symbol-function 'ghostel-fit-window)
+                     (lambda (w) (push w fitted))))
+            (with-current-buffer pane (rsr/agent-keel--handle pane ?r "")))
+          (set-window-buffer mini own)
+          (should (equal fitted (list main))))))))
+
+(ert-deftest rsr/agent-keel-open-size-ignores-the-minibuffer-window ()
+  (rsr/agent-keel-layout-test--with
+    (let* ((main (selected-window))
+           (want (with-selected-window main
+                   (cons (window-max-chars-per-line main) (window-screen-lines)))))
+      (rsr/agent-keel-layout-test--with-prompt
+        (should (window-minibuffer-p (selected-window)))
+        (should (equal want (rsr/agent-keel--open-size)))
+        (should (> (cdr (rsr/agent-keel--open-size)) 1))))))
+
+;; The tripwire's own behaviour.
+
+(ert-deftest rsr/agent-sessions-tripwire-is-installed-and-removable ()
+  (unwind-protect
+      (progn
+        (should (advice-member-p #'rsr/agent-sessions--guard-minibuffer-window
+                                 'set-window-configuration))
+        (should (memq #'rsr/agent-sessions--guard-minibuffer-window
+                      window-buffer-change-functions))
+        (agent-sessions-base-unload-function)
+        (should-not (advice-member-p #'rsr/agent-sessions--guard-minibuffer-window
+                                     'set-window-configuration))
+        (should-not (memq #'rsr/agent-sessions--guard-minibuffer-window
+                          window-buffer-change-functions)))
+    (rsr/agent-sessions--install-minibuffer-tripwire)))
+
+(ert-deftest rsr/agent-sessions-tripwire-never-waits ()
+  ;; `minibuffer-message' sits out `minibuffer-message-timeout' (2 s) with timers
+  ;; running nested, inside redisplay or the caller of `set-window-configuration'.
+  (rsr/agent-keel-layout-test--with
+    (let ((pane (rsr/agent-keel-layout-test--pane "ta" "g1"))
+          (rsr/agent-sessions--minibuffer-trips nil)
+          (slept nil))
+      (rsr/agent-keel-layout-test--with-prompt
+        (let* ((mini (minibuffer-window)) (own (window-buffer mini))
+               (start (float-time)))
+          (set-window-buffer mini pane)
+          (cl-letf (((symbol-function 'sit-for) (lambda (&rest _) (setq slept t)))
+                    ((symbol-function 'sleep-for) (lambda (&rest _) (setq slept t))))
+            (rsr/agent-sessions--guard-minibuffer-window))
+          (should (eq (window-buffer mini) own))
+          (should-not slept)
+          (should (< (- (float-time) start) 1.0)))))))
+
+(ert-deftest rsr/agent-sessions-tripwire-repairs-before-it-records-and-never-signals ()
+  ;; A tty Emacs signalled from `backtrace' (wrong-type-argument stringp 5000)
+  ;; before the repair ran, leaving the pane in the prompt window.
+  (rsr/agent-keel-layout-test--with
+    (let ((pane (rsr/agent-keel-layout-test--pane "ta" "g1"))
+          (rsr/agent-sessions--minibuffer-trips nil))
+      (rsr/agent-keel-layout-test--with-prompt
+        (let* ((mini (minibuffer-window)) (own (window-buffer mini)))
+          (set-window-buffer mini pane)
+          (cl-letf (((symbol-function 'backtrace)
+                     (lambda () (signal 'wrong-type-argument '(stringp 5000))))
+                    ((symbol-function 'recent-keys)
+                     (lambda (&rest _) (error "no keys")))
+                    ((symbol-function 'message)
+                     (lambda (&rest _) (error "no message"))))
+            (should (progn (rsr/agent-sessions--guard-minibuffer-window) t)))
+          (should (eq (window-buffer mini) own))
+          (should (equal (buffer-name pane)
+                         (plist-get (car rsr/agent-sessions--minibuffer-trips) :buffer))))))))
+
+;; Structural: the rule has no exceptions, so no test per caller can drift.
+
+(ert-deftest rsr/agent-sessions-no-raw-save-window-excursion-in-the-package ()
+  ;; `save-window-excursion' restores the minibuffer window's saved buffer over
+  ;; the active one; background callers use
+  ;; `rsr/agent-sessions--save-window-excursion'.
+  (let (hits)
+    (dolist (file (directory-files rsr/agent-sessions--dir t "\\.el\\'"))
+      (unless (string-match-p "-test\\.el\\'" file)
+        (with-temp-buffer
+          (insert-file-contents file)
+          (goto-char (point-min))
+          (while (re-search-forward "(save-window-excursion\\_>" nil t)
+            (unless (nth 8 (syntax-ppss))
+              (push (format "%s:%d" (file-name-nondirectory file) (line-number-at-pos))
+                    hits))))))
+    (should-not hits)))
 
 (provide 'agent-sessions-keel-layout-test)
 ;;; agent-sessions-keel-layout-test.el ends here

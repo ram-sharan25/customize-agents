@@ -31,6 +31,9 @@
 (declare-function rsr/agent-sessions--log-open "agent-sessions-db")
 (declare-function rsr/agent-sessions--take-status-alerts "agent-sessions-terminals")
 (declare-function rsr/agent-sessions--put-buffer "agent-sessions-base")
+(declare-function rsr/agent-sessions--call-with-window-excursion "agent-sessions-base")
+(declare-function rsr/agent-sessions--buffer-window "agent-sessions-base")
+(declare-function rsr/agent-sessions--window-for-pane "agent-sessions-base")
 (declare-function rsr/agent-sessions--db "agent-sessions-db")
 (declare-function rsr/agent-session--cleanup "agent-sessions-terminals")
 (declare-function rsr/agent-sessions--log-update "agent-sessions-db")
@@ -419,7 +422,7 @@ their timer."
     (?r (setq rsr/agent-keel--replaying nil
               rsr/agent-keel--replayed-at (float-time))
         ;; Now say how big this pane really is.
-        (when-let* ((win (get-buffer-window buf t)))
+        (when-let* ((win (rsr/agent-sessions--buffer-window buf t)))
           (ghostel-fit-window win)))
     ;; The pid may now name another process.
     (?x (setq rsr/agent-keel--exit (string-to-number payload)
@@ -581,11 +584,15 @@ the variables every session terminal gets, which win over inherited ones."
 
 (defun rsr/agent-keel--open-size ()
   "The size (COLS . ROWS) a new terminal starts with."
-  (let ((win (selected-window)))
-    (or (with-current-buffer (window-buffer win)
-          (and (derived-mode-p 'ghostel-mode) (ghostel-window-size)))
-        (ignore-errors (cons (window-max-chars-per-line win)
-                             (window-screen-lines)))
+  (let ((win (rsr/agent-sessions--window-for-pane)))
+    (or (and win
+             (with-selected-window win
+               (with-current-buffer (window-buffer win)
+                 (and (derived-mode-p 'ghostel-mode) (ghostel-window-size)))))
+        (and win
+             (ignore-errors (with-selected-window win
+                              (cons (window-max-chars-per-line win)
+                                    (window-screen-lines)))))
         '(80 . 24))))
 
 (defun rsr/agent-keel--new-id ()
@@ -1259,6 +1266,11 @@ Nothing is sent to the owner, which no longer has the terminal."
         (kill-buffer-query-functions nil))
     (kill-buffer buf)))
 
+(defun rsr/agent-keel--replace-in-windows (dead new)
+  "Show pane NEW in every window that shows pane DEAD, but not a minibuffer window."
+  (dolist (w (get-buffer-window-list dead 'nomini t))
+    (rsr/agent-sessions--put-buffer w new)))
+
 (defvar rsr/agent-keel--restarting nil
   "The owner ids of the lost terminals with a restart pending or running.")
 
@@ -1315,7 +1327,8 @@ was started."
              (reason nil)
              (new (condition-case err
                       (let ((rsr/agent-sessions--restore-prompt prompt))
-                        (save-window-excursion (rsr/agent-keel--restore-job job)))
+                        (rsr/agent-sessions--call-with-window-excursion
+                         (lambda () (rsr/agent-keel--restore-job job))))
                     (error (setq reason (error-message-string err))
                            nil))))
         (cond
@@ -1330,8 +1343,7 @@ was started."
                             rsr/agent-keel--lost))
           (when-let* ((dead (rsr/agent-keel--buffer-for-owner-id old)))
             (when-let* ((buf (rsr/agent-keel--buffer-for-owner-id new)))
-              (dolist (w (get-buffer-window-list dead 'nomini t))
-                (rsr/agent-sessions--put-buffer w buf)))
+              (rsr/agent-keel--replace-in-windows dead buf))
             (rsr/agent-keel--kill-dead-pane dead))
           (when-let* ((buf (rsr/agent-keel--buffer-for-owner-id new)))
             (rsr/agent-sessions--take-lost-place buf lost log-title))

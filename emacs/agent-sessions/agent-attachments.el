@@ -1575,8 +1575,8 @@ the same kind and target.  Derived rows are attachments, so none come with the
   "Show BUFFER in WINDOW for preview, using a main window from a side pane.
 From the minibuffer window (selected while a child-frame popup such as
 Vertico-posframe shows the prompt) it uses the window the minibuffer was
-entered from: a buffer put in the active minibuffer window stays there,
-since the preview's restore leaves that window alone, and hides the prompt.
+entered from: a buffer put in the active minibuffer window hides the prompt,
+and the preview's restore leaves that window alone, so it would stay there.
 The choice is `rsr/agent-sessions--window-for-pane': when that window is a
 side pane or a minibuffer, the first window of its frame that is neither and
 is not dedicated, and nothing when the frame has none."
@@ -1593,8 +1593,9 @@ is not dedicated, and nothing when the frame has none."
                                           (not (window-dedicated-p window))
                                           (not (window-parameter window 'window-side))))
                                    (window-list (selected-frame) 'nomini))
-                         (ignore-errors (split-window here nil 'right))
-                         (ignore-errors (split-window here nil 'below)))))
+                         (and (rsr/agent-sessions--pane-window-p here)
+                              (or (ignore-errors (split-window here nil 'right))
+                                  (ignore-errors (split-window here nil 'below)))))))
     (rsr/agent-attachments--preview-in-window other buffer)))
 
 (defun rsr/agent-attachments--preview-target (row)

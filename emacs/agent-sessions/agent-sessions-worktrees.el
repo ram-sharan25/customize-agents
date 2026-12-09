@@ -159,7 +159,7 @@ included."
   (condition-case err
       (let ((rsr/agent-sessions--open-options '(:silent t))
             (rsr/agent-workspace--restoring t))
-        (save-window-excursion
+        (rsr/agent-sessions--save-window-excursion
           (rsr/agent-sessions--migration-reopen terminal old new)))
     (error (message "agent-sessions: %s" (error-message-string err)))))
 
@@ -330,7 +330,7 @@ paths moved, and, if chosen, symlinks and agent history re-pointed."
           ((`(,repoint ,move-history)
             ;; The report is on screen only while the questions are asked;
             ;; left there, its window is where `Z' shows the new agent.
-            (save-window-excursion
+            (rsr/agent-sessions--save-window-excursion
               (rsr/agent-sessions--migration-report
                root main links history terminals)
               (unless (y-or-n-p

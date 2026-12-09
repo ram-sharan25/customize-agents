@@ -110,27 +110,54 @@ is used then, and also when it already shows the buffer (otherwise a second
 copy appeared beside it). Only `o` and ace's `b`/`v` split.
 
 **No pane or file ever goes in a minibuffer window.** A buffer put in the
-active minibuffer window stays there: a window-configuration restore
-(`save-window-excursion`, the preview's `reset`) leaves that window alone, so
-the prompt is hidden until someone puts ` *Minibuf-N*` back by hand.  Timers
-(a staggered restore, a spawn) and the preview run while a prompt is up and the
+active minibuffer window hides the prompt and nothing puts the prompt back but
+a hand.  Two ways in, and the rule covers both.  *Placement:* timers (a
+staggered restore, a spawn) and the preview run while a prompt is up, when the
 selected window is the minibuffer window, so "the selected window" is not a
-place to show anything.  One set of helpers in `agent-sessions-base.el` is the
-rule, and every placement uses it, not a guard per call site:
+place to show anything.  *Restore:* `set-window-configuration` without
+DONT-SET-MINIWINDOW, which is what `save-window-excursion` calls, writes the
+buffer it saved for the minibuffer window over the ACTIVE one (the echo area's,
+or a pane's if one was in it).  Only the preview's `reset` passes the flag.
+
+One set of helpers in `agent-sessions-base.el` is the rule, and every placement
+uses it, not a guard per call site:
 `rsr/agent-sessions--pane-window-p` (live, not a minibuffer window),
 `rsr/agent-sessions--window-for-pane` (the window to start from: itself when
 ordinary, else the window the minibuffer was entered from, else the frame's
-first ordinary, non-dedicated one; the preview uses it too),
+first ordinary, non-dedicated one; the preview and `--open-size` use it),
 `rsr/agent-sessions--buffer-window` (`get-buffer-window` that does not count a
-minibuffer window, so a pane stuck there is not "already on screen" and the
-next show moves it), and `rsr/agent-sessions--put-buffer` (`set-window-buffer`
-that signals for a minibuffer window; keel's puts, splits and the restart's
-replacement go through it).  The display actions and the ace picker (whose
-`aw-window-list` includes the active minibuffer window) filter with the same
-predicate.  A new `set-window-buffer`, `window-state-put` or display action in
-this package takes its window from these, never from `(selected-window)` alone.
-Found by audit, not by a trace: the live path that first put a pane there was
-not identified (the ace picker and a timer-driven show are the candidates).
+minibuffer window as the buffer being on screen), and
+`rsr/agent-sessions--put-buffer` (`set-window-buffer` that signals for a
+minibuffer window; keel's puts, splits and `--replace-in-windows` go through
+it).  The display actions and the ace picker (whose `aw-window-list` includes
+the active minibuffer window) filter with the same predicate.  A new
+`set-window-buffer`, `window-state-put` or display action in this package takes
+its window from these, never from `(selected-window)` alone.
+
+Background code that shows a terminal wraps it in
+`rsr/agent-sessions--save-window-excursion` (keel.el calls
+`--call-with-window-excursion`, as it loads before the macro), never
+`save-window-excursion`: it restores the windows with DONT-SET-MINIWINDOW.  A
+structural test fails on any `(save-window-excursion` in the package's sources.
+
+None of that is self-healing, so a tripwire backs it:
+`rsr/agent-sessions--guard-minibuffer-window` runs after
+`set-window-configuration` and from `window-buffer-change-functions`, and when
+a keel pane is in the active minibuffer window it puts the prompt's own buffer
+back, then records the command, the keys and a backtrace in
+`rsr/agent-sessions--minibuffer-trips` (the newest twenty).  The repair comes
+first and the whole body is guarded: it is global advice on a core primitive,
+so it must never signal (in a tty Emacs `backtrace` once did, before the repair
+ran).  Only the advice path records the caller; the hook runs from redisplay,
+at the next window change rather than at once, so its record names the
+redisplay's command.  For a Lisp `set-window-buffer`, trace that call
+instead.  Read the list when the symptom is reported again.  It repairs panes
+only, so it never fights another package's use of the window.  Loading
+`agent-sessions-base` installs both pieces (idempotent), and unloading it
+(`agent-sessions-base-unload-function`) removes them, so no advice outlives the
+function it calls.  Advising a primitive needs a trampoline under native-comp.
+The path that first put a pane there on the live Emacs was never identified;
+the ace picker and a timer's `save-window-excursion` are the candidates.
 
 **The per-buffer id is the identity, not the agent's own session id.** Sessions
 sharing a worktree must still resolve to the right buffer, and the agent's own

@@ -472,7 +472,7 @@ not-running rows, and `R' restarts them."
               (run-at-time (* n 1.0) nil
                            (lambda (r)
                              (condition-case err
-                                 (save-window-excursion
+                                 (rsr/agent-sessions--save-window-excursion
                                    (rsr/agent-sessions--restore-row r))
                                (error (message "agent-sessions: %s"
                                                (error-message-string err)))))

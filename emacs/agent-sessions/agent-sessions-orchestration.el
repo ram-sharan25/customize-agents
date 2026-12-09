@@ -801,7 +801,7 @@ stray worktree or branch behind."
              ;; spawned three workers in a row: the layout the user is reading
              ;; must not be rearranged by a background action.  The buffer and
              ;; its process outlive the restored configuration.
-             (buf (save-window-excursion
+             (buf (rsr/agent-sessions--save-window-excursion
                     (let* ((default-directory dir)
                            (rsr/agent-workspace--landing-override
                             (rsr/agent-workspace--landing-for
@@ -879,7 +879,7 @@ text because emacsclient's printed value is the script's only channel back."
      ((string-empty-p (string-trim (or command "")))
       "Refusing to open a session with an empty command")
      (t
-      (let ((buf (save-window-excursion
+      (let ((buf (rsr/agent-sessions--save-window-excursion
                    (let* ((default-directory cwd)
                           (rsr/agent-sessions-terminal 'keel)
                           (rsr/agent-workspace--landing-override
@@ -1011,7 +1011,7 @@ row (`rsr/agent-keel-restart-lost').  Return the new terminal id."
                   (unless (car result)
                     (error "Could not revive %s: %s" title (cdr result)))
                   (rsr/agent-keel--buffer-for-owner-id (car result))))
-            (save-window-excursion
+            (rsr/agent-sessions--save-window-excursion
               (let ((rsr/agent-sessions--extra-terminal-env env))
                 (rsr/agent-session-start
                  (plist-get recipient :worktree-path)

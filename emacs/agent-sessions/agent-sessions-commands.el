@@ -647,7 +647,7 @@ placement, or the background rule; this constructor never uses point."
          (silent (plist-get rsr/agent-sessions--open-options :silent))
          (rsr/agent-workspace--restoring (or rsr/agent-workspace--restoring silent))
          (buf (if (and silent (not (eq rsr/agent-sessions-terminal 'keel)))
-                  (save-window-excursion (rsr/agent-sessions--terminal-open dir bufname))
+                  (rsr/agent-sessions--save-window-excursion (rsr/agent-sessions--terminal-open dir bufname))
                 (unless (or silent (eq rsr/agent-sessions-terminal 'keel))
                   (rsr/agent-workspace--before-jump))
                 (rsr/agent-sessions--terminal-open dir bufname))))
