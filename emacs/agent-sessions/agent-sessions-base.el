@@ -641,9 +641,9 @@ This prevents fork auto-detection from restoring a relationship removed with
 The owner's report of the kill that caused it must not end it a second time.")
 
 (defvar-local rsr/agent-sessions--records-job nil
-  "The job in front of this terminal when its OSC 7501 records last changed.
+  "The job in front of this terminal when its program last sent a report.
 A process group, `shell' when none was (the report was a dead program's late
-output), or nil when the platform could not say.  The records that describe a
+output), or nil when the platform could not say or nothing was noted yet.  The records that describe a
 job hold only while it holds the terminal
 \(`rsr/agent-sessions--holding-records').")
 

@@ -52,8 +52,9 @@ back to the hooks) and redraws; a child appearing or going changes the row's
 subagent count, so it redraws too, but a child's own changes show nowhere.
 Both sides of the change are read by `rsr/agent-sessions--source-status', the
 rule the row is drawn by, so an alert follows what the row does.  Every
-change also notes the job now in front as the one the records describe
-\(`rsr/agent-sessions--records-job').  The redraw is the coalesced one hook
+report the program sends also notes the job now in front as the one its
+records describe (`rsr/agent-sessions--records-job'); a removal is ghostel's
+\(an acknowledgement, a drop, a clear) and notes nothing.  The redraw is the coalesced one hook
 events use.  Records a keel replay writes again are old news and alert
 nothing, even when ghostel applies them from a timer after the replay ended
 \(`rsr/agent-keel--replayed' rides with the effect).  A terminal the dashboard
@@ -68,8 +69,9 @@ does not track is left alone."
                                     session buf
                                     (rsr/agent-sessions--records-before id old))
                                    :status))))
-      (setq-local rsr/agent-sessions--records-job
-                  (rsr/agent-sessions--foreground-job buf))
+      (when new
+        (setq-local rsr/agent-sessions--records-job
+                    (rsr/agent-sessions--foreground-job buf)))
       ;; The program speaks for its turn from now on, after its record too.
       (when (and root new)
         (setq-local rsr/agent-session--turn-reported t))

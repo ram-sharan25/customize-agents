@@ -894,6 +894,39 @@ though the hooks' PermissionRequest was answered only in the program."
           (with-current-buffer buf (setq-local ghostel-program-status '(("" :state done))))
           (should (eq 'needs-attention (plist-get (funcall row) :status))))))))
 
+(ert-deftest rsr/agent-sessions-unnoted-sender-lapses-under-the-shell ()
+  "A report whose job was never noted, as after a reload, lapses under the shell."
+  (rsr/agent-sessions-test--with-records '(("" :state working) ("a" :state working))
+    (let ((groups '(200 . 100)))
+      (cl-letf (((symbol-function 'rsr/agent-sessions--foreground-groups)
+                 (lambda (_) groups)))
+        (let ((row (lambda () (rsr/agent-sessions--row-session (list :status 'running) buf))))
+          (should (plist-get (funcall row) :program-status))
+          (setq groups nil)
+          (should (plist-get (funcall row) :program-status))
+          (setq groups '(100 . 100))
+          (should-not (plist-get (funcall row) :program-status))
+          (should (= 0 (plist-get (funcall row) :subagents)))
+          (should (eq 'stopped (plist-get (funcall row) :status))))))))
+
+(ert-deftest rsr/agent-sessions-acknowledgement-notes-no-job ()
+  "Typing in the shell past a child's done leaves the suspended job's reports its own."
+  (rsr/agent-sessions-test--with-ghostel-alerts
+    (setq groups '(200 . 100))
+    (rsr/agent-hook-test--notify-event "term" "UserPromptSubmit" "sid" directory)
+    (report 'working)
+    (with-current-buffer term
+      (ghostel--osc-program-status "done" "a" nil nil nil nil nil))
+    ;; Ctrl-Z: the shell in front, and the user types there.
+    (setq groups '(100 . 100))
+    (type)
+    ;; fg: the job is back, and so is its report.
+    (setq groups '(200 . 100))
+    (should (eq 'running (rsr/agent-sessions-test--row-status term)))
+    (should (plist-get (rsr/agent-sessions--row-session
+                        (gethash "term" rsr/agent-sessions) term)
+                       :program-status))))
+
 (ert-deftest rsr/agent-sessions-alerts-follow-the-row ()
   "An alert fires exactly when the row moves into attention, by the same rule."
   (rsr/agent-sessions-test--with-alerts

@@ -434,20 +434,24 @@ anything is `rsr/agent-sessions--holding-records'."
 `done' and `error' wait to be seen, and ghostel drops them on input.  Every
 other state (`working', `blocked', `idle') describes the job that sent it, so
 it holds only while that job holds the terminal: the one in front when the
-records last changed (`rsr/agent-sessions--records-job').  ghostel drops
+program last reported (`rsr/agent-sessions--records-job').  ghostel drops
 `working' and `blocked' itself at the program's exit or the next prompt, but a
 keel pane sees neither (its process is the owner's connection, and its shell
 sends no prompt marks), so without this a killed agent's report would live on
 under the shell or the next job.  A report that arrived with the shell in front
 had no job left to describe (output read after its program exited) and never
-holds.  Where the platform cannot say who is in front, every record holds.
-Reads the kernel only when a record that can lapse is there."
+holds.  A sender never noted (reports from before a reload, or from before
+the terminal was tracked) holds until the shell is in front: then no job is
+left that it could describe.  Where the platform cannot say who is in front,
+every record holds.  Reads the kernel only when a record that can lapse is
+there."
   (let ((job (buffer-local-value 'rsr/agent-sessions--records-job buf)))
-    (if (or (null job)
-            (seq-every-p #'rsr/agent-sessions--record-lasting-p records)
-            (and (integerp job)
+    (if (or (seq-every-p #'rsr/agent-sessions--record-lasting-p records)
+            (and (not (eq job 'shell))
                  (let ((now (rsr/agent-sessions--foreground-job buf)))
-                   (or (null now) (eql now job)))))
+                   (if job
+                       (or (null now) (eql now job))
+                     (not (eq now 'shell))))))
         records
       (seq-filter #'rsr/agent-sessions--record-lasting-p records))))
 
