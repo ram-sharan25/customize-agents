@@ -16,9 +16,21 @@
 (declare-function rsr/agent-workspace--session-key "agent-workspace")
 (defvar rsr/agent-workspace--replacing nil)
 
+(defun rsr/agent-sessions--take-status-alerts (buf)
+  "Make the dashboard the one that alerts on the program status in BUF.
+ghostel alerts by itself when a record enters blocked, done or error
+\(`ghostel-status-notify'); in a terminal the dashboard tracks that is a
+second alert for the change the dashboard already alerts on, and one that
+ignores the working view.  `ghostel-status-inhibit-notify', made local, turns
+off just that alert: other terminals, and the OSC 9 and 777 notifications of
+this one, are left as they are."
+  (with-current-buffer buf
+    (setq-local ghostel-status-inhibit-notify t)))
+
 (defun rsr/agent-sessions--register-native-terminal (buf id)
   "Give the native backend's new BUF its terminal ID and membership."
   (puthash id buf rsr/agent-session-id->buffer)
+  (rsr/agent-sessions--take-status-alerts buf)
   (with-current-buffer buf
     (setq-local rsr/agent-session-id id)
     (setq-local rsr/agent-session--created-at (current-time))
@@ -367,41 +379,132 @@ contained in the child's; the largest such match is the immediate parent."
             (cons (plist-get best :agent-session-id)
                   (rsr/agent-sessions--session-short-label best))))))))
 
-(defun rsr/agent-sessions--tpgid-readable-p (buf)
-  "Non-nil when BUF's terminal platform reports a foreground process group.
-Platforms whose `process-attributes' omits `tpgid' make every
-`rsr/agent-sessions--foreground-command' call return nil, so there a nil means
-`unknown', not `shell in front' — and `running' must not be demoted on it."
-  (and (buffer-live-p buf)
-       (rsr/agent-sessions--foreground-groups buf)
-       t))
+(defun rsr/agent-sessions--foreground-job (buf)
+  "Who holds BUF's terminal: a job's process group, `shell', or nil.
+Read once, from the pair `rsr/agent-sessions--foreground-groups' gives: a
+positive group that is not the shell's is a job; the shell's own group is
+`shell'; nil when the platform cannot say (no `tpgid', a group that is not
+positive).  The job's name decides nothing: a group whose command line cannot
+be read, or whose leader has exited, still holds the terminal.  A program
+`exec'd in place of the shell keeps the shell's group and reads as `shell';
+the terminals here start a shell and run programs as its jobs."
+  (when (buffer-live-p buf)
+    (pcase (rsr/agent-sessions--foreground-groups buf)
+      (`(,tpgid . ,pgrp)
+       (and (integerp tpgid) (> tpgid 0) (integerp pgrp) (> pgrp 0)
+            (if (eql tpgid pgrp) 'shell tpgid))))))
 
-(defun rsr/agent-sessions--reconcile-status (session buf)
-  "SESSION with `running' demoted to `stopped' when BUF's terminal is idle.
+(defun rsr/agent-sessions--shell-in-front-p (buf)
+  "Non-nil when BUF's terminal names its foreground group and it is the shell's.
+No program holds the terminal then, so none can be mid-turn.  Where the
+platform cannot name the group, nil: that is `unknown', not `shell in front'."
+  (eq (rsr/agent-sessions--foreground-job buf) 'shell))
+
+(defun rsr/agent-sessions--reconcile-status (status buf)
+  "STATUS, with `running' demoted to `stopped' when the shell is in front of BUF.
 Status only becomes `running' from a hook event, and only a later event moves
 it off — so an agent killed mid-turn (no `session_shutdown' / `SessionEnd'
 fires) freezes there forever.  Demote only when the platform can name a
 foreground group and it is empty: the shell then owns the terminal, so no turn
 can be in progress.  An idle pi still holds the foreground with its TUI, which
 is why the SessionStart mapping in `rsr/agent-session-status-alist' — not this
-— covers the idle-at-prompt case.  Returns a copy; the registry stays the
-hook's record, exactly as `rsr/agent-sessions--unread-status' does."
-  (if (and (eq (plist-get session :status) 'running)
-           (rsr/agent-sessions--tpgid-readable-p buf)
-           (not (rsr/agent-sessions--foreground-command buf)))
-      (plist-put (copy-sequence session) :status 'stopped)
-    session))
+— covers the idle-at-prompt case."
+  (if (and (eq status 'running)
+           (rsr/agent-sessions--shell-in-front-p buf))
+      'stopped
+    status))
 
-(defun rsr/agent-sessions--unread-status (session buf)
-  "SESSION with its status forced to `needs-attention' if BUF is marked unread.
-Returns a *copy* — the registry plist must not be mutated, or the mark would
-leak into the status a later hook event inherits.  An `error' status outranks
-the mark and is left alone."
-  (if (and (buffer-live-p buf)
-           (buffer-local-value 'rsr/agent-session--marked-unread buf)
-           (not (memq (plist-get session :status) '(needs-attention error))))
-      (plist-put (copy-sequence session) :status 'needs-attention)
-    session))
+(defun rsr/agent-sessions--program-records (buf)
+  "The OSC 7501 records BUF's terminal holds, as ghostel keeps them, or nil.
+The one reader of ghostel's buffer-local `ghostel-program-status', an alist of
+\(ID . RECORD), most recently updated first: \"\" is the program itself, any
+other id a child (Claude sends one per running subagent).  A variable read, no
+process or query, so the render path may call it.  Which of them still say
+anything is `rsr/agent-sessions--holding-records'."
+  (and (buffer-live-p buf)
+       (buffer-local-boundp 'ghostel-program-status buf)
+       (buffer-local-value 'ghostel-program-status buf)))
+
+(defun rsr/agent-sessions--record-lasting-p (entry)
+  "Non-nil when the (ID . RECORD) ENTRY waits to be seen: `done' or `error'."
+  (memq (plist-get (cdr entry) :state) '(done error)))
+
+(defun rsr/agent-sessions--holding-records (records buf)
+  "The RECORDS of BUF's terminal that still say something.
+`done' and `error' wait to be seen, and ghostel drops them on input.  Every
+other state (`working', `blocked', `idle') describes the job that sent it, so
+it holds only while that job holds the terminal: the one in front when the
+program last reported (`rsr/agent-sessions--records-job').  ghostel drops
+`working' and `blocked' itself at the program's exit or the next prompt, but a
+keel pane sees neither (its process is the owner's connection, and its shell
+sends no prompt marks), so without this a killed agent's report would live on
+under the shell or the next job.  A report that arrived with the shell in front
+had no job left to describe (output read after its program exited) and never
+holds.  A sender never noted (reports from before a reload, or from before
+the terminal was tracked) holds until the shell is in front: then no job is
+left that it could describe.  Where the platform cannot say who is in front,
+every record holds.  Reads the kernel only when a record that can lapse is
+there."
+  (let ((job (buffer-local-value 'rsr/agent-sessions--records-job buf)))
+    (if (or (seq-every-p #'rsr/agent-sessions--record-lasting-p records)
+            (and (not (eq job 'shell))
+                 (let ((now (rsr/agent-sessions--foreground-job buf)))
+                   (if job
+                       (or (null now) (eql now job))
+                     (not (eq now 'shell))))))
+        records
+      (seq-filter #'rsr/agent-sessions--record-lasting-p records))))
+
+(cl-defun rsr/agent-sessions--source-status
+    (session buf &optional (records (rsr/agent-sessions--program-records buf)))
+  "What SESSION's row in BUF takes from its source: (:status :program-status :subagents).
+The one decision of a row's status, made the same way for the row drawn
+\(`rsr/agent-sessions--row-session') and for both sides of every change an
+alert compares (`rsr/agent-hook-notify', `rsr/agent-sessions--program-status-changed').
+A row has one source.  When its terminal has a root OSC 7501 record that still
+holds (`rsr/agent-sessions--holding-records'), the record is the status
+\(`rsr/agent-session-program-status-alist') and is `:program-status', for the
+row to draw its detail.  Without one, a turn the program has reported on
+\(`rsr/agent-session--turn-reported') is settled, `stopped': it was over and
+seen, or the program went away in it, and the hooks of that turn, however
+late, no longer say anything.  Otherwise the hooks' status, demoted by
+`rsr/agent-sessions--reconcile-status'.  `:subagents' counts the child
+records that hold.  RECORDS are the terminal's raw records, the current ones unless
+the record hook passes those from before its change."
+  (let* ((holding (rsr/agent-sessions--holding-records records buf))
+         (record (cdr (assoc "" holding))))
+    (list :status (cond
+                   (record (rsr/agent-session--status-of-record record))
+                   ((buffer-local-value 'rsr/agent-session--turn-reported buf)
+                    'stopped)
+                   (t (rsr/agent-sessions--reconcile-status
+                       (plist-get session :status) buf)))
+          :program-status record
+          :subagents (cl-count-if-not (lambda (entry) (string-empty-p (car entry)))
+                                      holding))))
+
+(defun rsr/agent-sessions--row-session (session buf)
+  "SESSION as the row of BUF's terminal shows it: a copy with its `:status'.
+Every reader of a row's status gets it from here, through
+`rsr/agent-sessions--live-entries': the status from its source
+\(`rsr/agent-sessions--source-status'), with the `u' mark on top.  The mark
+is the user's, not a source: it forces `needs-attention', unless the status
+already claims attention (`error' outranks it), drops the record, which no
+longer says what the row shows, and never alerts.  All of it is display-time
+only: the registry entry is never changed, or the mark and the demotion would
+leak into the status a later hook event inherits."
+  (let* ((source (rsr/agent-sessions--source-status session buf))
+         (marked (and (buffer-live-p buf)
+                      (buffer-local-value 'rsr/agent-session--marked-unread buf)
+                      (not (rsr/agent-sessions--attention-p
+                            (plist-get source :status)))))
+         (row (copy-sequence session)))
+    (setq row (plist-put row :status (if marked
+                                         'needs-attention
+                                       (plist-get source :status))))
+    (setq row (plist-put row :program-status
+                         (unless marked (plist-get source :program-status))))
+    (plist-put row :subagents (plist-get source :subagents))))
 
 (defun rsr/agent-sessions--live-entries ()
   "Return (:id ID :session PLIST :title TITLE) for each live terminal buffer.
@@ -420,9 +523,7 @@ buffer killed without running local hooks)."
           ((rsr/agent-keel-gone-pane-p buf))
           ((buffer-live-p buf)
            (push (list :id id
-                       :session (rsr/agent-sessions--unread-status
-                                 (rsr/agent-sessions--reconcile-status session buf)
-                                 buf)
+                       :session (rsr/agent-sessions--row-session session buf)
                        :title (or (buffer-local-value 'rsr/agent-session-title-override buf)
                                   (buffer-local-value 'rsr/agent-session-title buf)))
                  entries))
@@ -441,7 +542,7 @@ buffer killed without running local hooks)."
              ((not (equal id (buffer-local-value 'rsr/agent-session-id buf))))
              ((not (gethash id rsr/agent-sessions))
               (push (list :id id
-                          :session (rsr/agent-sessions--unread-status
+                          :session (rsr/agent-sessions--row-session
                                     (rsr/agent-sessions--terminal-session buf) buf)
                           :title (or (buffer-local-value 'rsr/agent-session-title-override buf)
                                     (buffer-local-value 'rsr/agent-session-title buf)))
@@ -696,6 +797,12 @@ conversation is live again, named but not addressable when it is not."
           ((derived-mode-p 'eat-mode) 'eat)
           ((derived-mode-p 'ghostel-mode) 'ghostel)
           (t rsr/agent-sessions-terminal))))
+
+;; Terminals tracked before this was loaded (a reload into a running Emacs).
+(maphash (lambda (_id buf)
+           (when (buffer-live-p buf)
+             (rsr/agent-sessions--take-status-alerts buf)))
+         rsr/agent-session-id->buffer)
 
 (provide 'agent-sessions-terminals)
 

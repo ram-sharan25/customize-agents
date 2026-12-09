@@ -198,14 +198,14 @@ The characters survive property-free lookup without adding searchable digits."
   "Format candidate S and its affixes for ITEM, with on-screen BUFFERS."
   (let* ((session (plist-get (plist-get item :entry) :session))
          (status (plist-get session :status))
+         (record (plist-get session :program-status))
          (current (memq (plist-get session :buffer) buffers))
          (markers (rsr/agent-sessions--workspace-markers
-                   (list :current current :attention (rsr/agent-sessions--attention-p status)
-                         :unread (plist-get item :unread)) 'face))
-         (face (rsr/agent-sessions--face-for status))
+                   (list :current current :unread (plist-get item :unread)) 'face))
+         (face (rsr/agent-sessions--face-for status record))
          (row-face (if (eq face 'default) (and current 'rsr/agent-session-on-screen) face))
          (icon (rsr/agent-sessions--icon (or agent 'terminal) nil 'face))
-         (prefix (concat (propertize (concat (rsr/agent-sessions--status-glyph status) " ")
+         (prefix (concat (propertize (concat (rsr/agent-sessions--status-glyph status record) " ")
                                      'face (rsr/agent-sessions--status-face status))
                          (if (string-empty-p icon)
                              (concat (upcase (truncate-string-to-width (format "%s" (or agent "T")) 1)) " ")
@@ -214,6 +214,7 @@ The characters survive property-free lookup without adding searchable digits."
                          (when (eq status 'not-running) (propertize "  stopped" 'face 'shadow))
                          (when (car markers)
                            (propertize (concat "  " (car markers)) 'face 'rsr/agent-session-on-screen-glyph))
+                         (rsr/agent-sessions--attention-mark status record)
                          (cdr markers))))
     (when row-face
       (setq s (rsr/agent-sessions--dress s row-face 'face)

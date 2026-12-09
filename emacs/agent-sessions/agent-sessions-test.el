@@ -525,43 +525,536 @@ events that followed left it there for the rest of the turn."
              nil "\n" 'default)))
       (should (equal-including-properties rendered expected)))))
 
-(ert-deftest rsr/agent-sessions-child-status-row-part ()
-  "Only child records in the live row buffer contribute to the badge."
-  (with-temp-buffer
-    (let* ((buf (current-buffer))
-           (entry (list :session (list :buffer buf :agent-type 'claude))))
-      (setq-local ghostel-program-status '(("" :state working :app "claude-code")))
-      (should-not (rsr/agent-sessions--row-part-children entry nil))
-      (setq-local ghostel-program-status
-                  '(("" :state working) ("a" :state working) ("b/c" :state blocked)))
-      (should (equal (rsr/agent-sessions--row-part-children entry nil) "  ↳2"))
-      (should (string-match-p "↳2" (rsr/agent-sessions--render-row-parts entry nil)))
-      (setq-local ghostel-program-status nil)
-      (should-not (rsr/agent-sessions--row-part-children entry nil)))))
+;;;; OSC 7501 records as a status source
 
-(ert-deftest rsr/agent-sessions-child-status-hook-installed ()
-  "Ghostel reports reach the dashboard's coalescing handler."
+(defmacro rsr/agent-sessions-test--with-records (records &rest body)
+  "Run BODY with BUF a terminal buffer holding the OSC 7501 RECORDS.
+No program is in front unless BODY rebinds `--foreground-command'."
+  (declare (indent 1) (debug t))
+  `(let ((buf (generate-new-buffer " *records*")))
+     (unwind-protect
+         (cl-letf (((symbol-function 'rsr/agent-sessions--foreground-groups)
+                    (lambda (_) '(200 . 100))))
+           (with-current-buffer buf
+             (setq-local ghostel-program-status ,records))
+           ,@body)
+       (kill-buffer buf))))
+
+(ert-deftest rsr/agent-sessions-record-states-map-to-statuses ()
+  "Each OSC 7501 state is one of the dashboard's statuses."
+  (dolist (case '((working . running) (blocked . needs-attention)
+                  (done . needs-attention) (error . error) (idle . stopped)))
+    (should (eq (cdr case)
+                (rsr/agent-session--status-of-record (list :state (car case)))))))
+
+(ert-deftest rsr/agent-sessions-record-wins-over-hooks ()
+  "With a root record the row's status is the record's; without, the hooks'."
+  (rsr/agent-sessions-test--with-records '(("" :state done :app "claude-code"))
+    (let* ((session (list :status 'running :buffer buf))
+           (row (rsr/agent-sessions--row-session session buf)))
+      (should (eq 'needs-attention (plist-get row :status)))
+      (should (eq 'done (plist-get (plist-get row :program-status) :state)))
+      ;; The registry entry stays the hooks' record.
+      (should (eq 'running (plist-get session :status)))
+      (should-not (plist-get session :program-status)))
+    (with-current-buffer buf
+      (setq-local ghostel-program-status '(("" :state working))))
+    (should (eq 'running
+                (plist-get (rsr/agent-sessions--row-session
+                            (list :status 'needs-attention :buffer buf) buf)
+                           :status)))
+    (with-current-buffer buf (setq-local ghostel-program-status nil))
+    (let ((row (rsr/agent-sessions--row-session
+                (list :status 'needs-attention :buffer buf) buf)))
+      (should (eq 'needs-attention (plist-get row :status)))
+      (should-not (plist-get row :program-status)))))
+
+(ert-deftest rsr/agent-sessions-record-gives-unhooked-terminal-a-status ()
+  "A terminal no hook has reported for takes its status from its record."
+  (let ((rsr/agent-sessions (make-hash-table :test 'equal))
+        (rsr/agent-session-id->buffer (make-hash-table :test 'equal))
+        (buf (generate-new-buffer " *unhooked*")))
+    (unwind-protect
+        (cl-letf (((symbol-function 'rsr/agent-sessions--foreground-command)
+                   (lambda (_) "pi"))
+                  ((symbol-function 'rsr/agent-sessions--buffer-repo-info)
+                   (lambda (_) nil))
+                  ((symbol-function 'rsr/agent-keel-lost-entries) #'ignore))
+          (with-current-buffer buf
+            (setq-local rsr/agent-session-id "t-osc")
+            (setq-local ghostel-program-status '(("" :state blocked :kind question))))
+          (puthash "t-osc" buf rsr/agent-session-id->buffer)
+          (let ((session (plist-get (car (rsr/agent-sessions--live-entries)) :session)))
+            (should (eq 'needs-attention (plist-get session :status)))
+            (should (eq 'question (plist-get (plist-get session :program-status) :kind)))))
+      (kill-buffer buf))))
+
+(ert-deftest rsr/agent-sessions-stale-running-record-falls-back-to-hooks ()
+  "With the shell in front, `working' and `blocked' records no longer hold."
+  (rsr/agent-sessions-test--with-records '(("" :state working) ("a" :state blocked))
+    (with-current-buffer buf (setq-local rsr/agent-sessions--records-job 200))
+    (cl-letf (((symbol-function 'rsr/agent-sessions--foreground-groups)
+               (lambda (_) '(100 . 100))))
+      (let ((row (rsr/agent-sessions--row-session (list :status 'running) buf)))
+        ;; Killed mid-turn: no record, and the hooks' running is demoted too.
+        (should (eq 'stopped (plist-get row :status)))
+        (should-not (plist-get row :program-status))
+        (should (= 0 (plist-get row :subagents))))
+      ;; `done' outlives its program by design.
+      (with-current-buffer buf
+        (setq-local ghostel-program-status '(("" :state done))))
+      (should (eq 'needs-attention
+                  (plist-get (rsr/agent-sessions--row-session
+                              (list :status 'stopped) buf)
+                             :status))))))
+
+(ert-deftest rsr/agent-sessions-unread-mark-drops-the-record ()
+  "The `u' mark outranks a record that does not already claim attention."
+  (rsr/agent-sessions-test--with-records '(("" :state working :progress 40))
+    (with-current-buffer buf (setq-local rsr/agent-session--marked-unread t))
+    (let ((row (rsr/agent-sessions--row-session (list :status 'running) buf)))
+      (should (eq 'needs-attention (plist-get row :status)))
+      (should-not (plist-get row :program-status)))
+    (with-current-buffer buf
+      (setq-local ghostel-program-status '(("" :state blocked :kind auth))))
+    (should (eq 'auth (plist-get (plist-get (rsr/agent-sessions--row-session
+                                             (list :status 'running) buf)
+                                            :program-status)
+                                 :kind)))))
+
+(ert-deftest rsr/agent-sessions-subagent-count ()
+  "Child records count in any state; the row part reads the row session."
+  (rsr/agent-sessions-test--with-records '(("" :state working :app "claude-code"))
+    (let ((count (lambda ()
+                   (plist-get (rsr/agent-sessions--row-session
+                               (list :status 'running :agent-type "claude") buf)
+                              :subagents))))
+      (should (= 0 (funcall count)))
+      (with-current-buffer buf
+        (setq-local ghostel-program-status
+                    '(("" :state working) ("a" :state working) ("b/c" :state done))))
+      (should (= 2 (funcall count)))
+      (let ((entry (list :session (rsr/agent-sessions--row-session
+                                   (list :status 'running) buf))))
+        (should (equal "  ↳2" (rsr/agent-sessions--row-part-subagents entry nil)))
+        (should (string-match-p "↳2" (rsr/agent-sessions--render-row-parts entry nil))))
+      (should-not (rsr/agent-sessions--row-part-subagents
+                   (list :session (list :subagents 0)) nil)))))
+
+(ert-deftest rsr/agent-sessions-program-status-hook-installed ()
+  "ghostel's record changes reach the dashboard's handler."
   (skip-unless (require 'ghostel-status nil t))
   (should (memq #'rsr/agent-sessions--program-status-changed
-                ghostel-program-status-functions))
-  (let ((calls 0)
-        (ghostel-program-status-functions
-         '(rsr/agent-sessions--program-status-changed)))
-    (cl-letf (((symbol-function 'rsr/agent-sessions--schedule-hook-refresh)
-               (lambda () (setq calls (1+ calls)))))
-      (run-hook-with-args 'ghostel-program-status-functions "child" nil '(:state working))
-      (should (= calls 1)))))
+                ghostel-program-status-functions)))
 
-(ert-deftest rsr/agent-sessions-child-status-refresh ()
-  "Only a child appearing or disappearing schedules a coalesced redraw."
+(ert-deftest rsr/agent-sessions-program-status-redraws ()
+  "Root changes and a child coming or going schedule the coalesced redraw."
   (let ((calls 0))
     (cl-letf (((symbol-function 'rsr/agent-sessions--schedule-hook-refresh)
                (lambda () (setq calls (1+ calls)))))
-      (rsr/agent-sessions--program-status-changed "" nil '(:state working))
-      (rsr/agent-sessions--program-status-changed "a" nil '(:state working))
-      (rsr/agent-sessions--program-status-changed "a" '(:state working) '(:state blocked))
-      (rsr/agent-sessions--program-status-changed "a" '(:state blocked) nil)
-      (should (= calls 2)))))
+      (with-temp-buffer
+        ;; Not a dashboard terminal: nothing.
+        (rsr/agent-sessions--program-status-changed "" nil '(:state working))
+        (should (= calls 0))
+        (setq-local rsr/agent-session-id "t-redraw")
+        (rsr/agent-sessions--program-status-changed "" nil '(:state working))
+        (rsr/agent-sessions--program-status-changed
+         "" '(:state working) '(:state working :progress 30))
+        (should (= calls 2))
+        ;; A report repeating the record changes nothing on the row.
+        (rsr/agent-sessions--program-status-changed
+         "" '(:state working :progress 30) '(:state working :progress 30))
+        (should (= calls 2))
+        (rsr/agent-sessions--program-status-changed "a" nil '(:state working))
+        (rsr/agent-sessions--program-status-changed "a" '(:state working) '(:state blocked))
+        (rsr/agent-sessions--program-status-changed "a" '(:state blocked) nil)
+        (should (= calls 4))))))
+
+;; One terminal, a fake alert and a way to change its root record as ghostel
+;; does; the hooks run for real against a scratch database.
+(defmacro rsr/agent-sessions-test--with-alerts (&rest body)
+  "Run BODY with TERM a tracked terminal, ALERTS its alerts, newest first,
+\(set-record RECORD) replacing its root OSC 7501 record as ghostel would, and
+GROUPS the terminal's foreground pair (nil: the platform cannot say).  With
+ghostel loaded, (report STATE [KIND]) is the program's report through ghostel
+itself and (type) the user typing into the terminal, which acknowledges."
+  (declare (indent 0) (debug t))
+  `(rsr/agent-sessions-test--with-temp-db
+     (let* ((directory (make-temp-file "agent-alert-" t))
+            (term (generate-new-buffer " *agent-alert*"))
+            (rsr/agent-session-id->buffer (make-hash-table :test 'equal))
+            (rsr/agent-sessions (make-hash-table :test 'equal))
+            (rsr/agent-sessions--last-focused-buffer nil)
+            (rsr/agent-session-notify-on-attention t)
+            (alerts nil)
+            (groups nil))
+       (unwind-protect
+           (cl-letf (((symbol-function 'rsr/agent-sessions--foreground-command)
+                      (lambda (_) "claude"))
+                     ((symbol-function 'rsr/agent-sessions--foreground-groups)
+                      (lambda (_) groups))
+                     ((symbol-function 'rsr/agent-session--repo-info)
+                      (lambda (_) (list :repo "repo" :repo-root directory
+                                        :worktree-path directory)))
+                     ((symbol-function 'rsr/agent-sessions--detect-parent) #'ignore)
+                     ((symbol-function 'rsr/agent-sessions--log-update) #'ignore)
+                     ((symbol-function 'rsr/agent-orchestration--hydrate) #'ignore)
+                     ((symbol-function 'rsr/agent-orchestration-deliver) #'ignore)
+                     ((symbol-function 'rsr/agent-sessions--schedule-hook-refresh)
+                      #'ignore)
+                     ((symbol-function 'rsr/agent-workspace--alerts-p) (lambda (_) t))
+                     ((symbol-function 'rsr/agent-session--notify-attention)
+                      (lambda (_buf agent _info status) (push (cons agent status) alerts))))
+             (with-current-buffer term
+               (setq-local rsr/agent-session-id "term")
+               (setq-local ghostel-program-status nil)
+               (setq default-directory (file-name-as-directory directory)))
+             (puthash "term" term rsr/agent-session-id->buffer)
+             (rsr/agent-sessions--take-status-alerts term)
+             (cl-flet ((set-record (record)
+                         (with-current-buffer term
+                           (let ((old (cdr (assoc "" ghostel-program-status))))
+                             (setq-local ghostel-program-status
+                                         (and record (list (cons "" record))))
+                             (rsr/agent-sessions--program-status-changed
+                              "" old record))))
+                       (report (state &optional kind)
+                         (with-current-buffer term
+                           (ghostel--osc-program-status
+                            (symbol-name state) "" (and kind (symbol-name kind))
+                            nil nil nil nil)))
+                       (type ()
+                         (with-current-buffer term (ghostel--on-user-input))))
+               (ignore #'report #'type)
+               ,@body))
+         (kill-buffer term)
+         (delete-directory directory t)))))
+
+(ert-deftest rsr/agent-sessions-attention-alerts-once-from-either-source ()
+  "A turn both sources report alerts once, on the record's move into attention."
+  (rsr/agent-sessions-test--with-alerts
+    (rsr/agent-hook-test--notify-event "term" "UserPromptSubmit" "sid" directory)
+    (set-record '(:state working))
+    ;; The hooks' Stop lands first: the row still shows the record's working.
+    (rsr/agent-hook-test--notify-event "term" "Stop" "sid" directory)
+    (should (null alerts))
+    (set-record '(:state done))
+    (should (equal alerts '(("claude" . needs-attention))))
+    (rsr/agent-hook-test--notify-event "term" "Stop" "sid" directory)
+    (should (= 1 (length alerts)))
+    ;; A turn with no report: the hooks alert as before.
+    (set-record nil)
+    (rsr/agent-hook-test--notify-event "term" "UserPromptSubmit" "sid" directory)
+    (rsr/agent-hook-test--notify-event "term" "StopFailure" "sid" directory)
+    (should (equal (car alerts) '("claude" . error)))
+    (should (= 2 (length alerts)))))
+
+;; Seen follows ghostel: typing drops a `done' or `error' record.  What the
+;; row falls back to then must be that turn seen, whatever its hooks said.
+(defmacro rsr/agent-sessions-test--with-ghostel-alerts (&rest body)
+  "`rsr/agent-sessions-test--with-alerts' with ghostel's own records and input."
+  (declare (indent 0) (debug t))
+  `(progn
+     (skip-unless (require 'ghostel nil t))
+     (let ((ghostel-spinner-type nil)
+           (ghostel-notification-functions nil))
+       (rsr/agent-sessions-test--with-alerts ,@body))))
+
+(ert-deftest rsr/agent-sessions-typing-past-done-settles-a-stop-seen-early ()
+  "Stop while the user looks, then done: typing leaves no attention behind."
+  (rsr/agent-sessions-test--with-ghostel-alerts
+    (rsr/agent-hook-test--notify-event "term" "UserPromptSubmit" "sid" directory)
+    (rsr/agent-session--clear-attention term)
+    (report 'working)
+    (rsr/agent-hook-test--notify-event "term" "Stop" "sid" directory)
+    (report 'done)
+    (type)
+    (should-not (buffer-local-value 'ghostel-program-status term))
+    (should-not (rsr/agent-sessions--attention-p
+                 (rsr/agent-sessions-test--row-status term)))
+    (should (= 1 (length alerts)))))
+
+(ert-deftest rsr/agent-sessions-typing-past-error-clears-it ()
+  "A reported error the user typed past is not left red by the hooks' StopFailure."
+  (rsr/agent-sessions-test--with-ghostel-alerts
+    (rsr/agent-hook-test--notify-event "term" "UserPromptSubmit" "sid" directory)
+    (report 'working)
+    (rsr/agent-hook-test--notify-event "term" "StopFailure" "sid" directory)
+    (report 'error)
+    (should (equal alerts '(("claude" . error))))
+    (rsr/agent-session--clear-attention term)
+    (type)
+    (should-not (buffer-local-value 'ghostel-program-status term))
+    (should (eq 'stopped (rsr/agent-sessions-test--row-status term)))
+    ;; The hooks' record is theirs: mail and the log still read it.
+    (should (eq 'error (plist-get (gethash "term" rsr/agent-sessions) :status)))))
+
+(ert-deftest rsr/agent-sessions-late-stop-after-typing-alerts-nothing ()
+  "done, seen and typed past, then the turn's late Stop: one alert for one turn."
+  (rsr/agent-sessions-test--with-ghostel-alerts
+    (rsr/agent-hook-test--notify-event "term" "UserPromptSubmit" "sid" directory)
+    (report 'working)
+    (report 'done)
+    (should (= 1 (length alerts)))
+    (rsr/agent-session--clear-attention term)
+    (type)
+    (rsr/agent-hook-test--notify-event "term" "Stop" "sid" directory)
+    (should (= 1 (length alerts)))
+    (should (eq 'stopped (rsr/agent-sessions-test--row-status term)))
+    ;; The next turn is the hooks' again until the program reports.
+    (rsr/agent-hook-test--notify-event "term" "UserPromptSubmit" "sid" directory)
+    (should (eq 'running (rsr/agent-sessions-test--row-status term)))
+    (rsr/agent-hook-test--notify-event "term" "Stop" "sid" directory)
+    (should (= 2 (length alerts)))))
+
+(ert-deftest rsr/agent-sessions-killed-mid-turn-settles-the-hooks ()
+  "An agent gone in the middle of a turn it reported on leaves no attention,
+though the hooks' PermissionRequest was answered only in the program."
+  (rsr/agent-sessions-test--with-ghostel-alerts
+    (setq groups '(200 . 100))
+    (rsr/agent-hook-test--notify-event "term" "UserPromptSubmit" "sid" directory)
+    (report 'working)
+    (rsr/agent-hook-test--notify-event "term" "PermissionRequest" "sid" directory)
+    (report 'blocked 'permission)
+    (report 'working)
+    (should (eq 'running (rsr/agent-sessions-test--row-status term)))
+    ;; Killed before its next tool event: the shell is in front.
+    (setq groups '(100 . 100))
+    (should (eq 'stopped (rsr/agent-sessions-test--row-status term)))
+    (should (= 1 (length alerts)))
+    ;; Killed while still blocked, too.
+    (setq groups '(200 . 100))
+    (report 'blocked 'permission)
+    (setq groups '(100 . 100))
+    (should (eq 'stopped (rsr/agent-sessions-test--row-status term)))))
+
+(ert-deftest rsr/agent-sessions-terminal-end-alerts-nothing ()
+  "A keel terminal ending mid-turn, after an answered permission, alerts nothing."
+  (skip-unless (and (require 'ghostel nil t) (fboundp 'ghostel-make-terminal)))
+  (rsr/agent-sessions-test--with-ghostel-alerts
+    (setq groups '(200 . 100))
+    (cl-letf (((symbol-function 'rsr/agent-keel--mark-ended) #'ignore)
+              ((symbol-function 'rsr/agent-keel--end-if-killed) #'ignore))
+      (rsr/agent-hook-test--notify-event "term" "UserPromptSubmit" "sid" directory)
+      (with-current-buffer term
+        (ghostel-make-terminal term :size '(80 . 20) :send #'ignore)
+        (setq-local rsr/agent-session-id "term")
+        (setq-local ghostel-notification-functions nil)
+        (rsr/agent-keel--handle term ?o "\e]7501;state=working\e\\")
+        (sleep-for 0.05)
+        (rsr/agent-hook-test--notify-event "term" "PermissionRequest" "sid" directory)
+        (rsr/agent-keel--handle term ?o "\e]7501;state=blocked:kind=permission\e\\")
+        (sleep-for 0.05)
+        (rsr/agent-keel--handle term ?o "\e]7501;state=working\e\\")
+        (sleep-for 0.05)
+        (should (= 1 (length alerts)))
+        ;; The pid goes with the terminal, so who is in front is unknown.
+        (setq groups nil)
+        (rsr/agent-keel--handle term ?x "137")
+        (sleep-for 0.05)
+        (should (= 1 (length alerts)))
+        (should (eq 'stopped (rsr/agent-sessions-test--row-status term)))))))
+
+(ert-deftest rsr/agent-sessions-hook-error-stays-until-a-new-turn ()
+  "Without a report an error stays red when looked at, and a new turn clears it."
+  (rsr/agent-sessions-test--with-alerts
+    (rsr/agent-hook-test--notify-event "term" "UserPromptSubmit" "sid" directory)
+    (rsr/agent-hook-test--notify-event "term" "StopFailure" "sid" directory)
+    (rsr/agent-session--clear-attention term)
+    (should (eq 'error (rsr/agent-sessions-test--row-status term)))
+    (rsr/agent-hook-test--notify-event "term" "UserPromptSubmit" "sid" directory)
+    (should (eq 'running (rsr/agent-sessions-test--row-status term)))))
+
+(defun rsr/agent-sessions-test--row-status (term)
+  "The status TERM's row shows now."
+  (plist-get (rsr/agent-sessions--row-session
+              (or (gethash "term" rsr/agent-sessions) (list :buffer term))
+              term)
+             :status))
+
+(ert-deftest rsr/agent-sessions-record-holds-while-its-job-runs ()
+  "A report describes the job that sent it: under the shell or the next job it lapses."
+  (rsr/agent-sessions-test--with-records '(("" :state working) ("a" :state blocked))
+    (let ((groups '(200 . 100)))
+      (cl-letf (((symbol-function 'rsr/agent-sessions--foreground-groups)
+                 (lambda (_) groups)))
+        (with-current-buffer buf (setq-local rsr/agent-sessions--records-job 200))
+        (let ((row (lambda () (rsr/agent-sessions--row-session (list :status 'stopped) buf))))
+          (should (eq 'running (plist-get (funcall row) :status)))
+          (should (= 1 (plist-get (funcall row) :subagents)))
+          ;; The shell, then a job that reports nothing: the dead job's
+          ;; report says nothing about either.
+          (dolist (front '((100 . 100) (300 . 100)))
+            (setq groups front)
+            (should (eq 'stopped (plist-get (funcall row) :status)))
+            (should-not (plist-get (funcall row) :program-status))
+            (should (= 0 (plist-get (funcall row) :subagents))))
+          ;; An `idle' left by the dead job does not mask the next job's hooks.
+          (with-current-buffer buf (setq-local ghostel-program-status '(("" :state idle))))
+          (should (eq 'running (plist-get (rsr/agent-sessions--row-session
+                                           (list :status 'running) buf)
+                                          :status)))
+          ;; `done' waits to be seen, whoever is in front.
+          (with-current-buffer buf (setq-local ghostel-program-status '(("" :state done))))
+          (should (eq 'needs-attention (plist-get (funcall row) :status))))))))
+
+(ert-deftest rsr/agent-sessions-unnoted-sender-lapses-under-the-shell ()
+  "A report whose job was never noted, as after a reload, lapses under the shell."
+  (rsr/agent-sessions-test--with-records '(("" :state working) ("a" :state working))
+    (let ((groups '(200 . 100)))
+      (cl-letf (((symbol-function 'rsr/agent-sessions--foreground-groups)
+                 (lambda (_) groups)))
+        (let ((row (lambda () (rsr/agent-sessions--row-session (list :status 'running) buf))))
+          (should (plist-get (funcall row) :program-status))
+          (setq groups nil)
+          (should (plist-get (funcall row) :program-status))
+          (setq groups '(100 . 100))
+          (should-not (plist-get (funcall row) :program-status))
+          (should (= 0 (plist-get (funcall row) :subagents)))
+          (should (eq 'stopped (plist-get (funcall row) :status))))))))
+
+(ert-deftest rsr/agent-sessions-acknowledgement-notes-no-job ()
+  "Typing in the shell past a child's done leaves the suspended job's reports its own."
+  (rsr/agent-sessions-test--with-ghostel-alerts
+    (setq groups '(200 . 100))
+    (rsr/agent-hook-test--notify-event "term" "UserPromptSubmit" "sid" directory)
+    (report 'working)
+    (with-current-buffer term
+      (ghostel--osc-program-status "done" "a" nil nil nil nil nil))
+    ;; Ctrl-Z: the shell in front, and the user types there.
+    (setq groups '(100 . 100))
+    (type)
+    ;; fg: the job is back, and so is its report.
+    (setq groups '(200 . 100))
+    (should (eq 'running (rsr/agent-sessions-test--row-status term)))
+    (should (plist-get (rsr/agent-sessions--row-session
+                        (gethash "term" rsr/agent-sessions) term)
+                       :program-status))))
+
+(ert-deftest rsr/agent-sessions-alerts-follow-the-row ()
+  "An alert fires exactly when the row moves into attention, by the same rule."
+  (rsr/agent-sessions-test--with-alerts
+    (setq groups '(200 . 100))
+    (set-record '(:state blocked :kind permission))
+    (should (= 1 (length alerts)))
+    (should (eq 'needs-attention (rsr/agent-sessions-test--row-status term)))
+    ;; The job is gone: its block lapses, and the row with it.
+    (setq groups '(300 . 100))
+    (should-not (rsr/agent-sessions--attention-p
+                 (rsr/agent-sessions-test--row-status term)))
+    ;; A done the row then shows is a new move into attention.
+    (set-record '(:state done))
+    (should (eq 'needs-attention (rsr/agent-sessions-test--row-status term)))
+    (should (= 2 (length alerts)))
+    (set-record nil)
+    ;; A block read after its job exited, with the shell in front, shows
+    ;; nowhere, so it alerts nothing.
+    (setq groups '(100 . 100))
+    (set-record '(:state blocked :kind question))
+    (should-not (rsr/agent-sessions--attention-p
+                 (rsr/agent-sessions-test--row-status term)))
+    (should (= 2 (length alerts)))))
+
+(ert-deftest rsr/agent-sessions-record-alerts-for-unhooked-terminal ()
+  "A terminal no hook reports for alerts from its record alone."
+  (rsr/agent-sessions-test--with-alerts
+    (set-record '(:state working))
+    (set-record '(:state blocked :kind question))
+    (should (equal alerts '(("claude" . needs-attention))))))
+
+(ert-deftest rsr/agent-sessions-one-alert-owner-in-a-tracked-terminal ()
+  "In a tracked ghostel terminal only the dashboard alerts on a report; an
+untracked one keeps ghostel's own alert."
+  (skip-unless (require 'ghostel nil t))
+  (let ((ghostel-spinner-type nil))
+    (rsr/agent-sessions-test--with-alerts
+      (let ((native 0)
+            (other (generate-new-buffer " *untracked*")))
+        (unwind-protect
+            (progn
+              (dolist (buf (list term other))
+                (with-current-buffer buf
+                  (setq-local ghostel-notification-functions
+                              (list (lambda (&rest _) (cl-incf native))))))
+              (rsr/agent-sessions--take-status-alerts term)
+              (with-current-buffer term
+                (ghostel--osc-program-status "done" "" nil nil "pi" nil nil))
+              (sleep-for 0.1)
+              (should (= 0 native))
+              (should (= 1 (length alerts)))
+              (with-current-buffer other
+                (ghostel--osc-program-status "done" "" nil nil "pi" nil nil))
+              (sleep-for 0.1)
+              (should (= 1 native))
+              (should (= 1 (length alerts))))
+          (kill-buffer other))))))
+
+(ert-deftest rsr/agent-sessions-registering-takes-status-alerts ()
+  "Both ways a terminal becomes tracked, native and keel, take its alerts."
+  (let ((rsr/agent-session-id->buffer (make-hash-table :test 'equal))
+        (taken nil))
+    (cl-letf (((symbol-function 'rsr/agent-sessions--take-status-alerts)
+               (lambda (buf) (push buf taken)))
+              ((symbol-function 'rsr/agent-sessions--log-open) #'ignore)
+              ((symbol-function 'rsr/agent-workspace--register-terminal) #'ignore)
+              ((symbol-function 'rsr/agent-sessions--refresh-if-visible) #'ignore)
+              ((symbol-function 'rsr/agent-keel-group-of) #'ignore))
+      (with-temp-buffer
+        (rsr/agent-sessions--register-native-terminal (current-buffer) "n-1")
+        (should (equal taken (list (current-buffer)))))
+      (with-temp-buffer
+        (rsr/agent-keel--register (current-buffer) "k-1")
+        (should (eq (car taken) (current-buffer)))))))
+
+(ert-deftest rsr/agent-sessions-replayed-record-does-not-alert ()
+  "A report in replayed output is applied but alerts nothing, though ghostel
+applies it from a timer after the replay's end; live output then alerts."
+  (skip-unless (and (require 'ghostel nil t) (fboundp 'ghostel-make-terminal)))
+  (let ((ghostel-spinner-type nil))
+    (rsr/agent-sessions-test--with-alerts
+      (with-current-buffer term
+        (ghostel-make-terminal term :size '(80 . 20) :send #'ignore)
+        (setq-local rsr/agent-session-id "term")
+        (setq-local ghostel-notification-functions nil)
+        (setq-local rsr/agent-keel--replaying t)
+        ;; Frames are handled in their pane, as the connection's filter does.
+        (rsr/agent-keel--handle term ?o "\e]7501;state=done\e\\")
+        (rsr/agent-keel--handle term ?r "")
+        (sleep-for 0.1)
+        (should (eq 'done (plist-get (cdr (assoc "" ghostel-program-status)) :state)))
+        (should (null alerts))
+        (rsr/agent-keel--handle term ?o "\e]7501;state=working\e\\")
+        (rsr/agent-keel--handle term ?o "\e]7501;state=error\e\\")
+        (sleep-for 0.1)
+        (should (equal alerts '(("claude" . error))))))))
+
+(ert-deftest rsr/agent-sessions-row-part-agent-is-its-icon ()
+  "An agent with its own icon is the icon alone; anything else keeps its name."
+  (let ((part (lambda (agent)
+                (substring-no-properties
+                 (rsr/agent-sessions--row-part-agent
+                  (list :session (list :agent-type agent)) nil)))))
+    (cl-letf (((symbol-function 'rsr/agent-sessions--icon)
+               (lambda (kind &rest _) (if (equal kind "claude") "C " "T "))))
+      (should (equal "  C" (funcall part "claude")))
+      (should (equal "  T python" (funcall part "python")))
+      (should (equal "  T keel" (funcall part 'keel))))
+    (cl-letf (((symbol-function 'rsr/agent-sessions--icon) (lambda (&rest _) "")))
+      (should (equal "  claude" (funcall part "claude"))))))
+
+(ert-deftest rsr/agent-sessions-reload-migrates-row-parts ()
+  "An earlier default becomes today's; a list the user wrote is kept."
+  (let ((today (eval (car (get 'rsr/agent-sessions-row-parts 'standard-value)) t)))
+    (dolist (past rsr/agent-sessions--past-row-parts)
+      (let ((rsr/agent-sessions-row-parts (copy-sequence past)))
+        (rsr/agent-sessions--migrate-row-parts)
+        (should (equal today rsr/agent-sessions-row-parts))))
+    (let* ((mine '(rsr/agent-sessions--row-part-children rsr/agent-sessions--row-part-title))
+           (rsr/agent-sessions-row-parts (copy-sequence mine)))
+      (rsr/agent-sessions--migrate-row-parts)
+      (should (equal mine rsr/agent-sessions-row-parts))
+      (should (equal "  ↳2" (rsr/agent-sessions--row-part-children
+                             (list :session (list :subagents 2)) nil))))))
 
 (ert-deftest rsr/agent-sessions-row-parts-custom-part ()
   "A custom function added to `rsr/agent-sessions-row-parts' appears in the row."
@@ -771,6 +1264,87 @@ events that followed left it there for the rest of the turn."
   (should (equal (rsr/agent-sessions--status-glyph 'stopped) "○"))
   (should (equal (rsr/agent-sessions--status-glyph 'needs-attention) "●"))
   (should (equal (rsr/agent-sessions--status-glyph 'error) "✖")))
+
+(ert-deftest rsr/agent-sessions-status-glyph-per-record ()
+  "A record's glyph names its state, its kind of block or its progress."
+  (dolist (case '(((:state working) . "●")
+                  ((:state working :progress 10) . "◔")
+                  ((:state working :progress 50) . "◑")
+                  ((:state working :progress 75) . "◕")
+                  ((:state working :progress 95) . "●")
+                  ((:state blocked :kind permission) . "!")
+                  ((:state blocked :kind question) . "?")
+                  ((:state blocked :kind auth) . "⚷")
+                  ((:state blocked) . "!")
+                  ((:state done) . "✓")
+                  ((:state error) . "✖")
+                  ((:state idle) . "○")))
+    (let ((record (car case)))
+      (should (equal (cdr case)
+                     (rsr/agent-sessions--status-glyph
+                      (rsr/agent-session--status-of-record record) record))))))
+
+(ert-deftest rsr/agent-sessions-row-band-per-record ()
+  "Done is green, any other attention amber, an error red."
+  (should (eq 'rsr/agent-session-done
+              (rsr/agent-sessions--face-for 'needs-attention '(:state done))))
+  (should (eq 'rsr/agent-session-needs-attention
+              (rsr/agent-sessions--face-for 'needs-attention '(:state blocked :kind question))))
+  (should (eq 'rsr/agent-session-needs-attention
+              (rsr/agent-sessions--face-for 'needs-attention)))
+  (should (eq 'rsr/agent-session-error
+              (rsr/agent-sessions--face-for 'error '(:state error))))
+  (should (eq 'default (rsr/agent-sessions--face-for 'running '(:state working)))))
+
+(ert-deftest rsr/agent-sessions-row-draws-its-record ()
+  "A row shows the record's glyph, band and progress; its message is the tooltip."
+  (cl-letf (((symbol-function 'rsr/agent-sessions--icon) (lambda (&rest _) ""))
+            ((symbol-function 'rsr/agent-sessions--session-state) #'ignore)
+            ((symbol-function 'rsr/agent-orchestration--row-badge) (lambda (_) ""))
+            ((symbol-function 'rsr/agent-workspace--session-key) #'ignore)
+            ((symbol-function 'rsr/agent-sessions--insert-note) #'ignore))
+    (let ((render
+           (lambda (record)
+             (with-temp-buffer
+               (rsr/agent-sessions-mode)
+               (let ((inhibit-read-only t)
+                     (rsr/agent-sessions--row-status nil)
+                     (rsr/agent-sessions--row-buffers nil))
+                 (rsr/agent-sessions--insert-session
+                  (list :id "r" :title "Release"
+                        :session (list :status (rsr/agent-session--status-of-record record)
+                                       :program-status record)))
+                 (goto-char (point-min))
+                 (list (buffer-substring-no-properties (point-min) (line-end-position))
+                       (get-text-property (point) 'font-lock-face)
+                       (rsr/agent-sessions--eldoc)))))))
+      (pcase-let ((`(,text ,face ,echo)
+                   (funcall render '(:state done :msg "Turn finished"))))
+        (should (string-prefix-p "    ✓ Release" text))
+        (should (memq 'rsr/agent-session-done (ensure-list face)))
+        (should (equal "done: Turn finished" echo)))
+      (pcase-let ((`(,text ,_face ,echo)
+                   (funcall render '(:state working :progress 60 :msg "Step 3 of 5"))))
+        (should (equal "    ◑ Release  ▰▰▰▱▱ 60%" text))
+        (should (equal "working 60%: Step 3 of 5" echo)))
+      (pcase-let ((`(,text ,_face ,echo) (funcall render nil)))
+        (should (equal "    ○ Release" text))
+        (should-not echo)))))
+
+(ert-deftest rsr/agent-sessions-kill-picker-draws-the-record ()
+  "The kill picker shows a record's glyph, colored as the dashboard's band."
+  (let* ((item '(:unread 0 :entry (:session (:status needs-attention
+                                   :program-status (:state blocked :kind auth)))))
+         (prefix (nth 1 (rsr/agent-sessions--kill-picker-affix "Title" item nil))))
+    (should (equal "⚷ " (substring-no-properties prefix)))
+    (should (eq 'warning (get-text-property 0 'face prefix)))
+    (should-not (string-match-p "!" (nth 2 (rsr/agent-sessions--kill-picker-affix
+                                            "Title" item nil)))))
+  (let* ((item '(:unread 0 :entry (:session (:status needs-attention
+                                   :program-status (:state done)))))
+         (prefix (nth 1 (rsr/agent-sessions--kill-picker-affix "Title" item nil))))
+    (should (equal "✓ " (substring-no-properties prefix)))
+    (should (eq 'success (get-text-property 0 'face prefix)))))
 
 (ert-deftest rsr/agent-sessions-every-listed-state-has-a-face ()
   (dolist (state rsr/agent-sessions-states)
@@ -1372,6 +1946,59 @@ and reopening or reloading resets the per-handle version."
                   (should (string-match-p "\\[view\\]" heading))
                   (should (string-match-p "!" heading))))))
         (mapc #'kill-buffer (list buf dashboard))))))
+
+(ert-deftest rsr/agent-sessions-status-counts-by-kind ()
+  "Rows count under the sign that says what they want, in a fixed order."
+  (let ((entries
+         (mapcar (lambda (session) (list :session session))
+                 '((:status running :program-status (:state working :progress 40))
+                   (:status running)
+                   (:status needs-attention :program-status (:state done))
+                   (:status error)
+                   (:status needs-attention)
+                   (:status needs-attention :program-status (:state blocked :kind question))
+                   (:status needs-attention :program-status (:state blocked :kind auth))
+                   (:status stopped :program-status (:state idle))
+                   (:status not-running)))))
+    (should (equal (rsr/agent-sessions--status-counts entries)
+                   '(("!" . 1) ("?" . 1) ("⚷" . 1) ("✓" . 1) ("✖" . 1) ("●" . 2))))
+    (should (equal (rsr/agent-sessions--status-counts entries t)
+                   '(("!" . 1) ("?" . 1) ("⚷" . 1) ("✓" . 1) ("✖" . 1))))
+    (should (equal " ✓1 ●2"
+                   (rsr/agent-sessions--format-counts '(("✓" . 1) ("●" . 2)) 'face)))))
+
+(ert-deftest rsr/agent-sessions-heading-and-mode-line-count-by-kind ()
+  "A workspace heading counts its attention rows by kind; the mode line all."
+  (rsr/agent-sessions-test--with-temp-db
+    (let* ((w (rsr/agent-workspace--create "CountWS"))
+           (dashboard (generate-new-buffer " *count-dash*"))
+           (rsr/agent-sessions-icons nil)
+           (entries
+            (seq-map-indexed
+             (lambda (session i)
+               (let ((sid (format "sid-%d" i)))
+                 (rsr/agent-workspace--member-set sid w)
+                 (list :id sid :title sid
+                       :session (append (list :agent-session-id sid) session))))
+             '((:status needs-attention :program-status (:state blocked :kind question))
+               (:status needs-attention :program-status (:state done))
+               (:status running :program-status (:state working))
+               (:status stopped)))))
+      (unwind-protect
+          (with-current-buffer dashboard
+            (rsr/agent-sessions-mode)
+            (cl-letf (((symbol-function 'rsr/agent-sessions--live-entries)
+                       (lambda () entries)))
+              (rsr/agent-sessions--refresh))
+            (let ((heading (car (split-string (buffer-string) "\n" t))))
+              ;; Only the rows that want the user; the `@' label follows.
+              (should (string-prefix-p "CountWS ?1 ✓1  @" heading)))
+            ;; Batch Emacs formats no mode line, so read what it would show.
+            (should (memq 'rsr/agent-sessions--mode-line-counts mode-name))
+            (should (equal " ?1 ✓1 ●1"
+                           (substring-no-properties
+                            rsr/agent-sessions--mode-line-counts))))
+        (kill-buffer dashboard)))))
 
 (ert-deftest rsr/agent-sessions-folder-heading-names-the-shared-worktree ()
   "A row repeats its `@' label only when it differs from its folder's."
@@ -2529,43 +3156,72 @@ The step runs on a schema-1 database without the changeover to 4, which is
 
 (ert-deftest rsr/agent-sessions--reconcile-status-demotes-only-provably-idle ()
   (let* ((buffer (generate-new-buffer " *pi-reconcile-test*"))
-       (session (list :status 'running :agent-type "pi" :buffer buffer)))
+         (session (list :status 'running :agent-type "pi" :buffer buffer))
+         (groups nil))
     (unwind-protect
-        (cl-letf (((symbol-function 'rsr/agent-sessions--tpgid-readable-p)
-                   (lambda (_) t)))
-          ;; Nothing in the foreground: the shell owns the pty, so pi cannot be
-          ;; mid-turn — the killed-mid-turn freeze must read as stopped.
-          (cl-letf (((symbol-function 'rsr/agent-sessions--foreground-command)
-                     (lambda (_) nil)))
-            (let ((reconciled (rsr/agent-sessions--reconcile-status session buffer)))
-              (should (eq 'stopped (plist-get reconciled :status)))
-              ;; Display-time only: the registry plist must survive untouched,
-              ;; the way `rsr/agent-sessions--unread-status' works.
-              (should (eq 'running (plist-get session :status)))))
+        (cl-letf (((symbol-function 'rsr/agent-sessions--foreground-groups)
+                   (lambda (_) groups)))
+          ;; The shell's own group in front: pi cannot be mid-turn — the
+          ;; killed-mid-turn freeze must read as stopped.
+          (setq groups '(100 . 100))
+          (let ((row (rsr/agent-sessions--row-session session buffer)))
+            (should (eq 'stopped (plist-get row :status)))
+            ;; Display-time only: the registry plist must survive untouched.
+            (should (eq 'running (plist-get session :status))))
           ;; pi idling at its own prompt still holds the foreground with its
           ;; TUI — no demotion; the SessionStart mapping covers that case.
-          (cl-letf (((symbol-function 'rsr/agent-sessions--foreground-command)
-                     (lambda (_) "pi")))
-            (should (eq 'running
-                        (plist-get (rsr/agent-sessions--reconcile-status
-                                    session buffer)
-                                   :status)))))
+          (setq groups '(200 . 100))
+          (should (eq 'running
+                      (plist-get (rsr/agent-sessions--row-session session buffer)
+                                 :status))))
       (kill-buffer buffer))))
 
 (ert-deftest rsr/agent-sessions--reconcile-status-needs-tpgid-to-demote ()
-  ;; On a platform whose process-attributes omits tpgid, a nil foreground says
-  ;; "unknown", not "shell in front" — running must survive untouched.
+  ;; On a platform whose process-attributes omits tpgid, nothing says the
+  ;; shell is in front — running must survive untouched.
   (let* ((buffer (generate-new-buffer " *pi-reconcile-tpgid-test*"))
-       (session (list :status 'running :agent-type "pi" :buffer buffer)))
+         (session (list :status 'running :agent-type "pi" :buffer buffer)))
     (unwind-protect
-        (cl-letf (((symbol-function 'rsr/agent-sessions--tpgid-readable-p)
-                   (lambda (_) nil))
-                  ((symbol-function 'rsr/agent-sessions--foreground-command)
-                   (lambda (_) nil)))
-          (should (eq 'running
-                      (plist-get (rsr/agent-sessions--reconcile-status
-                                  session buffer)
-                                 :status))))
+        (dolist (groups '(nil (0 . 100) (-1 . 100) (100 . nil)))
+          (cl-letf (((symbol-function 'rsr/agent-sessions--foreground-groups)
+                     (lambda (_) groups)))
+            (should (eq 'running
+                        (plist-get (rsr/agent-sessions--row-session session buffer)
+                                   :status)))))
+      (kill-buffer buffer))))
+
+(ert-deftest rsr/agent-sessions-foreground-job-ignores-the-name ()
+  "A job whose command line cannot be read still holds the terminal."
+  (with-temp-buffer
+    (setq-local rsr/agent-keel--pid 8100001)
+    (cl-letf (((symbol-function 'process-attributes)
+               (lambda (pid)
+                 (when (eql pid 8100001) '((pgrp . 8100001) (tpgid . 8100002))))))
+      (should-not (rsr/agent-sessions--foreground-command (current-buffer)))
+      (should (eql 8100002 (rsr/agent-sessions--foreground-job (current-buffer))))
+      (should-not (rsr/agent-sessions--shell-in-front-p (current-buffer))))
+    (cl-letf (((symbol-function 'process-attributes)
+               (lambda (pid)
+                 (when (eql pid 8100001) '((pgrp . 8100001) (tpgid . 8100001))))))
+      (should (eq 'shell (rsr/agent-sessions--foreground-job (current-buffer))))
+      (should (rsr/agent-sessions--shell-in-front-p (current-buffer))))))
+
+(ert-deftest rsr/agent-sessions-row-session-unread-mark ()
+  "The `u' mark makes a row needs-attention on a copy; an error outranks it."
+  (let ((buffer (generate-new-buffer " *row-session-mark*")))
+    (unwind-protect
+        (cl-letf (((symbol-function 'rsr/agent-sessions--foreground-groups) #'ignore))
+          (with-current-buffer buffer
+            (setq-local rsr/agent-session--marked-unread t))
+          (let ((stopped (list :status 'stopped :buffer buffer))
+                (failed (list :status 'error :buffer buffer)))
+            (should (eq 'needs-attention
+                        (plist-get (rsr/agent-sessions--row-session stopped buffer)
+                                   :status)))
+            (should (eq 'stopped (plist-get stopped :status)))
+            (should (eq 'error
+                        (plist-get (rsr/agent-sessions--row-session failed buffer)
+                                   :status)))))
       (kill-buffer buffer))))
 
 (ert-deftest rsr/agent-sessions-never-saved-claude-session-is-detected ()

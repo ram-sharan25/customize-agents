@@ -1066,21 +1066,19 @@ for an agent and an `agent-terminal:' link for a shell."
   (let* ((entry (plist-get item :entry))
          (session (plist-get entry :session))
          (status (plist-get session :status))
+         (record (plist-get session :program-status))
          (buf (plist-get session :buffer))
          (current-p (and (buffer-live-p buf) (memq buf on-screen)))
          (folder (plist-get item :folder))
          (agent-type (plist-get session :agent-type))
          (unread (plist-get item :unread))
-         (status-face (pcase status
-                        ('needs-attention 'warning)
-                        ('error 'error)
-                        (_ (rsr/agent-sessions--status-face status))))
+         (status-face (if (rsr/agent-sessions--attention-p status)
+                          (rsr/agent-sessions--attention-face status record)
+                        (rsr/agent-sessions--status-face status)))
          (markers (rsr/agent-sessions--workspace-markers
-                   (list :current current-p
-                         :attention (rsr/agent-sessions--attention-p status)
-                         :unread unread)
+                   (list :current current-p :unread unread)
                    'face))
-         (prefix (propertize (concat (rsr/agent-sessions--status-glyph status) " ")
+         (prefix (propertize (concat (rsr/agent-sessions--status-glyph status record) " ")
                              'face status-face))
          (suffix (concat
                   (when folder
@@ -1093,6 +1091,7 @@ for an agent and an `agent-terminal:' link for a shell."
                   (when (car markers)
                     (propertize (concat "  " (car markers))
                                 'face 'rsr/agent-session-on-screen-glyph))
+                  (rsr/agent-sessions--attention-mark status record)
                   (cdr markers))))
     (list candidate prefix suffix)))
 

@@ -421,6 +421,27 @@ no prompt event; `PreInvocation' (before each model call) marks the turn.")
   (cdr (assq (intern event-name)
              (alist-get (intern agent-type) rsr/agent-session-status-alist))))
 
+(defconst rsr/agent-session-program-status-alist
+  '((working . running)
+    (blocked . needs-attention)
+    (done . needs-attention)
+    (error . error)
+    (idle . stopped))
+  "OSC 7501 record state -> status.
+The other source of a session's status, beside the hooks
+(`rsr/agent-session-status-alist').  A program reports its own state in its
+terminal's output with OSC 7501, and ghostel, which draws every keel pane,
+keeps the reports as records (`ghostel-program-status'); the root record, id
+\"\", is the program's own.  Where a terminal has one it is the status: the
+reports arrive in output order, so no straggler can clobber them.  The record
+also keeps what the status leaves out (the kind of block, done apart from
+blocked, progress, a message), which the row draws.")
+
+(defun rsr/agent-session--status-of-record (record)
+  "The status OSC 7501 RECORD stands for, by `rsr/agent-session-program-status-alist'."
+  (alist-get (plist-get record :state) rsr/agent-session-program-status-alist
+             'stopped))
+
 (defun rsr/agent-sessions--canonical-path (path)
   "Return PATH canonicalized to a directory name for use as a hash-table key."
   (when path
@@ -619,6 +640,25 @@ This prevents fork auto-detection from restoring a relationship removed with
   "Non-nil while this terminal buffer is being ended (`rsr/agent-sessions--end-buffer').
 The owner's report of the kill that caused it must not end it a second time.")
 
+(defvar-local rsr/agent-sessions--records-job nil
+  "The job in front of this terminal when its program last sent a report.
+A process group, `shell' when none was (the report was a dead program's late
+output), or nil when the platform could not say or nothing was noted yet.
+The records that describe a job hold only while it holds the terminal
+\(`rsr/agent-sessions--holding-records').")
+
+(defvar-local rsr/agent-session--turn-reported nil
+  "Non-nil once this terminal's program has reported on the current turn.
+Set by any root OSC 7501 report, cleared by a hook that opens a turn or
+starts a new agent.  While no record holds, it settles the turn
+\(`rsr/agent-sessions--source-status'): the program either said its turn was
+over and the user typed past it, or went away in the middle of it (its job
+left the terminal, the terminal ended).  Either way the row is `stopped', not
+whatever the hooks of that turn said or say late: a `Stop' seen early, a
+`StopFailure', a `PermissionRequest' answered in the program.  Kept on the
+buffer, apart from the hooks' registry entry, whose status mail delivery and
+the log still read.")
+
 (defvar-local rsr/agent-session--marked-unread nil
   "When non-nil, the user marked this session as needing attention (`u').
 Kept on the buffer rather than in `rsr/agent-sessions' so it works for a plain
@@ -730,9 +770,15 @@ It takes the place of the row's first indent column, so nothing shifts."
   "Alist of (LINE-POS . STATUS) for the rows as last rendered, in buffer order.
 Filled by the render path and consumed by `N'/`P'.  It exists because the
 status a row *shows* is not the one in the registry — `rsr/agent-sessions--
-unread-status' overlays the `u' mark onto a copy at display time — so a
+row-session' overlays the `u' mark onto a copy at display time — so a
 navigation command that re-derives status from the registry silently skips
 every manually marked row.  Record what was drawn; don't derive it twice.")
+
+(defvar-local rsr/agent-sessions--mode-line-counts nil
+  "The dashboard's rows counted by kind (` !1 ?1 ✓1 ●2'), for its mode line.
+Set by each render from the rows it drew, so the mode line needs no lookup;
+shown after the mode's name.")
+(put 'rsr/agent-sessions--mode-line-counts 'risky-local-variable t)
 
 (defvar-local rsr/agent-sessions--row-buffers nil
   "Alist of (LINE-POS . BUFFER) for the session rows as last rendered.
@@ -757,7 +803,7 @@ KIND is a line kind, or an agent type string for a session row (`agent' for an
 agent not listed); FACE colors the icon.")
 
 (defconst rsr/agent-sessions--highlight-faces
-  '(rsr/agent-session-needs-attention rsr/agent-session-error
+  '(rsr/agent-session-needs-attention rsr/agent-session-done rsr/agent-session-error
     rsr/agent-session-file-unvisited rsr/agent-session-link-unvisited)
   "Line faces that must keep their color over the parts' own faces.")
 
