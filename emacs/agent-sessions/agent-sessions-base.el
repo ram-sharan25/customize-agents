@@ -442,6 +442,14 @@ blocked, progress, a message), which the row draws.")
   (alist-get (plist-get record :state) rsr/agent-session-program-status-alist
              'stopped))
 
+(defun rsr/agent-session--status-of (session record)
+  "The status SESSION takes from its source, before display-time changes.
+RECORD is the root OSC 7501 record of its terminal, or nil: with one the
+record's status, else the hooks' `:status'."
+  (if record
+      (rsr/agent-session--status-of-record record)
+    (plist-get session :status)))
+
 (defun rsr/agent-sessions--canonical-path (path)
   "Return PATH canonicalized to a directory name for use as a hash-table key."
   (when path

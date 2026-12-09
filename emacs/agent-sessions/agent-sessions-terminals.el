@@ -438,8 +438,10 @@ All of it is display-time only: the registry entry is never changed, or the
 mark and the demotion would leak into the status a later hook event inherits."
   (let* ((records (rsr/agent-sessions--program-records buf))
          (record (cdr (assoc "" records)))
+         ;; A record `--program-records' kept is current; only the hooks'
+         ;; status can be stale, so only it is reconciled.
          (status (if record
-                     (rsr/agent-session--status-of-record record)
+                     (rsr/agent-session--status-of session record)
                    (rsr/agent-sessions--reconcile-status
                     (plist-get session :status) buf)))
          (marked (and (buffer-live-p buf)

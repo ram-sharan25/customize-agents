@@ -667,6 +667,96 @@ No program is in front unless BODY rebinds `--foreground-command'."
         (rsr/agent-sessions--program-status-changed "a" '(:state blocked) nil)
         (should (= calls 4))))))
 
+;; One terminal, a fake alert and a way to change its root record as ghostel
+;; does; the hooks run for real against a scratch database.
+(defmacro rsr/agent-sessions-test--with-alerts (&rest body)
+  "Run BODY with TERM a tracked terminal, ALERTS its alert count, and
+\(set-record RECORD) replacing its root OSC 7501 record as ghostel would."
+  (declare (indent 0) (debug t))
+  `(rsr/agent-sessions-test--with-temp-db
+     (let* ((directory (make-temp-file "agent-alert-" t))
+            (term (generate-new-buffer " *agent-alert*"))
+            (rsr/agent-session-id->buffer (make-hash-table :test 'equal))
+            (rsr/agent-sessions (make-hash-table :test 'equal))
+            (rsr/agent-sessions--last-focused-buffer nil)
+            (rsr/agent-session-notify-on-attention t)
+            (alerts nil))
+       (unwind-protect
+           (cl-letf (((symbol-function 'rsr/agent-sessions--foreground-command)
+                      (lambda (_) "claude"))
+                     ((symbol-function 'rsr/agent-session--repo-info)
+                      (lambda (_) (list :repo "repo" :repo-root directory
+                                        :worktree-path directory)))
+                     ((symbol-function 'rsr/agent-sessions--detect-parent) #'ignore)
+                     ((symbol-function 'rsr/agent-sessions--log-update) #'ignore)
+                     ((symbol-function 'rsr/agent-orchestration--hydrate) #'ignore)
+                     ((symbol-function 'rsr/agent-orchestration-deliver) #'ignore)
+                     ((symbol-function 'rsr/agent-sessions--schedule-hook-refresh)
+                      #'ignore)
+                     ((symbol-function 'rsr/agent-workspace--alerts-p) (lambda (_) t))
+                     ((symbol-function 'rsr/agent-session--notify-attention)
+                      (lambda (_buf agent _info status) (push (cons agent status) alerts))))
+             (with-current-buffer term
+               (setq-local rsr/agent-session-id "term")
+               (setq-local ghostel-program-status nil)
+               (setq default-directory (file-name-as-directory directory)))
+             (puthash "term" term rsr/agent-session-id->buffer)
+             (cl-flet ((set-record (record)
+                         (with-current-buffer term
+                           (let ((old (cdr (assoc "" ghostel-program-status))))
+                             (setq-local ghostel-program-status
+                                         (and record (list (cons "" record))))
+                             (rsr/agent-sessions--program-status-changed
+                              "" old record)))))
+               ,@body))
+         (kill-buffer term)
+         (delete-directory directory t)))))
+
+(ert-deftest rsr/agent-sessions-attention-alerts-once-from-either-source ()
+  "A turn both sources report alerts once, on the record's move into attention."
+  (rsr/agent-sessions-test--with-alerts
+    (rsr/agent-hook-test--notify-event "term" "UserPromptSubmit" "sid" directory)
+    (set-record '(:state working))
+    ;; The hooks' Stop lands first: the row still shows the record's working.
+    (rsr/agent-hook-test--notify-event "term" "Stop" "sid" directory)
+    (should (null alerts))
+    (set-record '(:state done))
+    (should (equal alerts '(("claude" . needs-attention))))
+    (rsr/agent-hook-test--notify-event "term" "Stop" "sid" directory)
+    (set-record '(:state blocked :kind permission))
+    (should (= 1 (length alerts)))
+    ;; Typing drops the record; the hooks, seen, take the status back quietly.
+    (rsr/agent-session--clear-attention term)
+    (set-record nil)
+    (should (= 1 (length alerts)))
+    ;; Without a record the hooks alert as before.
+    (rsr/agent-hook-test--notify-event "term" "UserPromptSubmit" "sid" directory)
+    (rsr/agent-hook-test--notify-event "term" "StopFailure" "sid" directory)
+    (should (equal (car alerts) '("claude" . error)))
+    (should (= 2 (length alerts)))))
+
+(ert-deftest rsr/agent-sessions-record-alerts-for-unhooked-terminal ()
+  "A terminal no hook reports for alerts from its record alone."
+  (rsr/agent-sessions-test--with-alerts
+    (set-record '(:state working))
+    (set-record '(:state blocked :kind question))
+    (should (equal alerts '(("claude" . needs-attention))))))
+
+(ert-deftest rsr/agent-sessions-replayed-record-does-not-alert ()
+  "Records a keel replay writes again redraw the row but alert nothing."
+  (let ((redraws 0))
+    (rsr/agent-sessions-test--with-alerts
+      (cl-letf (((symbol-function 'rsr/agent-sessions--schedule-hook-refresh)
+                 (lambda () (cl-incf redraws))))
+        (with-current-buffer term (setq-local rsr/agent-keel--replaying t))
+        (set-record '(:state done))
+        (should (null alerts))
+        (should (= 1 redraws))
+        (with-current-buffer term (setq-local rsr/agent-keel--replaying nil))
+        (set-record nil)
+        (set-record '(:state error))
+        (should (equal alerts '(("claude" . error))))))))
+
 (ert-deftest rsr/agent-sessions-row-parts-custom-part ()
   "A custom function added to `rsr/agent-sessions-row-parts' appears in the row."
   (with-temp-buffer

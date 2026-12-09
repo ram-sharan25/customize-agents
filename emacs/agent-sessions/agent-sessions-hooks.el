@@ -46,14 +46,27 @@ delay after its first pending event."
 On `ghostel-program-status-functions', which ghostel runs with the terminal
 current; OLD is nil for a new record and NEW for a removed one.  The status
 source beside `rsr/agent-hook-notify': a change to the root record (\"\") can
-change the row, so it redraws; a child appearing or going changes the row's
+change the row's status, so it alerts on the transition into attention
+\(`rsr/agent-sessions--alert-on-attention'; a removed record hands the status
+back to the hooks) and redraws; a child appearing or going changes the row's
 subagent count, so it redraws too, but a child's own changes show nowhere.
-The redraw is the coalesced one hook events use.  A terminal the dashboard
-does not track is left alone."
-  (when (and rsr/agent-session-id
-             (or (string-empty-p id)
-                 (not (eq (null old) (null new)))))
-    (rsr/agent-sessions--schedule-hook-refresh)))
+The redraw is the coalesced one hook events use.  Records a keel replay
+writes again, or ghostel sets quietly, are old news and alert nothing.  A
+terminal the dashboard does not track is left alone."
+  (when rsr/agent-session-id
+    (cond
+     ((string-empty-p id)
+      (unless (or rsr/agent-keel--replaying
+                  (bound-and-true-p ghostel-status-inhibit-notify))
+        ;; The registry entry, nil before any hook: only its `:status' is read.
+        (let ((session (gethash rsr/agent-session-id rsr/agent-sessions)))
+          (rsr/agent-sessions--alert-on-attention
+           (current-buffer)
+           (rsr/agent-session--status-of session old)
+           (rsr/agent-session--status-of session new))))
+      (rsr/agent-sessions--schedule-hook-refresh))
+     ((not (eq (null old) (null new)))
+      (rsr/agent-sessions--schedule-hook-refresh)))))
 
 (with-eval-after-load 'ghostel-status
   (add-hook 'ghostel-program-status-functions
@@ -150,6 +163,28 @@ the body names the agent type, state, and its terminal title (task summary)."
              (if (eq status 'error) "error" "needs attention")
              title)
      buf)))
+
+(defun rsr/agent-sessions--alert-on-attention (buf before after)
+  "Alert that BUF's session needs attention, when its status went BEFORE -> AFTER.
+Only the transition *into* an attention status alerts, so a session that stays
+waiting isn't re-announced on every later event.  Both sources of a row's
+status call this with the status the row takes from its source before and
+after their change (`rsr/agent-session--status-of'): `rsr/agent-hook-notify'
+and `rsr/agent-sessions--program-status-changed'.  Where a terminal has a
+record, a hook event leaves that status as it was, so a turn both report
+alerts once.  Gated by `rsr/agent-session-notify-on-attention' and the working
+view (`rsr/agent-workspace--alerts-p')."
+  (when (and rsr/agent-session-notify-on-attention
+             (rsr/agent-sessions--attention-p after)
+             (not (rsr/agent-sessions--attention-p before)))
+    (let ((session (rsr/agent-sessions--session-for-id
+                    (buffer-local-value 'rsr/agent-session-id buf))))
+      (when (and session
+                 (rsr/agent-workspace--alerts-p
+                  (rsr/agent-workspace--session-key session)))
+        (rsr/agent-session--notify-attention
+         buf (plist-get session :agent-type)
+         (rsr/agent-sessions--buffer-repo-info buf) after)))))
 
 (defun rsr/agent-sessions--taken-over-p (existing agent-type buf)
   "Non-nil when a new AGENT-TYPE session has replaced EXISTING in terminal BUF.
@@ -384,15 +419,14 @@ to the terminal that actually owns the event."
         ;; must be what the last hook said, not the last sync.
         (when (rsr/agent-keel-pane-p buf)
           (ignore-errors (rsr/agent-keel--record buf)))
-        ;; Notify only on the transition *into* an attention state, so a
-        ;; session that stays waiting isn't re-announced on every later event.
-        (when (and rsr/agent-session-notify-on-attention
-                   (rsr/agent-sessions--attention-p status)
-                   (not (rsr/agent-sessions--attention-p
-                         (and existing (plist-get existing :status))))
-                   (rsr/agent-workspace--alerts-p
-                    (rsr/agent-workspace--session-key (gethash session-id rsr/agent-sessions))))
-          (rsr/agent-session--notify-attention buf agent-type info status))
+        ;; The row's status moves with this event only when the hooks are its
+        ;; source; with a record in the terminal it is the record's either way.
+        (let ((record (cdr (assoc "" (rsr/agent-sessions--program-records buf)))))
+          (rsr/agent-sessions--alert-on-attention
+           buf
+           (rsr/agent-session--status-of existing record)
+           (rsr/agent-session--status-of (gethash session-id rsr/agent-sessions)
+                                         record)))
         ;; This event is where a session's durable identity becomes known, so
         ;; it is also where mail stored for it under that identity — by a
         ;; previous Emacs, or before this terminal had an agent id — is picked
