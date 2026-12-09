@@ -16,9 +16,21 @@
 (declare-function rsr/agent-workspace--session-key "agent-workspace")
 (defvar rsr/agent-workspace--replacing nil)
 
+(defun rsr/agent-sessions--take-status-alerts (buf)
+  "Make the dashboard the one that alerts on the program status in BUF.
+ghostel alerts by itself when a record enters blocked, done or error
+\(`ghostel-status-notify'); in a terminal the dashboard tracks that is a
+second alert for the change the dashboard already alerts on, and one that
+ignores the working view.  `ghostel-status-inhibit-notify', made local, turns
+off just that alert: other terminals, and the OSC 9 and 777 notifications of
+this one, are left as they are."
+  (with-current-buffer buf
+    (setq-local ghostel-status-inhibit-notify t)))
+
 (defun rsr/agent-sessions--register-native-terminal (buf id)
   "Give the native backend's new BUF its terminal ID and membership."
   (puthash id buf rsr/agent-session-id->buffer)
+  (rsr/agent-sessions--take-status-alerts buf)
   (with-current-buffer buf
     (setq-local rsr/agent-session-id id)
     (setq-local rsr/agent-session--created-at (current-time))
@@ -779,6 +791,12 @@ conversation is live again, named but not addressable when it is not."
           ((derived-mode-p 'eat-mode) 'eat)
           ((derived-mode-p 'ghostel-mode) 'ghostel)
           (t rsr/agent-sessions-terminal))))
+
+;; Terminals tracked before this was loaded (a reload into a running Emacs).
+(maphash (lambda (_id buf)
+           (when (buffer-live-p buf)
+             (rsr/agent-sessions--take-status-alerts buf)))
+         rsr/agent-session-id->buffer)
 
 (provide 'agent-sessions-terminals)
 

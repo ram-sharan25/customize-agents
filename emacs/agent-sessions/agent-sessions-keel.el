@@ -29,6 +29,7 @@
 (declare-function rsr/agent-sessions--refresh-if-visible "agent-sessions-base")
 (declare-function rsr/agent-sessions--terminal-environment "agent-sessions-base")
 (declare-function rsr/agent-sessions--log-open "agent-sessions-db")
+(declare-function rsr/agent-sessions--take-status-alerts "agent-sessions-terminals")
 (declare-function rsr/agent-sessions--db "agent-sessions-db")
 (declare-function rsr/agent-session--cleanup "agent-sessions-terminals")
 (declare-function rsr/agent-sessions--log-update "agent-sessions-db")
@@ -764,6 +765,7 @@ CONTEXT is (SOCKET DB-FILE DB) from `rsr/agent-keel--adopt-later'."
   "Make pane BUF the dashboard's terminal ID, also known as PREVIOUS-ID.
 What was kept under PREVIOUS-ID (a member row, attachments) moves to the
 pane's durable key; a pane's is its owner's id, which a reattach keeps."
+  (rsr/agent-sessions--take-status-alerts buf)
   (with-current-buffer buf
     (setq-local rsr/agent-session-id id)
     (setq-local rsr/agent-session--created-at (current-time))

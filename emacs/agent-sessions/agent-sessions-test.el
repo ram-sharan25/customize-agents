@@ -876,6 +876,50 @@ itself and (type) the user typing into the terminal, which acknowledges."
     (set-record '(:state blocked :kind question))
     (should (equal alerts '(("claude" . needs-attention))))))
 
+(ert-deftest rsr/agent-sessions-one-alert-owner-in-a-tracked-terminal ()
+  "In a tracked ghostel terminal only the dashboard alerts on a report; an
+untracked one keeps ghostel's own alert."
+  (skip-unless (require 'ghostel nil t))
+  (let ((ghostel-spinner-type nil))
+    (rsr/agent-sessions-test--with-alerts
+      (let ((native 0)
+            (other (generate-new-buffer " *untracked*")))
+        (unwind-protect
+            (progn
+              (dolist (buf (list term other))
+                (with-current-buffer buf
+                  (setq-local ghostel-notification-functions
+                              (list (lambda (&rest _) (cl-incf native))))))
+              (rsr/agent-sessions--take-status-alerts term)
+              (with-current-buffer term
+                (ghostel--osc-program-status "done" "" nil nil "pi" nil nil))
+              (sleep-for 0.1)
+              (should (= 0 native))
+              (should (= 1 (length alerts)))
+              (with-current-buffer other
+                (ghostel--osc-program-status "done" "" nil nil "pi" nil nil))
+              (sleep-for 0.1)
+              (should (= 1 native))
+              (should (= 1 (length alerts))))
+          (kill-buffer other))))))
+
+(ert-deftest rsr/agent-sessions-registering-takes-status-alerts ()
+  "Both ways a terminal becomes tracked, native and keel, take its alerts."
+  (let ((rsr/agent-session-id->buffer (make-hash-table :test 'equal))
+        (taken nil))
+    (cl-letf (((symbol-function 'rsr/agent-sessions--take-status-alerts)
+               (lambda (buf) (push buf taken)))
+              ((symbol-function 'rsr/agent-sessions--log-open) #'ignore)
+              ((symbol-function 'rsr/agent-workspace--register-terminal) #'ignore)
+              ((symbol-function 'rsr/agent-sessions--refresh-if-visible) #'ignore)
+              ((symbol-function 'rsr/agent-keel-group-of) #'ignore))
+      (with-temp-buffer
+        (rsr/agent-sessions--register-native-terminal (current-buffer) "n-1")
+        (should (equal taken (list (current-buffer)))))
+      (with-temp-buffer
+        (rsr/agent-keel--register (current-buffer) "k-1")
+        (should (eq (car taken) (current-buffer)))))))
+
 (ert-deftest rsr/agent-sessions-replayed-record-does-not-alert ()
   "A report in replayed output is applied but alerts nothing, though ghostel
 applies it from a timer after the replay's end; live output then alerts."
