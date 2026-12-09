@@ -525,43 +525,147 @@ events that followed left it there for the rest of the turn."
              nil "\n" 'default)))
       (should (equal-including-properties rendered expected)))))
 
-(ert-deftest rsr/agent-sessions-child-status-row-part ()
-  "Only child records in the live row buffer contribute to the badge."
-  (with-temp-buffer
-    (let* ((buf (current-buffer))
-           (entry (list :session (list :buffer buf :agent-type 'claude))))
-      (setq-local ghostel-program-status '(("" :state working :app "claude-code")))
-      (should-not (rsr/agent-sessions--row-part-children entry nil))
-      (setq-local ghostel-program-status
-                  '(("" :state working) ("a" :state working) ("b/c" :state blocked)))
-      (should (equal (rsr/agent-sessions--row-part-children entry nil) "  ↳2"))
-      (should (string-match-p "↳2" (rsr/agent-sessions--render-row-parts entry nil)))
-      (setq-local ghostel-program-status nil)
-      (should-not (rsr/agent-sessions--row-part-children entry nil)))))
+;;;; OSC 7501 records as a status source
 
-(ert-deftest rsr/agent-sessions-child-status-hook-installed ()
-  "Ghostel reports reach the dashboard's coalescing handler."
+(defmacro rsr/agent-sessions-test--with-records (records &rest body)
+  "Run BODY with BUF a terminal buffer holding the OSC 7501 RECORDS.
+No program is in front unless BODY rebinds `--foreground-command'."
+  (declare (indent 1) (debug t))
+  `(let ((buf (generate-new-buffer " *records*")))
+     (unwind-protect
+         (cl-letf (((symbol-function 'rsr/agent-sessions--tpgid-readable-p)
+                    (lambda (_) t))
+                   ((symbol-function 'rsr/agent-sessions--foreground-command)
+                    (lambda (_) "claude")))
+           (with-current-buffer buf
+             (setq-local ghostel-program-status ,records))
+           ,@body)
+       (kill-buffer buf))))
+
+(ert-deftest rsr/agent-sessions-record-states-map-to-statuses ()
+  "Each OSC 7501 state is one of the dashboard's statuses."
+  (dolist (case '((working . running) (blocked . needs-attention)
+                  (done . needs-attention) (error . error) (idle . stopped)))
+    (should (eq (cdr case)
+                (rsr/agent-session--status-of-record (list :state (car case)))))))
+
+(ert-deftest rsr/agent-sessions-record-wins-over-hooks ()
+  "With a root record the row's status is the record's; without, the hooks'."
+  (rsr/agent-sessions-test--with-records '(("" :state done :app "claude-code"))
+    (let* ((session (list :status 'running :buffer buf))
+           (row (rsr/agent-sessions--row-session session buf)))
+      (should (eq 'needs-attention (plist-get row :status)))
+      (should (eq 'done (plist-get (plist-get row :program-status) :state)))
+      ;; The registry entry stays the hooks' record.
+      (should (eq 'running (plist-get session :status)))
+      (should-not (plist-get session :program-status)))
+    (with-current-buffer buf
+      (setq-local ghostel-program-status '(("" :state working))))
+    (should (eq 'running
+                (plist-get (rsr/agent-sessions--row-session
+                            (list :status 'needs-attention :buffer buf) buf)
+                           :status)))
+    (with-current-buffer buf (setq-local ghostel-program-status nil))
+    (let ((row (rsr/agent-sessions--row-session
+                (list :status 'needs-attention :buffer buf) buf)))
+      (should (eq 'needs-attention (plist-get row :status)))
+      (should-not (plist-get row :program-status)))))
+
+(ert-deftest rsr/agent-sessions-record-gives-unhooked-terminal-a-status ()
+  "A terminal no hook has reported for takes its status from its record."
+  (let ((rsr/agent-sessions (make-hash-table :test 'equal))
+        (rsr/agent-session-id->buffer (make-hash-table :test 'equal))
+        (buf (generate-new-buffer " *unhooked*")))
+    (unwind-protect
+        (cl-letf (((symbol-function 'rsr/agent-sessions--foreground-command)
+                   (lambda (_) "pi"))
+                  ((symbol-function 'rsr/agent-sessions--buffer-repo-info)
+                   (lambda (_) nil))
+                  ((symbol-function 'rsr/agent-keel-lost-entries) #'ignore))
+          (with-current-buffer buf
+            (setq-local rsr/agent-session-id "t-osc")
+            (setq-local ghostel-program-status '(("" :state blocked :kind question))))
+          (puthash "t-osc" buf rsr/agent-session-id->buffer)
+          (let ((session (plist-get (car (rsr/agent-sessions--live-entries)) :session)))
+            (should (eq 'needs-attention (plist-get session :status)))
+            (should (eq 'question (plist-get (plist-get session :program-status) :kind)))))
+      (kill-buffer buf))))
+
+(ert-deftest rsr/agent-sessions-stale-running-record-falls-back-to-hooks ()
+  "With the shell in front, `working' and `blocked' records no longer hold."
+  (rsr/agent-sessions-test--with-records '(("" :state working) ("a" :state blocked))
+    (cl-letf (((symbol-function 'rsr/agent-sessions--foreground-command)
+               (lambda (_) nil)))
+      (let ((row (rsr/agent-sessions--row-session (list :status 'running) buf)))
+        ;; Killed mid-turn: no record, and the hooks' running is demoted too.
+        (should (eq 'stopped (plist-get row :status)))
+        (should-not (plist-get row :program-status))
+        (should (= 0 (plist-get row :subagents))))
+      ;; `done' outlives its program by design.
+      (with-current-buffer buf
+        (setq-local ghostel-program-status '(("" :state done))))
+      (should (eq 'needs-attention
+                  (plist-get (rsr/agent-sessions--row-session
+                              (list :status 'stopped) buf)
+                             :status))))))
+
+(ert-deftest rsr/agent-sessions-unread-mark-drops-the-record ()
+  "The `u' mark outranks a record that does not already claim attention."
+  (rsr/agent-sessions-test--with-records '(("" :state working :progress 40))
+    (with-current-buffer buf (setq-local rsr/agent-session--marked-unread t))
+    (let ((row (rsr/agent-sessions--row-session (list :status 'running) buf)))
+      (should (eq 'needs-attention (plist-get row :status)))
+      (should-not (plist-get row :program-status)))
+    (with-current-buffer buf
+      (setq-local ghostel-program-status '(("" :state blocked :kind auth))))
+    (should (eq 'auth (plist-get (plist-get (rsr/agent-sessions--row-session
+                                             (list :status 'running) buf)
+                                            :program-status)
+                                 :kind)))))
+
+(ert-deftest rsr/agent-sessions-subagent-count ()
+  "Child records count in any state; the row part reads the row session."
+  (rsr/agent-sessions-test--with-records '(("" :state working :app "claude-code"))
+    (let ((count (lambda ()
+                   (plist-get (rsr/agent-sessions--row-session
+                               (list :status 'running :agent-type "claude") buf)
+                              :subagents))))
+      (should (= 0 (funcall count)))
+      (with-current-buffer buf
+        (setq-local ghostel-program-status
+                    '(("" :state working) ("a" :state working) ("b/c" :state done))))
+      (should (= 2 (funcall count)))
+      (let ((entry (list :session (rsr/agent-sessions--row-session
+                                   (list :status 'running) buf))))
+        (should (equal "  ↳2" (rsr/agent-sessions--row-part-subagents entry nil)))
+        (should (string-match-p "↳2" (rsr/agent-sessions--render-row-parts entry nil))))
+      (should-not (rsr/agent-sessions--row-part-subagents
+                   (list :session (list :subagents 0)) nil)))))
+
+(ert-deftest rsr/agent-sessions-program-status-hook-installed ()
+  "ghostel's record changes reach the dashboard's handler."
   (skip-unless (require 'ghostel-status nil t))
   (should (memq #'rsr/agent-sessions--program-status-changed
-                ghostel-program-status-functions))
-  (let ((calls 0)
-        (ghostel-program-status-functions
-         '(rsr/agent-sessions--program-status-changed)))
-    (cl-letf (((symbol-function 'rsr/agent-sessions--schedule-hook-refresh)
-               (lambda () (setq calls (1+ calls)))))
-      (run-hook-with-args 'ghostel-program-status-functions "child" nil '(:state working))
-      (should (= calls 1)))))
+                ghostel-program-status-functions)))
 
-(ert-deftest rsr/agent-sessions-child-status-refresh ()
-  "Only a child appearing or disappearing schedules a coalesced redraw."
+(ert-deftest rsr/agent-sessions-program-status-redraws ()
+  "Root changes and a child coming or going schedule the coalesced redraw."
   (let ((calls 0))
     (cl-letf (((symbol-function 'rsr/agent-sessions--schedule-hook-refresh)
                (lambda () (setq calls (1+ calls)))))
-      (rsr/agent-sessions--program-status-changed "" nil '(:state working))
-      (rsr/agent-sessions--program-status-changed "a" nil '(:state working))
-      (rsr/agent-sessions--program-status-changed "a" '(:state working) '(:state blocked))
-      (rsr/agent-sessions--program-status-changed "a" '(:state blocked) nil)
-      (should (= calls 2)))))
+      (with-temp-buffer
+        ;; Not a dashboard terminal: nothing.
+        (rsr/agent-sessions--program-status-changed "" nil '(:state working))
+        (should (= calls 0))
+        (setq-local rsr/agent-session-id "t-redraw")
+        (rsr/agent-sessions--program-status-changed "" nil '(:state working))
+        (rsr/agent-sessions--program-status-changed
+         "" '(:state working) '(:state working :progress 30))
+        (should (= calls 2))
+        (rsr/agent-sessions--program-status-changed "a" nil '(:state working))
+        (rsr/agent-sessions--program-status-changed "a" '(:state working) '(:state blocked))
+        (rsr/agent-sessions--program-status-changed "a" '(:state blocked) nil)
+        (should (= calls 4))))))
 
 (ert-deftest rsr/agent-sessions-row-parts-custom-part ()
   "A custom function added to `rsr/agent-sessions-row-parts' appears in the row."

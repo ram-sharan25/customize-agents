@@ -343,17 +343,11 @@ The agent goes last: the title is what tells rows apart."
             (propertize (format "%s" agent)
                         'font-lock-face 'rsr/agent-session-agent))))
 
-(defun rsr/agent-sessions--row-part-children (entry _ctx)
-  "Count the child program status records in ENTRY's live pane."
-  (let ((buf (plist-get (plist-get entry :session) :buffer)))
-    (when (and (buffer-live-p buf)
-               (buffer-local-boundp 'ghostel-program-status buf))
-      (let ((count (cl-count-if
-                    (lambda (record)
-                      (and (stringp (car record))
-                           (not (string-empty-p (car record)))))
-                    (buffer-local-value 'ghostel-program-status buf))))
-        (when (> count 0) (format "  ↳%d" count))))))
+(defun rsr/agent-sessions--row-part-subagents (entry _ctx)
+  "`↳N' for the N child records (subagents) of ENTRY's program, or nil.
+The count is the row session's `:subagents' (`rsr/agent-sessions--row-session')."
+  (let ((count (plist-get (plist-get entry :session) :subagents)))
+    (when (and count (> count 0)) (format "  ↳%d" count))))
 
 (defcustom rsr/agent-sessions-row-parts
   '(rsr/agent-sessions--row-part-title
@@ -364,7 +358,7 @@ The agent goes last: the title is what tells rows apart."
     rsr/agent-sessions--row-part-branch
     rsr/agent-sessions--row-part-path
     rsr/agent-sessions--row-part-agent
-    rsr/agent-sessions--row-part-children)
+    rsr/agent-sessions--row-part-subagents)
   "Ordered list of functions that build the body of a dashboard session row.
 Each function is called with (ENTRY CONTEXT), where ENTRY is the session
 entry plist and CONTEXT is a plist (including `:suppress-parent-note'), and

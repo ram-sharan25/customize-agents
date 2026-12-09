@@ -42,10 +42,17 @@ delay after its first pending event."
             (run-at-time delay nil #'rsr/agent-sessions--flush-hook-refresh)))))
 
 (defun rsr/agent-sessions--program-status-changed (id old new)
-  "Schedule a redraw when child record ID appears or disappears.
-OLD and NEW are the record plists before and after the change."
-  (when (and (stringp id) (not (string-empty-p id))
-             (not (eq (null old) (null new))))
+  "React to OSC 7501 record ID of the current terminal changing from OLD to NEW.
+On `ghostel-program-status-functions', which ghostel runs with the terminal
+current; OLD is nil for a new record and NEW for a removed one.  The status
+source beside `rsr/agent-hook-notify': a change to the root record (\"\") can
+change the row, so it redraws; a child appearing or going changes the row's
+subagent count, so it redraws too, but a child's own changes show nowhere.
+The redraw is the coalesced one hook events use.  A terminal the dashboard
+does not track is left alone."
+  (when (and rsr/agent-session-id
+             (or (string-empty-p id)
+                 (not (eq (null old) (null new)))))
     (rsr/agent-sessions--schedule-hook-refresh)))
 
 (with-eval-after-load 'ghostel-status

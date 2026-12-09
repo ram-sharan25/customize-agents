@@ -421,6 +421,27 @@ no prompt event; `PreInvocation' (before each model call) marks the turn.")
   (cdr (assq (intern event-name)
              (alist-get (intern agent-type) rsr/agent-session-status-alist))))
 
+(defconst rsr/agent-session-program-status-alist
+  '((working . running)
+    (blocked . needs-attention)
+    (done . needs-attention)
+    (error . error)
+    (idle . stopped))
+  "OSC 7501 record state -> status.
+The other source of a session's status, beside the hooks
+(`rsr/agent-session-status-alist').  A program reports its own state in its
+terminal's output with OSC 7501, and ghostel, which draws every keel pane,
+keeps the reports as records (`ghostel-program-status'); the root record, id
+\"\", is the program's own.  Where a terminal has one it is the status: the
+reports arrive in output order, so no straggler can clobber them.  The record
+also keeps what the status leaves out (the kind of block, done apart from
+blocked, progress, a message), which the row draws.")
+
+(defun rsr/agent-session--status-of-record (record)
+  "The status OSC 7501 RECORD stands for, by `rsr/agent-session-program-status-alist'."
+  (alist-get (plist-get record :state) rsr/agent-session-program-status-alist
+             'stopped))
+
 (defun rsr/agent-sessions--canonical-path (path)
   "Return PATH canonicalized to a directory name for use as a hash-table key."
   (when path
