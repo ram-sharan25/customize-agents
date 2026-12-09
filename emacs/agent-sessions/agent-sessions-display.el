@@ -500,6 +500,9 @@ folders and workspace names; `W' toggles working-view membership."
   ;; Cut long titles at the window edge rather than wrapping them: the
   ;; dashboard is meant to fit a narrow side window, one line per row.
   (setq-local truncate-lines t)
+  ;; The rows counted by kind follow the name, as `emacs-lisp-mode' adds its
+  ;; binding: mode lines that show only the mode's name still show them.
+  (setq mode-name '("Agent-Sessions" rsr/agent-sessions--mode-line-counts))
   (add-hook 'eldoc-documentation-functions #'rsr/agent-sessions--eldoc nil t)
   (add-hook 'post-command-hook
             #'rsr/agent-sessions--sync-default-directory nil t)

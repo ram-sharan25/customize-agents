@@ -763,6 +763,12 @@ row-session' overlays the `u' mark onto a copy at display time — so a
 navigation command that re-derives status from the registry silently skips
 every manually marked row.  Record what was drawn; don't derive it twice.")
 
+(defvar-local rsr/agent-sessions--mode-line-counts nil
+  "The dashboard's rows counted by kind (` !1 ?1 ✓1 ●2'), for its mode line.
+Set by each render from the rows it drew, so the mode line needs no lookup;
+shown after the mode's name.")
+(put 'rsr/agent-sessions--mode-line-counts 'risky-local-variable t)
+
 (defvar-local rsr/agent-sessions--row-buffers nil
   "Alist of (LINE-POS . BUFFER) for the session rows as last rendered.
 Filled beside `rsr/agent-sessions--row-status', for the same reason: the

@@ -201,8 +201,7 @@ The characters survive property-free lookup without adding searchable digits."
          (record (plist-get session :program-status))
          (current (memq (plist-get session :buffer) buffers))
          (markers (rsr/agent-sessions--workspace-markers
-                   (list :current current :attention (rsr/agent-sessions--attention-p status)
-                         :unread (plist-get item :unread)) 'face))
+                   (list :current current :unread (plist-get item :unread)) 'face))
          (face (rsr/agent-sessions--face-for status record))
          (row-face (if (eq face 'default) (and current 'rsr/agent-session-on-screen) face))
          (icon (rsr/agent-sessions--icon (or agent 'terminal) nil 'face))

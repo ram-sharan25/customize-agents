@@ -2566,7 +2566,9 @@
           (should (string-match-p "●" (nth 2 shell-row)))
           (should (equal (get-text-property 0 'face (car agent-row)) 'rsr/agent-session-needs-attention))
           (should (string-match-p "● P " (nth 1 agent-row)))
-          (should (string-match-p "pi.*!.*✉1" (nth 2 agent-row)))
+          ;; The glyph says the row wants attention; no marker repeats it.
+          (should (string-match-p "pi.*✉1" (nth 2 agent-row)))
+          (should-not (string-match-p "!" (nth 2 agent-row)))
           (should (string-match-p "◌ A " (nth 1 lost-row)))
           (should (string-match-p "stopped" (nth 2 lost-row)))
           (should (get-text-property (length "Twin") 'invisible (car agent-row))))

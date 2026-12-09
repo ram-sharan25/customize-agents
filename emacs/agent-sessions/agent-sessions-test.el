@@ -1660,6 +1660,59 @@ and reopening or reloading resets the per-handle version."
                   (should (string-match-p "!" heading))))))
         (mapc #'kill-buffer (list buf dashboard))))))
 
+(ert-deftest rsr/agent-sessions-status-counts-by-kind ()
+  "Rows count under the sign that says what they want, in a fixed order."
+  (let ((entries
+         (mapcar (lambda (session) (list :session session))
+                 '((:status running :program-status (:state working :progress 40))
+                   (:status running)
+                   (:status needs-attention :program-status (:state done))
+                   (:status error)
+                   (:status needs-attention)
+                   (:status needs-attention :program-status (:state blocked :kind question))
+                   (:status needs-attention :program-status (:state blocked :kind auth))
+                   (:status stopped :program-status (:state idle))
+                   (:status not-running)))))
+    (should (equal (rsr/agent-sessions--status-counts entries)
+                   '(("!" . 1) ("?" . 1) ("⚷" . 1) ("✓" . 1) ("✖" . 1) ("●" . 2))))
+    (should (equal (rsr/agent-sessions--status-counts entries t)
+                   '(("!" . 1) ("?" . 1) ("⚷" . 1) ("✓" . 1) ("✖" . 1))))
+    (should (equal " ✓1 ●2"
+                   (rsr/agent-sessions--format-counts '(("✓" . 1) ("●" . 2)) 'face)))))
+
+(ert-deftest rsr/agent-sessions-heading-and-mode-line-count-by-kind ()
+  "A workspace heading counts its attention rows by kind; the mode line all."
+  (rsr/agent-sessions-test--with-temp-db
+    (let* ((w (rsr/agent-workspace--create "CountWS"))
+           (dashboard (generate-new-buffer " *count-dash*"))
+           (rsr/agent-sessions-icons nil)
+           (entries
+            (seq-map-indexed
+             (lambda (session i)
+               (let ((sid (format "sid-%d" i)))
+                 (rsr/agent-workspace--member-set sid w)
+                 (list :id sid :title sid
+                       :session (append (list :agent-session-id sid) session))))
+             '((:status needs-attention :program-status (:state blocked :kind question))
+               (:status needs-attention :program-status (:state done))
+               (:status running :program-status (:state working))
+               (:status stopped)))))
+      (unwind-protect
+          (with-current-buffer dashboard
+            (rsr/agent-sessions-mode)
+            (cl-letf (((symbol-function 'rsr/agent-sessions--live-entries)
+                       (lambda () entries)))
+              (rsr/agent-sessions--refresh))
+            (let ((heading (car (split-string (buffer-string) "\n" t))))
+              ;; Only the rows that want the user; the `@' label follows.
+              (should (string-prefix-p "CountWS ?1 ✓1  @" heading)))
+            ;; Batch Emacs formats no mode line, so read what it would show.
+            (should (memq 'rsr/agent-sessions--mode-line-counts mode-name))
+            (should (equal " ?1 ✓1 ●1"
+                           (substring-no-properties
+                            rsr/agent-sessions--mode-line-counts))))
+        (kill-buffer dashboard)))))
+
 (ert-deftest rsr/agent-sessions-folder-heading-names-the-shared-worktree ()
   "A row repeats its `@' label only when it differs from its folder's."
   (let* ((rsr/agent-sessions-worktree-label 'folder)
@@ -4873,7 +4926,7 @@ its label, and reports `retyped', which is neither a new row nor a repeat."
                                 (row (car (funcall affix '("Live Other")))))
                            (should (eq (completion-metadata-get metadata 'category)
                                        'agent-live-session))
-                           (should (equal row '("Live Other" "● " "  Maintainers  pi !")))
+                           (should (equal row '("Live Other" "● " "  Maintainers  pi")))
                            (should-not (get-text-property 0 'face (car row)))
                            (should (eq 'warning (get-text-property 0 'face (nth 1 row)))))
                          "Live Other"))

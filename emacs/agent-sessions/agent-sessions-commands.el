@@ -1076,9 +1076,7 @@ for an agent and an `agent-terminal:' link for a shell."
                           (rsr/agent-sessions--attention-face status record)
                         (rsr/agent-sessions--status-face status)))
          (markers (rsr/agent-sessions--workspace-markers
-                   (list :current current-p
-                         :attention (rsr/agent-sessions--attention-p status)
-                         :unread unread)
+                   (list :current current-p :unread unread)
                    'face))
          (prefix (propertize (concat (rsr/agent-sessions--status-glyph status record) " ")
                              'face status-face))

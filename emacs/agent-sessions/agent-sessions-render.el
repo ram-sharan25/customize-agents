@@ -754,15 +754,56 @@ Workspaces are in manual order, else most recently used first (`used_at')."
                 sum (rsr/agent-sessions--unread-of
                      (rsr/agent-attachments--owner 'session k))))))
 
+(defconst rsr/agent-sessions--count-signs '("!" "?" "⚷" "✓" "✖" "●")
+  "The signs headings and the dashboard's mode line count rows under, in order.")
+
+(defun rsr/agent-sessions--count-sign (status &optional record)
+  "The sign a row with STATUS and its OSC 7501 RECORD counts under, or nil.
+An attention row counts under its glyph, so a count says what its rows want.
+The hooks' `needs-attention' knows no kind and its glyph `●' would read as
+working, so it counts under `!', the sign for \"needs you\".  A running row
+counts under `●' whatever its progress; any other row is not counted."
+  (pcase status
+    ('running "●")
+    ('error "✖")
+    ('needs-attention
+     (if record (rsr/agent-sessions--status-glyph status record) "!"))))
+
+(defun rsr/agent-sessions--status-counts (entries &optional attention-only)
+  "ENTRIES' rows counted by sign, as ((SIGN . N) ...) in display order.
+Signs and order are `rsr/agent-sessions--count-signs'; a sign no row has is
+left out.  ATTENTION-ONLY leaves running rows uncounted."
+  (let (counts)
+    (dolist (e entries)
+      (let* ((session (plist-get e :session))
+             (sign (rsr/agent-sessions--count-sign
+                    (plist-get session :status)
+                    (plist-get session :program-status))))
+        (when (and sign (not (and attention-only (equal sign "●"))))
+          (cl-incf (alist-get sign counts 0 nil #'equal)))))
+    (delq nil (mapcar (lambda (sign) (assoc sign counts))
+                      rsr/agent-sessions--count-signs))))
+
+(defun rsr/agent-sessions--format-counts (counts face-property)
+  "COUNTS as ` !1 ?1 ✓1', each colored as its rows are, by FACE-PROPERTY."
+  (mapconcat (lambda (count)
+               (propertize (format " %s%d" (car count) (cdr count))
+                           face-property
+                           (pcase (car count)
+                             ("✓" 'success)
+                             ("✖" 'error)
+                             ("●" 'rsr/agent-session-status-running)
+                             (_ 'warning))))
+             counts ""))
+
 (defun rsr/agent-sessions--workspace-summary (id folders entries working-ids)
-  "Compute workspace ID's markers and member count for dashboard and pickers."
+  "Compute workspace ID's markers and member count for dashboard and pickers.
+`:attention' counts its rows that want the user, by kind
+\(`rsr/agent-sessions--status-counts')."
   (let ((members (rsr/agent-sessions--workspace-members-cached id)))
     (list :current (eql id rsr/agent-workspace-current)
           :in-view (memq id working-ids)
-          :attention (seq-some (lambda (e)
-                                 (rsr/agent-sessions--attention-p
-                                  (plist-get (plist-get e :session) :status)))
-                               entries)
+          :attention (rsr/agent-sessions--status-counts entries t)
           :member-count (length members)
           :unread (rsr/agent-sessions--workspace-unread-count id folders members entries))))
 
@@ -792,7 +833,8 @@ instead of scanning live entries again."
   (let ((unread (plist-get summary :unread)))
     (cons (and (plist-get summary :current) "●")
           (concat (when (plist-get summary :in-view) (propertize " [view]" face-property 'shadow))
-                  (when (plist-get summary :attention) (propertize " !" face-property 'warning))
+                  (rsr/agent-sessions--format-counts (plist-get summary :attention)
+                                                     face-property)
                   (when (> unread 0) (propertize (format " ✉%d" unread) face-property 'warning))))))
 
 (defun rsr/agent-sessions--insert-workspace (node)
@@ -1011,6 +1053,13 @@ See `rsr/agent-sessions--picker-entries' for the item format."
            (t
             (dolist (node visible)
               (rsr/agent-sessions--insert-workspace node))))
+          ;; The mode line counts the rows this buffer drew.
+          (setq rsr/agent-sessions--mode-line-counts
+                (rsr/agent-sessions--format-counts
+                 (rsr/agent-sessions--status-counts
+                  (mapcan (lambda (node) (copy-sequence (plist-get node :entries)))
+                          visible))
+                 'face))
           ;; A terminal with no member row in a live workspace is not drawn
           ;; (rendering never writes a member); say so rather than hide it.
           (unless working-p
