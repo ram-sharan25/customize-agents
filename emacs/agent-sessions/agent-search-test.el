@@ -2566,9 +2566,8 @@
           (should (string-match-p "●" (nth 2 shell-row)))
           (should (equal (get-text-property 0 'face (car agent-row)) 'rsr/agent-session-needs-attention))
           (should (string-match-p "● P " (nth 1 agent-row)))
-          ;; The glyph says the row wants attention; no marker repeats it.
-          (should (string-match-p "pi.*✉1" (nth 2 agent-row)))
-          (should-not (string-match-p "!" (nth 2 agent-row)))
+          ;; Without a report the glyph is `●', so the `!' says it.
+          (should (string-match-p "pi.*!.*✉1" (nth 2 agent-row)))
           (should (string-match-p "◌ A " (nth 1 lost-row)))
           (should (string-match-p "stopped" (nth 2 lost-row)))
           (should (get-text-property (length "Twin") 'invisible (car agent-row))))
@@ -2707,6 +2706,8 @@
                                              :program-status (:state done)))))
          (display (rsr/agent-search--view-display "Title" item nil "claude")))
     (should (string-prefix-p " ✓ " (substring-no-properties (nth 1 display))))
+    ;; The glyph names the kind; no `!' repeats it.
+    (should-not (string-match-p "!" (nth 2 display)))
     (should (memq 'rsr/agent-session-done
                   (ensure-list (get-text-property 1 'face (nth 1 display)))))))
 

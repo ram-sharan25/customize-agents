@@ -1251,7 +1251,9 @@ applies it from a timer after the replay's end; live output then alerts."
                                    :program-status (:state blocked :kind auth)))))
          (prefix (nth 1 (rsr/agent-sessions--kill-picker-affix "Title" item nil))))
     (should (equal "⚷ " (substring-no-properties prefix)))
-    (should (eq 'warning (get-text-property 0 'face prefix))))
+    (should (eq 'warning (get-text-property 0 'face prefix)))
+    (should-not (string-match-p "!" (nth 2 (rsr/agent-sessions--kill-picker-affix
+                                            "Title" item nil)))))
   (let* ((item '(:unread 0 :entry (:session (:status needs-attention
                                    :program-status (:state done)))))
          (prefix (nth 1 (rsr/agent-sessions--kill-picker-affix "Title" item nil))))
@@ -5136,7 +5138,7 @@ its label, and reports `retyped', which is neither a new row nor a repeat."
                                 (row (car (funcall affix '("Live Other")))))
                            (should (eq (completion-metadata-get metadata 'category)
                                        'agent-live-session))
-                           (should (equal row '("Live Other" "● " "  Maintainers  pi")))
+                           (should (equal row '("Live Other" "● " "  Maintainers  pi !")))
                            (should-not (get-text-property 0 'face (car row)))
                            (should (eq 'warning (get-text-property 0 'face (nth 1 row)))))
                          "Live Other"))

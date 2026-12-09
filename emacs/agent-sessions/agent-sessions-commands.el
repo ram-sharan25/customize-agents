@@ -1091,6 +1091,7 @@ for an agent and an `agent-terminal:' link for a shell."
                   (when (car markers)
                     (propertize (concat "  " (car markers))
                                 'face 'rsr/agent-session-on-screen-glyph))
+                  (rsr/agent-sessions--attention-mark status record)
                   (cdr markers))))
     (list candidate prefix suffix)))
 

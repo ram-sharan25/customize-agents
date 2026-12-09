@@ -214,6 +214,7 @@ The characters survive property-free lookup without adding searchable digits."
                          (when (eq status 'not-running) (propertize "  stopped" 'face 'shadow))
                          (when (car markers)
                            (propertize (concat "  " (car markers)) 'face 'rsr/agent-session-on-screen-glyph))
+                         (rsr/agent-sessions--attention-mark status record)
                          (cdr markers))))
     (when row-face
       (setq s (rsr/agent-sessions--dress s row-face 'face)

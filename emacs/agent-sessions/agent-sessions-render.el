@@ -196,6 +196,14 @@ error, `warning' for the rest."
         ((eq (plist-get record :state) 'done) 'success)
         (t 'warning)))
 
+(defun rsr/agent-sessions--attention-mark (status &optional record)
+  "` !' after a picker row whose glyph does not say it wants the user, or nil.
+A record's glyph names what it wants, and an error's is `✖'; but the hooks'
+`needs-attention' and the `u' mark draw `●', as a running row does, and a
+picker has no row band, so without this only color would tell them apart."
+  (and (eq status 'needs-attention) (not record)
+       (propertize " !" 'face 'warning)))
+
 (defun rsr/agent-sessions--status-glyph (status &optional record)
   "The glyph that stands for STATUS at the start of a session row.
 A glyph rather than the status word keeps the row narrow enough for a side
