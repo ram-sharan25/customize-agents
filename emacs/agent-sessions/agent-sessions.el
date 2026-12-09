@@ -201,6 +201,7 @@ the keel adoption at startup, and starting the Emacs server
   (rsr/agent-sessions--open-buffer rsr/agent-sessions-buffer-name nil))
 
 ;;;###autoload (autoload 'rsr/agent-sessions-working-view "agent-sessions-display" "Open the working-view dashboard, listing only workspaces in the working view." t)
+;;;###autoload (autoload 'rsr/agent-sessions-open-last-view "agent-sessions-display" "Open the dashboard in the view it was last opened in." t)
 ;;;###autoload (autoload 'rsr/agent-sessions-toggle-dashboard-view "agent-sessions-display" "Toggle between the full dashboard and the working-view dashboard." t)
 ;;;###autoload (autoload 'rsr/agent-sessions-kill-agent "agent-sessions-commands" "Kill the current agent, the dashboard row at point, or a picked live agent." t)
 

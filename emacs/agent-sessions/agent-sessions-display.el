@@ -158,6 +158,7 @@ See `rsr/agent-sessions-other-window-action'."
   (pop-to-buffer buf rsr/agent-sessions-other-window-action))
 
 (declare-function aw-select "ace-window")
+(declare-function rsr/agent-sessions-list "agent-sessions")
 (declare-function aw-window-list "ace-window")
 (declare-function aw-split-window-fair "ace-window")
 (defvar aw-ignored-buffers)
@@ -507,8 +508,22 @@ folders and workspace names; `W' toggles working-view membership."
 ;; `magit-section-toggle' ("No button").  Re-point it on every load.
 (set-keymap-parent rsr/agent-sessions-mode-map magit-section-mode-map)
 
+(defun rsr/agent-sessions--last-view ()
+  "The view the dashboard was last opened in: `working', or nil for all."
+  (and (equal (ignore-errors
+                (rsr/agent-sessions--meta-get (rsr/agent-sessions--db) "dashboard_view"))
+              "working")
+       'working))
+
 (defun rsr/agent-sessions--open-buffer (name &optional filter)
-  "Open dashboard buffer NAME with view FILTER (nil or `working') and display it."
+  "Open dashboard buffer NAME with view FILTER (nil or `working') and display it.
+FILTER is remembered, in the store so it outlives Emacs, as the view
+`rsr/agent-sessions-open-last-view' opens next."
+  (condition-case err
+      (rsr/agent-sessions--meta-set (rsr/agent-sessions--db) "dashboard_view"
+                                    (if (eq filter 'working) "working" "all"))
+    (error (message "agent-sessions: could not remember the view: %s"
+                    (error-message-string err))))
   (let ((buf (get-buffer-create name)))
     (with-current-buffer buf
       (unless (derived-mode-p 'rsr/agent-sessions-mode)
@@ -531,6 +546,15 @@ folders and workspace names; `W' toggles working-view membership."
   (interactive)
   (rsr/agent-sessions--open-buffer
    rsr/agent-sessions-working-view-buffer-name 'working))
+
+;;;###autoload
+(defun rsr/agent-sessions-open-last-view ()
+  "Open the dashboard in the view it was last opened in.
+The full dashboard the first time; `V' switches views and is remembered."
+  (interactive)
+  (if (eq (rsr/agent-sessions--last-view) 'working)
+      (rsr/agent-sessions-working-view)
+    (rsr/agent-sessions-list)))
 
 ;;;###autoload
 (defun rsr/agent-sessions-toggle-dashboard-view ()

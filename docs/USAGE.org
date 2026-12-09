@@ -4,7 +4,7 @@ Task by task: the key or command, and what you should see.  Keys under =C-c i= a
 
 * Open the dashboard
 
-=C-c s d= (=M-x rsr/agent-sessions-list=) opens the full dashboard (=*Agent Sessions*=); =C-c s v= opens search at =all › @view =, and =C-u C-c s v= (=M-x rsr/agent-sessions-working-view=) opens the working view (=*agent-sessions: working*=) in the sidebar.
+=C-c s d= (=M-x rsr/agent-sessions-open-last-view=) opens the dashboard in the view it was last open in, the full dashboard (=*Agent Sessions*=) the first time; =V= switches views, and the choice is kept across restarts; =C-c s v= opens search at =all › @view =, and =C-u C-c s v= (=M-x rsr/agent-sessions-working-view=) opens the working view (=*agent-sessions: working*=) in the sidebar.
 
 A side window opens on the left, 45 columns wide.  =*Agent Sessions*= lists every live workspace Emacs knows; =*agent-sessions: working*= filters the same tree (with every dashboard key) to only workspaces in the working view (or =No workspace in the working view; W on a workspace adds it= when empty), and refreshes keep both buffers in sync.  The tree is: workspace → folder (rows in no folder sit directly under the workspace; empty folders are shown dimmed) → session row.  Attachments are not drawn under rows; rows and workspace headings carry =✉N= for unread inbox items, and a workspace heading shows =● = when current, = [view]= when in the working view, and =!= when any row needs attention.  A worktree is not a heading; it shows as an =@branch= label.  =q= closes the window; the terminals keep running.  Change the side with =rsr/agent-sessions-display-side= (=nil= opens an ordinary window) and the width with =rsr/agent-sessions-window-width=.
 

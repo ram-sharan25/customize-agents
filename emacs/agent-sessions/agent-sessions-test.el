@@ -1561,6 +1561,35 @@ drops, so the list is rebuilt here from `aw-ignored-p' alone."
         (delete-window win))
       (kill-buffer rsr/agent-sessions-buffer-name))))
 
+(ert-deftest rsr/agent-sessions-open-last-view-reopens-the-view-last-shown ()
+  "The view opened last, by `V' or a view command, is the one opened next."
+  (let ((rsr/agent-sessions-display-side 'left)
+        (rsr/agent-sessions-buffer-name "*agent-sessions-view-test*")
+        (rsr/agent-sessions-working-view-buffer-name "*agent-sessions-view-test: working*"))
+    (unwind-protect
+        (cl-letf (((symbol-function 'rsr/agent-sessions--refresh) #'ignore))
+          (rsr/agent-sessions-test--with-temp-db
+            (rsr/agent-sessions-open-last-view)
+            (should (eq (window-buffer) (get-buffer rsr/agent-sessions-buffer-name)))
+            (rsr/agent-sessions-toggle-dashboard-view)
+            (delete-window (get-buffer-window rsr/agent-sessions-working-view-buffer-name))
+            (rsr/agent-sessions-open-last-view)
+            (should (eq (window-buffer)
+                        (get-buffer rsr/agent-sessions-working-view-buffer-name)))
+            (should (eq rsr/agent-sessions--view-filter 'working))
+            ;; It is in the store, so a new Emacs reads it too.
+            (should (equal "working" (rsr/agent-sessions--meta-get
+                                      (rsr/agent-sessions--db) "dashboard_view")))
+            (rsr/agent-sessions-toggle-dashboard-view)
+            (delete-window (get-buffer-window rsr/agent-sessions-buffer-name))
+            (rsr/agent-sessions-open-last-view)
+            (should (eq (window-buffer) (get-buffer rsr/agent-sessions-buffer-name)))))
+      (dolist (name (list rsr/agent-sessions-buffer-name
+                          rsr/agent-sessions-working-view-buffer-name))
+        (when-let ((win (get-buffer-window name)))
+          (delete-window win))
+        (when (get-buffer name) (kill-buffer name))))))
+
 (ert-deftest rsr/agent-sessions-list-reopens-at-the-last-width ()
   "A width set by hand outlives closing the dashboard, within one Emacs."
   (let ((rsr/agent-sessions-display-side 'left)
