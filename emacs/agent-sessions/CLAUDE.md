@@ -289,13 +289,16 @@ make; the subagent count `↳N` comes from the records that hold, as
 
 A report holds only while it is still true. `done` and `error` wait to be seen
 (ghostel drops them on input). The others describe the job that sent them, so
-they hold only while that job holds the terminal: each change notes the
-foreground group then (`rsr/agent-sessions--records-job`), and
-`--holding-records` compares it with the one now. Under the shell, or under
-the next job (a `sleep` that reports nothing), a dead program's `working`,
-`blocked` or `idle` says nothing, and the row is the hooks' again; a report
-read while the shell was in front is a dead program's late output and never
-holds. The groups are read as a pair, once (`rsr/agent-sessions--foreground-job`):
+they hold only while that job holds the terminal: each report the program
+sends notes the foreground group then (`rsr/agent-sessions--records-job`;
+ghostel's own removals, an acknowledgement, a drop or a clear, note nothing),
+and `--holding-records` compares it with the one now. Under the shell, or
+under the next job (a `sleep` that reports nothing), a dead program's
+`working`, `blocked` or `idle` says nothing, and the turn it reported on is
+settled (below); a report read while the shell was in front is a dead
+program's late output and never holds. A sender never noted (reports in a
+pane when this code is first loaded, or from before the terminal was tracked)
+holds until the shell is in front. The groups are read as a pair, once (`rsr/agent-sessions--foreground-job`):
 a group other than the shell's is a job even when its command line cannot be
 read, and an unknown pair decides nothing, so every record holds where the
 platform cannot say. A program `exec`'d in place of the shell keeps the
@@ -314,14 +317,19 @@ records when the user types into the pane (`ghostel-status-auto-acknowledge`
 the row shows once the record is dropped cannot be the hooks of that turn:
 their `Stop` may have landed while the user was already looking (so focus
 never demoted it), their `StopFailure` is never demoted, and their `Stop` may
-come after the typing and alert a second time. So the pane keeps the
-program's last word on its turn, `rsr/agent-session--turn-over`: set by a
-root `done`, `error` or `idle`, cleared by `working` or `blocked`, by a hook
-that opens a turn (`UserPromptSubmit`, `PreInvocation`) and by a new agent.
-With it set and no record holding, the row is `stopped` until the next turn,
-whatever the hooks say. It is the pane's, apart from the registry, which
-stays as the hooks wrote it for mail and the log; the focus hook still demotes
-the registry's `needs-attention` there, for the panes with no report.
+come after the typing and alert a second time. The same holds when the
+program goes away mid-turn: a `PermissionRequest` answered in the program
+leaves the hooks at `needs-attention` until the next tool event, and a kill
+(or the keel terminal ending) in between would bring that back, amber, and on
+`?x` with a second alert. So the pane notes that its program has reported on
+the current turn, `rsr/agent-session--turn-reported`: set by any root report,
+cleared by a hook that opens a turn (`UserPromptSubmit`, `PreInvocation`) and
+by a new agent. With it set and no record holding, the turn is settled, the
+program having said it was over or gone away in it, and the row is `stopped`
+until the next turn, whatever the hooks of this one say. It is the pane's,
+apart from the registry, which stays as the hooks wrote it for mail and the
+log; the focus hook still demotes the registry's `needs-attention` there, for
+the panes with no report.
 
 **`running` means mid-turn, and two guards keep it that way.**
 `SessionStart` maps to `stopped` for pi and Claude — both fire it when the TUI
@@ -334,7 +342,7 @@ unordered delivery. The other hole is an agent killed mid-turn — no shutdown
 hook fires, so the status freezes at `running` forever.
 `rsr/agent-sessions--reconcile-status` demotes that to `stopped` at display
 time when the terminal can name a foreground group (`tpgid` present in
-`process-attributes`) and the group is empty — the shell then owns the pty, so
+`process-attributes`) and it is the shell's own group — the shell then owns the pty, so
 no turn can be in progress. An idle pi still holds the foreground with its
 TUI, which is why the SessionStart mapping exists at all. Demotion is
 display-time only, on a copy, exactly like the unread mark — the registry
@@ -495,7 +503,9 @@ holds.
 any change to the root record and for a child appearing or vanishing; a
 child's own changes show nowhere and redraw nothing. A terminal the dashboard
 does not track is ignored. Progress reports are frequent, and the coalescing
-caps them at one redraw per delay, as it does a burst of hooks.
+caps them at one redraw per delay, as it does a burst of hooks; ghostel runs
+the hook for a report that repeats the record unchanged too, and that one
+redraws nothing.
 
 **Manual order overrides the automatic one per group, and only per group.**
 `M-n`/`M-p` move the repo, worktree, folder, or row at point within its siblings and
@@ -1813,7 +1823,7 @@ including hidden target and owner text. Multiple kinds match any of those kinds;
 (`@s`) and `@project` (`@j`) are offered at `all ›` (ignored in attachment matching below the root).
 At `all ›` with `@workspace` (`C-c s s`, `C-b s`), the rows are the live
 workspaces under `Live workspaces`, showing home, member count, current (`●`),
-working view (`[view]`), attention (`!`), and unread (`✉N`) markers, ordered
+working view (`[view]`), attention by kind (`!1 ?1 ✓1`…), and unread (`✉N`) markers, ordered
 unread-first, then most recently used, with the current workspace last. Root
 workspace candidates and summaries are populated lazily on first use in
 `@workspace` mode so plain `all ›` searches do not compute them. When typed
