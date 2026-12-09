@@ -646,6 +646,15 @@ A process group, `shell' when none was (the report was a dead program's late
 output), or nil when the platform could not say.  The records that describe a
 job hold only while it holds the terminal (`rsr/agent-sessions--holding-records').")
 
+(defvar-local rsr/agent-session--turn-over nil
+  "Non-nil when this terminal's program last reported its turn over.
+Set by a root OSC 7501 record of `done', `error' or `idle', cleared by one of
+`working' or `blocked' and by a hook that opens a turn or starts a new agent.
+It outlives the record: once ghostel drops the `done' the user typed past,
+the row reads `stopped', not whatever the hooks of that turn said or say late
+\(`rsr/agent-sessions--source-status').  Kept on the buffer, apart from the
+hooks' registry entry, whose status mail delivery and the log still read.")
+
 (defvar-local rsr/agent-session--marked-unread nil
   "When non-nil, the user marked this session as needing attention (`u').
 Kept on the buffer rather than in `rsr/agent-sessions' so it works for a plain

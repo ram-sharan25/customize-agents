@@ -671,7 +671,9 @@ No program is in front unless BODY rebinds `--foreground-command'."
 (defmacro rsr/agent-sessions-test--with-alerts (&rest body)
   "Run BODY with TERM a tracked terminal, ALERTS its alerts, newest first,
 \(set-record RECORD) replacing its root OSC 7501 record as ghostel would, and
-GROUPS the terminal's foreground pair (nil: the platform cannot say)."
+GROUPS the terminal's foreground pair (nil: the platform cannot say).  With
+ghostel loaded, (report STATE [KIND]) is the program's report through ghostel
+itself and (type) the user typing into the terminal, which acknowledges."
   (declare (indent 0) (debug t))
   `(rsr/agent-sessions-test--with-temp-db
      (let* ((directory (make-temp-file "agent-alert-" t))
@@ -710,7 +712,15 @@ GROUPS the terminal's foreground pair (nil: the platform cannot say)."
                              (setq-local ghostel-program-status
                                          (and record (list (cons "" record))))
                              (rsr/agent-sessions--program-status-changed
-                              "" old record)))))
+                              "" old record))))
+                       (report (state &optional kind)
+                         (with-current-buffer term
+                           (ghostel--osc-program-status
+                            (symbol-name state) "" (and kind (symbol-name kind))
+                            nil nil nil nil)))
+                       (type ()
+                         (with-current-buffer term (ghostel--on-user-input))))
+               (ignore #'report #'type)
                ,@body))
          (kill-buffer term)
          (delete-directory directory t)))))
@@ -726,17 +736,81 @@ GROUPS the terminal's foreground pair (nil: the platform cannot say)."
     (set-record '(:state done))
     (should (equal alerts '(("claude" . needs-attention))))
     (rsr/agent-hook-test--notify-event "term" "Stop" "sid" directory)
-    (set-record '(:state blocked :kind permission))
     (should (= 1 (length alerts)))
-    ;; Typing drops the record; the hooks, seen, take the status back quietly.
-    (rsr/agent-session--clear-attention term)
+    ;; A turn with no report: the hooks alert as before.
     (set-record nil)
-    (should (= 1 (length alerts)))
-    ;; Without a record the hooks alert as before.
     (rsr/agent-hook-test--notify-event "term" "UserPromptSubmit" "sid" directory)
     (rsr/agent-hook-test--notify-event "term" "StopFailure" "sid" directory)
     (should (equal (car alerts) '("claude" . error)))
     (should (= 2 (length alerts)))))
+
+;; Seen follows ghostel: typing drops a `done' or `error' record.  What the
+;; row falls back to then must be that turn seen, whatever its hooks said.
+(defmacro rsr/agent-sessions-test--with-ghostel-alerts (&rest body)
+  "`rsr/agent-sessions-test--with-alerts' with ghostel's own records and input."
+  (declare (indent 0) (debug t))
+  `(progn
+     (skip-unless (require 'ghostel nil t))
+     (let ((ghostel-spinner-type nil)
+           (ghostel-notification-functions nil))
+       (rsr/agent-sessions-test--with-alerts ,@body))))
+
+(ert-deftest rsr/agent-sessions-typing-past-done-settles-a-stop-seen-early ()
+  "Stop while the user looks, then done: typing leaves no attention behind."
+  (rsr/agent-sessions-test--with-ghostel-alerts
+    (rsr/agent-hook-test--notify-event "term" "UserPromptSubmit" "sid" directory)
+    (rsr/agent-session--clear-attention term)
+    (report 'working)
+    (rsr/agent-hook-test--notify-event "term" "Stop" "sid" directory)
+    (report 'done)
+    (type)
+    (should-not (buffer-local-value 'ghostel-program-status term))
+    (should-not (rsr/agent-sessions--attention-p
+                 (rsr/agent-sessions-test--row-status term)))
+    (should (= 1 (length alerts)))))
+
+(ert-deftest rsr/agent-sessions-typing-past-error-clears-it ()
+  "A reported error the user typed past is not left red by the hooks' StopFailure."
+  (rsr/agent-sessions-test--with-ghostel-alerts
+    (rsr/agent-hook-test--notify-event "term" "UserPromptSubmit" "sid" directory)
+    (report 'working)
+    (rsr/agent-hook-test--notify-event "term" "StopFailure" "sid" directory)
+    (report 'error)
+    (should (equal alerts '(("claude" . error))))
+    (rsr/agent-session--clear-attention term)
+    (type)
+    (should-not (buffer-local-value 'ghostel-program-status term))
+    (should (eq 'stopped (rsr/agent-sessions-test--row-status term)))
+    ;; The hooks' record is theirs: mail and the log still read it.
+    (should (eq 'error (plist-get (gethash "term" rsr/agent-sessions) :status)))))
+
+(ert-deftest rsr/agent-sessions-late-stop-after-typing-alerts-nothing ()
+  "done, seen and typed past, then the turn's late Stop: one alert for one turn."
+  (rsr/agent-sessions-test--with-ghostel-alerts
+    (rsr/agent-hook-test--notify-event "term" "UserPromptSubmit" "sid" directory)
+    (report 'working)
+    (report 'done)
+    (should (= 1 (length alerts)))
+    (rsr/agent-session--clear-attention term)
+    (type)
+    (rsr/agent-hook-test--notify-event "term" "Stop" "sid" directory)
+    (should (= 1 (length alerts)))
+    (should (eq 'stopped (rsr/agent-sessions-test--row-status term)))
+    ;; The next turn is the hooks' again until the program reports.
+    (rsr/agent-hook-test--notify-event "term" "UserPromptSubmit" "sid" directory)
+    (should (eq 'running (rsr/agent-sessions-test--row-status term)))
+    (rsr/agent-hook-test--notify-event "term" "Stop" "sid" directory)
+    (should (= 2 (length alerts)))))
+
+(ert-deftest rsr/agent-sessions-hook-error-stays-until-a-new-turn ()
+  "Without a report an error stays red when looked at, and a new turn clears it."
+  (rsr/agent-sessions-test--with-alerts
+    (rsr/agent-hook-test--notify-event "term" "UserPromptSubmit" "sid" directory)
+    (rsr/agent-hook-test--notify-event "term" "StopFailure" "sid" directory)
+    (rsr/agent-session--clear-attention term)
+    (should (eq 'error (rsr/agent-sessions-test--row-status term)))
+    (rsr/agent-hook-test--notify-event "term" "UserPromptSubmit" "sid" directory)
+    (should (eq 'running (rsr/agent-sessions-test--row-status term)))))
 
 (defun rsr/agent-sessions-test--row-status (term)
   "The status TERM's row shows now."

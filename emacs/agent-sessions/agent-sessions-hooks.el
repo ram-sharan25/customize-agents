@@ -69,6 +69,11 @@ alone."
                                    :status))))
       (setq-local rsr/agent-sessions--records-job
                   (rsr/agent-sessions--foreground-job buf))
+      ;; The program's own word on its turn, which outlives the record.
+      (when root
+        (pcase (plist-get new :state)
+          ((or 'done 'error 'idle) (setq-local rsr/agent-session--turn-over t))
+          ((or 'working 'blocked) (setq-local rsr/agent-session--turn-over nil))))
       (when (and root
                  (not (or rsr/agent-keel--replaying
                           (bound-and-true-p ghostel-status-inhibit-notify))))
@@ -438,6 +443,11 @@ to the terminal that actually owns the event."
         ;; must be what the last hook said, not the last sync.
         (when (rsr/agent-keel-pane-p buf)
           (ignore-errors (rsr/agent-keel--record buf)))
+        ;; A new turn or a new agent: what the program said of the last turn
+        ;; no longer decides the row.
+        (when (or (null existing)
+                  (member event-name '("UserPromptSubmit" "PreInvocation")))
+          (with-current-buffer buf (setq-local rsr/agent-session--turn-over nil)))
         ;; The row's status moves with this event only when the hooks are its
         ;; source; with a record that holds it is the record's either way.
         (rsr/agent-sessions--alert-on-attention
