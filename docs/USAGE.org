@@ -27,7 +27,7 @@ Claude and Pi report their own state to the terminal (OSC 7501); a row whose age
 
 A row that wants you has a band across it: green for done, amber for blocked (or, without a report, any row that needs you), red for an error.  Hover the row, or move point onto it, to read the agent's last message.  The row whose terminal is on screen carries a =▸= marker.  Unread attachments carry a leading =●=.
 
-Only agents in the working view trigger a desktop notification (=rsr/agent-session-notify-on-attention=), once each time a row starts wanting you; agents outside it still show in the full dashboard. Mail between agents is unaffected. A done or error row clears when you type into its terminal; a blocked row clears when the agent moves on.  A row without a report clears when you look at the terminal, except an error row.
+Only agents in the working view trigger a desktop notification (=rsr/agent-session-notify-on-attention=), once each time a row starts wanting you, and never for what a reattached terminal replays; agents outside it still show in the full dashboard. Mail between agents is unaffected. A done or error row clears when you type into its terminal, and stays clear until the agent's next turn, whatever its hooks report late; a blocked row clears when the agent moves on, or when the agent is no longer running in the terminal.  A row without a report clears when you look at the terminal, except an error row, which clears at the next turn.
 
 * Start an agent or a shell
 

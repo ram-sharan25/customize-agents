@@ -270,19 +270,38 @@ optional progress and message, and child records by id), and ghostel, which
 draws every keel pane, keeps the reports as the buffer-local
 `ghostel-program-status`. Claude sends a root record (id `""`) and a child per
 running subagent; pi a root record; about ten panes older than 2026-12-09
-carry none. `rsr/agent-sessions--row-session` is the one place that decides
-what a row shows: with a root record, the record's state mapped by
-`rsr/agent-session-program-status-alist` (`working` → `running`, `blocked` and
-`done` → `needs-attention`, `error` → `error`, `idle` → `stopped`), the record
-itself riding on the row session as `:program-status`; without one, the
-hooks' status, reconciled. Not a merge of the two: a merge is two answers to
-"what is it doing", and the ordered one is right where it exists. The status
-vocabulary stays the dashboard's own, so `N`/`P`, the `u` mark, alerts and the
-on-screen mark need nothing new; the record is a detail on top, which the row
-draws (the kind of block, done apart from blocked, progress, the message in
-`help-echo` and eldoc). `rsr/agent-sessions--program-records` is the only
-reader of ghostel's variable, a variable read the render path may make; the
-subagent count `↳N` comes from it too, as `:subagents`.
+carry none. `rsr/agent-sessions--source-status` is the one decision of a
+row's status, and everything that asks gets it from there: the row drawn
+(`--row-session`, which adds only the `u` mark) and both sides of every change
+an alert compares. With a root record that still holds, the record's state
+mapped by `rsr/agent-session-program-status-alist` (`working` → `running`,
+`blocked` and `done` → `needs-attention`, `error` → `error`, `idle` →
+`stopped`), the record itself riding along as `:program-status`; without one,
+the hooks' status, reconciled. Not a merge of the two: a merge is two answers
+to "what is it doing", and the ordered one is right where it exists. The
+status vocabulary stays the dashboard's own, so `N`/`P`, the `u` mark, alerts
+and the on-screen mark need nothing new; the record is a detail on top, which
+the row draws (the kind of block, done apart from blocked, progress, the
+message in `help-echo` and eldoc). `rsr/agent-sessions--program-records` is
+the only reader of ghostel's variable, a variable read the render path may
+make; the subagent count `↳N` comes from the records that hold, as
+`:subagents`.
+
+A report holds only while it is still true. `done` and `error` wait to be seen
+(ghostel drops them on input). The others describe the job that sent them, so
+they hold only while that job holds the terminal: each change notes the
+foreground group then (`rsr/agent-sessions--records-job`), and
+`--holding-records` compares it with the one now. Under the shell, or under
+the next job (a `sleep` that reports nothing), a dead program's `working`,
+`blocked` or `idle` says nothing, and the row is the hooks' again; a report
+read while the shell was in front is a dead program's late output and never
+holds. The groups are read as a pair, once (`rsr/agent-sessions--foreground-job`):
+a group other than the shell's is a job even when its command line cannot be
+read, and an unknown pair decides nothing, so every record holds where the
+platform cannot say. A program `exec`'d in place of the shell keeps the
+shell's group and reads as the shell; the terminals here start a shell and
+run programs as its jobs (every keel pane on 2026-12-09), so that is the
+accepted limit.
 
 The hooks keep everything else: the session id, title, fork parentage, mail
 delivery (its gates read the registry's hook status), the session log, keel's
@@ -291,10 +310,18 @@ is what a row falls back to the moment its record goes.
 
 Seen follows ghostel, not the dashboard. ghostel drops `done` and `error`
 records when the user types into the pane (`ghostel-status-auto-acknowledge`
-`input`); a row with a record shows `✓` until then, focus or no focus. The
-focus hook still demotes the registry's `needs-attention` to `stopped`: that
-is the fallback the row shows once the record is dropped, and without it a
-typed-into pane would fall back to the hooks' stale `Stop` and turn amber.
+`input`); a row with a record shows `✓` until then, focus or no focus. What
+the row shows once the record is dropped cannot be the hooks of that turn:
+their `Stop` may have landed while the user was already looking (so focus
+never demoted it), their `StopFailure` is never demoted, and their `Stop` may
+come after the typing and alert a second time. So the pane keeps the
+program's last word on its turn, `rsr/agent-session--turn-over`: set by a
+root `done`, `error` or `idle`, cleared by `working` or `blocked`, by a hook
+that opens a turn (`UserPromptSubmit`, `PreInvocation`) and by a new agent.
+With it set and no record holding, the row is `stopped` until the next turn,
+whatever the hooks say. It is the pane's, apart from the registry, which
+stays as the hooks wrote it for mail and the log; the focus hook still demotes
+the registry's `needs-attention` there, for the panes with no report.
 
 **`running` means mid-turn, and two guards keep it that way.**
 `SessionStart` maps to `stopped` for pi and Claude — both fire it when the TUI
@@ -314,9 +341,9 @@ display-time only, on a copy, exactly like the unread mark — the registry
 stays the hook's record. A record has the same hole in a keel pane. ghostel
 drops `working` and `blocked` at the program's exit or the next shell prompt,
 but a pane's process is the owner's connection, and the owner's shell sends no
-prompt marks (no pane had any on 2026-12-09), so neither ever comes. So
-`--program-records` leaves those two out when the shell is in front, by the
-same test; `done` and `error` outlive their program by design.
+prompt marks (no pane had any on 2026-12-09), so neither ever comes. So a
+report holds only while the job that sent it is in front (above); `done` and
+`error` outlive their program by design.
 
 The opposite hole: a `PermissionRequest` (a tool approval, or Claude's
 question picker) sets needs-attention mid-turn, looking at it turns that
@@ -334,15 +361,21 @@ of the working view trigger an alert; this does not gate attention state or
 agent mail. A session that
 sits waiting must not re-announce on every subsequent event. If you add states,
 preserve "edge-triggered, not level-triggered." Both sources alert through
-`rsr/agent-sessions--alert-on-attention`, each with the status the row takes
-from its source before and after its change (`rsr/agent-session--status-of`).
-A hook event in a pane with a record leaves that status as it was, so the
-`Stop` and the `done` of one turn alert once, whichever lands first; a record
-removed hands the status back to the hooks, quietly when they agree. Records a
-keel replay writes again (`rsr/agent-keel--replaying`) are old output and
-alert nothing, or every reattach would announce old turns. ghostel's own
-alert for records stays off in keel panes, which set `ghostel-notification-functions`
-to nil.
+`rsr/agent-sessions--alert-on-attention`, each with `--source-status` read
+before and after its change, the same rule, at the same moment, that draws the
+row; so an alert fires exactly when the row moves into attention. Neither
+keeps a remembered "last status": a report lapses with no event when its job
+leaves, and a remembered one would then miss the next real move. A hook event
+in a pane whose record holds leaves the status as it was, so the `Stop` and
+the `done` of one turn alert once, whichever lands first. A report in keel's
+replay is old output and alerts nothing, or every reattach would announce old
+turns; ghostel applies it from a zero-delay timer, after the replay has ended,
+so the replay wraps each effect it lets through
+(`rsr/agent-keel--run-replayed`) and the provenance rides to the timer as
+`rsr/agent-keel--replayed`. One owner per alert: registering a terminal,
+native or keel, makes `ghostel-status-inhibit-notify` local and t
+(`rsr/agent-sessions--take-status-alerts`), which turns off ghostel's own
+status alert there and nothing else.
 
 **The manual unread mark (`u`) rides on the buffer, not on the status.** It
 makes a row *look* like needs-attention (face, marker, `N`/`P`)
@@ -455,7 +488,8 @@ after a `cd`. Each row part runs under `condition-case`: one that signals adds
 nothing to the row and is logged once, so a part never fails the dashboard.
 Every part takes `(ENTRY CTX)`. The subagent count and the progress bar read
 the row session (`:subagents`, `:program-status`), never the pane: one reader
-of the records, in `--row-session`. Children count in any state.
+of the records, through `--source-status`. Children count in any state that
+holds.
 `rsr/agent-sessions--program-status-changed`, the one function on
 `ghostel-program-status-functions`, schedules the coalesced hook refresh for
 any change to the root record and for a child appearing or vanishing; a
@@ -1797,7 +1831,9 @@ on entering `@view` or offering filter chips, reusing its live-entries snapshot
 and `--working-view-entries` (the dashboard's workspace/folder/member ordering).
 Rows carry hidden workspace, folder and provider text and share the dashboard's
 icons, faces, status glyphs and unread markers; the glyph says what a row
-wants, so no attention marker repeats it. The row itself isn't
+wants, so no attention marker repeats it, except on a row without a report,
+whose `needs-attention` (or `u` mark) draws the running row's `●` and keeps
+its ` !` (`rsr/agent-sessions--attention-mark`), as in the kill picker. The row itself isn't
 an attachment and doesn't participate in attachment actions. `@agent` and
 `@terminal` narrow by kind; `TAB` or `/` on a typed workspace or folder name
 settles that level while keeping `@view`. `RET` on a live row calls
@@ -1984,6 +2020,18 @@ registrar, and a reattach could not move a member to its new key
 changeover and reloads this one over it). The extensions that use the
 dashboard without being required by it (`rsr/agent-sessions--extension-modules`:
 `agent-workflow`, `agent-jump`) load again last, when they were loaded. Do not load one
-module on its own after changing several: load the entry. A
+module on its own after changing several: load the entry.
+
+Loading again keeps two things the earlier release set, and each change to
+them has to carry itself over. A `defcustom` keeps its value: a value that is
+still one of the earlier defaults takes today's (`rsr/agent-sessions-row-parts`
+through `rsr/agent-sessions--past-row-parts`; add the old default there when
+changing it), and a part a user's own list may name keeps working as an alias
+(`rsr/agent-sessions--row-part-children`). A dashboard already open keeps what
+its mode set up then, and running the mode again would clear its state, so
+the mode's set-up is `rsr/agent-sessions--set-up-dashboard`, run again for
+open dashboards at load; anything a dashboard buffer needs goes there, not in
+the mode's body. The hot-reload check loads over 16c2422 with a dashboard open
+for both. A
 `-L modules` batch byte-compile mis-resolves `(require 'magit)` against the
 sibling `modules/magit.el` config file, so trust the live load for validation.
