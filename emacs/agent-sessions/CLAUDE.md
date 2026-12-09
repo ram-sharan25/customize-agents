@@ -136,16 +136,25 @@ its window from these, never from `(selected-window)` alone.
 Background code that shows a terminal wraps it in
 `rsr/agent-sessions--save-window-excursion` (keel.el calls
 `--call-with-window-excursion`, as it loads before the macro), never
-`save-window-excursion`: it restores the windows with DONT-SET-MINIWINDOW.
+`save-window-excursion`: it restores the windows with DONT-SET-MINIWINDOW.  A
+structural test fails on any `(save-window-excursion` in the package's sources.
 
 None of that is self-healing, so a tripwire backs it:
 `rsr/agent-sessions--guard-minibuffer-window` runs after
 `set-window-configuration` and from `window-buffer-change-functions`, and when
 a keel pane is in the active minibuffer window it puts the prompt's own buffer
-back and records the command, the keys and a backtrace in
-`rsr/agent-sessions--minibuffer-trips` (the newest twenty).  Read that when the
-symptom is reported again: it names the caller the placement rules missed.  It
-repairs panes only, so it never fights another package's use of the window.
+back, then records the command, the keys and a backtrace in
+`rsr/agent-sessions--minibuffer-trips` (the newest twenty).  The repair comes
+first and the whole body is guarded: it is global advice on a core primitive,
+so it must never signal (in a tty Emacs `backtrace` once did, before the repair
+ran).  Only the advice path records the caller; the hook runs from redisplay,
+at the next window change rather than at once, so its record names the
+redisplay's command.  For a Lisp `set-window-buffer`, trace that call
+instead.  Read the list when the symptom is reported again.  It repairs panes
+only, so it never fights another package's use of the window.  Loading
+`agent-sessions-base` installs both pieces (idempotent), and unloading it
+(`agent-sessions-base-unload-function`) removes them, so no advice outlives the
+function it calls.  Advising a primitive needs a trampoline under native-comp.
 The path that first put a pane there on the live Emacs was never identified;
 the ace picker and a timer's `save-window-excursion` are the candidates.
 
