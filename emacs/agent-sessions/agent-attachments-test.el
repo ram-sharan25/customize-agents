@@ -1633,6 +1633,45 @@ If CHOOSE is supplied, select the candidate it returns."
       (kill-buffer dashboard)
       (kill-buffer pane))))
 
+(ert-deftest rsr/agent-attachments-preview-from-the-minibuffer-window-never-fills-it ()
+  ;; With a child-frame popup the minibuffer window is selected while Consult
+  ;; previews; a terminal shown there hid the prompt and kept C-g from it.
+  (let ((pane (generate-new-buffer " *preview-terminal*")))
+    (unwind-protect
+        (save-window-excursion
+          (delete-other-windows)
+          (let ((main (selected-window))
+                (mini (minibuffer-window))
+                (mini-buffer (window-buffer (minibuffer-window))))
+            (cl-letf (((symbol-function 'minibuffer-selected-window) (lambda () main)))
+              (rsr/agent-attachments--preview-in-window mini pane))
+            (should (eq (window-buffer mini) mini-buffer))
+            (should (eq (window-buffer main) pane))
+            ;; With no window to come back to, the first usable one of the
+            ;; frame, never a dedicated one.
+            (let ((other (split-window main nil 'right))
+                  (scratch (get-buffer-create "*scratch*")))
+              (set-window-buffer main scratch)
+              (set-window-buffer other scratch)
+              (set-window-dedicated-p main t)
+              (cl-letf (((symbol-function 'minibuffer-selected-window) #'ignore))
+                (rsr/agent-attachments--preview-in-window mini pane))
+              (should (eq (window-buffer mini) mini-buffer))
+              (should (eq (window-buffer main) scratch))
+              (should (window-dedicated-p main))
+              (should (eq (window-buffer other) pane))
+              ;; And nothing at all when every window is dedicated.
+              (set-window-buffer other scratch)
+              (set-window-dedicated-p other t)
+              (cl-letf (((symbol-function 'minibuffer-selected-window) #'ignore))
+                (rsr/agent-attachments--preview-in-window mini pane))
+              (should (eq (window-buffer mini) mini-buffer))
+              (should (eq (window-buffer main) scratch))
+              (should (eq (window-buffer other) scratch))
+              (set-window-dedicated-p main nil)
+              (set-window-dedicated-p other nil))))
+      (kill-buffer pane))))
+
 ;;;; History
 
 (defmacro rsr/agent-attachments-test--with-history (&rest body)

@@ -1572,14 +1572,27 @@ the same kind and target.  Derived rows are attachments, so none come with the
              (propertize "  unread" 'face 'warning))))))
 
 (defun rsr/agent-attachments--preview-in-window (window buffer)
-  "Show BUFFER in WINDOW for preview, using a main window from a side pane."
-  (when (window-parameter window 'window-side)
-    (setq window
-          (seq-find (lambda (other) (not (window-parameter other 'window-side)))
-                    (window-list (window-frame window) 'nomini window))))
-  (when window
-    (set-window-dedicated-p window nil)
-    (set-window-buffer window buffer)))
+  "Show BUFFER in WINDOW for preview, using a main window from a side pane.
+From the minibuffer window (selected while a child-frame popup such as
+Vertico-posframe shows the prompt) it uses the window the minibuffer was
+entered from: a buffer put in the active minibuffer window stays there,
+since the preview's restore leaves that window alone, and hides the prompt.
+When that window is a side pane or a minibuffer, it uses the first window of
+its frame that is neither and is not dedicated, and shows nothing when the
+frame has none."
+  (let* ((usable (lambda (w) (and (window-live-p w)
+                                  (not (window-minibuffer-p w))
+                                  (not (window-parameter w 'window-side)))))
+         (origin (if (window-minibuffer-p window) (minibuffer-selected-window) window))
+         (target (if (funcall usable origin)
+                     origin
+                   (seq-find (lambda (other) (and (funcall usable other)
+                                                  (not (window-dedicated-p other))))
+                             (window-list (window-frame (if (window-live-p origin) origin window))
+                                          'nomini)))))
+    (when target
+      (set-window-dedicated-p target nil)
+      (set-window-buffer target buffer))))
 
 (defun rsr/agent-attachments--preview-path (path)
   "Preview local PATH in another window as a temporary buffer."
