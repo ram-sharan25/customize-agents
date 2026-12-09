@@ -649,8 +649,9 @@ The records that describe a job hold only while it holds the terminal
 
 (defvar-local rsr/agent-session--turn-reported nil
   "Non-nil once this terminal's program has reported on the current turn.
-Set by any root OSC 7501 report, cleared by a hook that opens a turn or
-starts a new agent.  While no record holds, it settles the turn
+Set by a root OSC 7501 report (not by OSC 9;4 progress, which ghostel puts on
+the root record too but which speaks for no turn), cleared by a hook that
+opens a turn or starts a new agent.  While no record holds, it settles the turn
 \(`rsr/agent-sessions--source-status'): the program either said its turn was
 over and the user typed past it, or went away in the middle of it (its job
 left the terminal, the terminal ended).  Either way the row is `stopped', not

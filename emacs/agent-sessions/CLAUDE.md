@@ -322,11 +322,20 @@ program goes away mid-turn: a `PermissionRequest` answered in the program
 leaves the hooks at `needs-attention` until the next tool event, and a kill
 (or the keel terminal ending) in between would bring that back, amber, and on
 `?x` with a second alert. So the pane notes that its program has reported on
-the current turn, `rsr/agent-session--turn-reported`: set by any root report,
-cleared by a hook that opens a turn (`UserPromptSubmit`, `PreInvocation`) and
-by a new agent. With it set and no record holding, the turn is settled, the
-program having said it was over or gone away in it, and the row is `stopped`
-until the next turn, whatever the hooks of this one say. It is the pane's,
+the current turn, `rsr/agent-session--turn-reported`: set by a root OSC 7501
+report, cleared by a hook that opens a turn (`UserPromptSubmit`,
+`PreInvocation`) and by a new agent. With it set and no record holding, the
+turn is settled, the program having said it was over or gone away in it, and
+the row is `stopped` until the next turn, whatever the hooks of this one say.
+ConEmu OSC 9;4 progress does not set it: ghostel puts that on the root record
+too (only while no 7501 report has been seen, `ghostel-status--osc7501-seen`),
+but a bar that comes and goes speaks for no turn, and setting the mark on it
+silenced the hooks' `Stop` and `PermissionRequest` once the bar went. A 7501
+root `clear` from a program still running settles the turn too; that is
+kept, because Claude sends one as it exits, racing the shell taking the
+terminal back, so "is its job still in front" cannot tell an exit from a
+mid-session clear, and checking it would bring back a killed agent's stale
+hooks. It is the pane's,
 apart from the registry, which stays as the hooks wrote it for mail and the
 log; the focus hook still demotes the registry's `needs-attention` there, for
 the panes with no report.

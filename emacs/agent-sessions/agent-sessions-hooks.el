@@ -74,8 +74,11 @@ does not track is left alone."
       (when new
         (setq-local rsr/agent-sessions--records-job
                     (rsr/agent-sessions--foreground-job buf)))
-      ;; The program speaks for its turn from now on, after its record too.
-      (when (and root new)
+      ;; The program speaks for its turn from now on, after its record too:
+      ;; an OSC 7501 report, which ghostel marks as seen before it runs this.
+      ;; ConEmu OSC 9;4 progress also lands on the root record, but only says
+      ;; how far a bar is; a bar that comes and goes speaks for no turn.
+      (when (and root new (bound-and-true-p ghostel-status--osc7501-seen))
         (setq-local rsr/agent-session--turn-reported t))
       (unless (equal old new)
         (when (and root (not rsr/agent-keel--replayed))
