@@ -460,17 +460,19 @@ alert compares (`rsr/agent-hook-notify', `rsr/agent-sessions--program-status-cha
 A row has one source.  When its terminal has a root OSC 7501 record that still
 holds (`rsr/agent-sessions--holding-records'), the record is the status
 \(`rsr/agent-session-program-status-alist') and is `:program-status', for the
-row to draw its detail.  Without one, a turn the program reported over
-\(`rsr/agent-session--turn-over') is `stopped': seen, and settled for the
-hooks of that turn however late they come.  Otherwise the hooks' status,
-demoted by `rsr/agent-sessions--reconcile-status'.  `:subagents' counts the child records
-that hold.  RECORDS are the terminal's raw records, the current ones unless
+row to draw its detail.  Without one, a turn the program has reported on
+\(`rsr/agent-session--turn-reported') is settled, `stopped': it was over and
+seen, or the program went away in it, and the hooks of that turn, however
+late, no longer say anything.  Otherwise the hooks' status, demoted by
+`rsr/agent-sessions--reconcile-status'.  `:subagents' counts the child
+records that hold.  RECORDS are the terminal's raw records, the current ones unless
 the record hook passes those from before its change."
   (let* ((holding (rsr/agent-sessions--holding-records records buf))
          (record (cdr (assoc "" holding))))
     (list :status (cond
                    (record (rsr/agent-session--status-of-record record))
-                   ((buffer-local-value 'rsr/agent-session--turn-over buf) 'stopped)
+                   ((buffer-local-value 'rsr/agent-session--turn-reported buf)
+                    'stopped)
                    (t (rsr/agent-sessions--reconcile-status
                        (plist-get session :status) buf)))
           :program-status record

@@ -803,6 +803,54 @@ itself and (type) the user typing into the terminal, which acknowledges."
     (rsr/agent-hook-test--notify-event "term" "Stop" "sid" directory)
     (should (= 2 (length alerts)))))
 
+(ert-deftest rsr/agent-sessions-killed-mid-turn-settles-the-hooks ()
+  "An agent gone in the middle of a turn it reported on leaves no attention,
+though the hooks' PermissionRequest was answered only in the program."
+  (rsr/agent-sessions-test--with-ghostel-alerts
+    (setq groups '(200 . 100))
+    (rsr/agent-hook-test--notify-event "term" "UserPromptSubmit" "sid" directory)
+    (report 'working)
+    (rsr/agent-hook-test--notify-event "term" "PermissionRequest" "sid" directory)
+    (report 'blocked 'permission)
+    (report 'working)
+    (should (eq 'running (rsr/agent-sessions-test--row-status term)))
+    ;; Killed before its next tool event: the shell is in front.
+    (setq groups '(100 . 100))
+    (should (eq 'stopped (rsr/agent-sessions-test--row-status term)))
+    (should (= 1 (length alerts)))
+    ;; Killed while still blocked, too.
+    (setq groups '(200 . 100))
+    (report 'blocked 'permission)
+    (setq groups '(100 . 100))
+    (should (eq 'stopped (rsr/agent-sessions-test--row-status term)))))
+
+(ert-deftest rsr/agent-sessions-terminal-end-alerts-nothing ()
+  "A keel terminal ending mid-turn, after an answered permission, alerts nothing."
+  (skip-unless (and (require 'ghostel nil t) (fboundp 'ghostel-make-terminal)))
+  (rsr/agent-sessions-test--with-ghostel-alerts
+    (setq groups '(200 . 100))
+    (cl-letf (((symbol-function 'rsr/agent-keel--mark-ended) #'ignore)
+              ((symbol-function 'rsr/agent-keel--end-if-killed) #'ignore))
+      (rsr/agent-hook-test--notify-event "term" "UserPromptSubmit" "sid" directory)
+      (with-current-buffer term
+        (ghostel-make-terminal term :size '(80 . 20) :send #'ignore)
+        (setq-local rsr/agent-session-id "term")
+        (setq-local ghostel-notification-functions nil)
+        (rsr/agent-keel--handle term ?o "\e]7501;state=working\e\\")
+        (sleep-for 0.05)
+        (rsr/agent-hook-test--notify-event "term" "PermissionRequest" "sid" directory)
+        (rsr/agent-keel--handle term ?o "\e]7501;state=blocked:kind=permission\e\\")
+        (sleep-for 0.05)
+        (rsr/agent-keel--handle term ?o "\e]7501;state=working\e\\")
+        (sleep-for 0.05)
+        (should (= 1 (length alerts)))
+        ;; The pid goes with the terminal, so who is in front is unknown.
+        (setq groups nil)
+        (rsr/agent-keel--handle term ?x "137")
+        (sleep-for 0.05)
+        (should (= 1 (length alerts)))
+        (should (eq 'stopped (rsr/agent-sessions-test--row-status term)))))))
+
 (ert-deftest rsr/agent-sessions-hook-error-stays-until-a-new-turn ()
   "Without a report an error stays red when looked at, and a new turn clears it."
   (rsr/agent-sessions-test--with-alerts
