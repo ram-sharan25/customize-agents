@@ -324,7 +324,8 @@ leaves the hooks at `needs-attention` until the next tool event, and a kill
 `?x` with a second alert. So the pane notes that its program has reported on
 the current turn, `rsr/agent-session--turn-reported`: set by a root OSC 7501
 report, cleared by a hook that opens a turn (`UserPromptSubmit`,
-`PreInvocation`) and by a new agent. With it set and no record holding, the
+`PreInvocation`), by a new agent, and by `TeammateIdle`, which is news of
+another agent rather than a late hook of the reported turn. With it set and no record holding, the
 turn is settled, the program having said it was over or gone away in it, and
 the row is `stopped` until the next turn, whatever the hooks of this one say.
 ConEmu OSC 9;4 progress does not set it: ghostel puts that on the root record

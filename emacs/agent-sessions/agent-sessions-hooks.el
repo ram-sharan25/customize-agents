@@ -448,10 +448,12 @@ to the terminal that actually owns the event."
         ;; must be what the last hook said, not the last sync.
         (when (rsr/agent-keel-pane-p buf)
           (ignore-errors (rsr/agent-keel--record buf)))
-        ;; A new turn or a new agent: what the program said of the last turn
-        ;; no longer decides the row.
+        ;; A new turn, a new agent, or a teammate gone idle (news of another
+        ;; agent, not a late hook of the reported turn): what the program
+        ;; said of its last turn no longer decides the row.
         (when (or (null existing)
-                  (member event-name '("UserPromptSubmit" "PreInvocation")))
+                  (member event-name '("UserPromptSubmit" "PreInvocation"
+                                       "TeammateIdle")))
           (with-current-buffer buf (setq-local rsr/agent-session--turn-reported nil)))
         ;; The row's status moves with this event only when the hooks are its
         ;; source; with a record that holds it is the record's either way.

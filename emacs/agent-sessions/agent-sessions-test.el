@@ -872,6 +872,20 @@ though the hooks' PermissionRequest was answered only in the program."
         (should (= 1 (length alerts)))
         (should (eq 'stopped (rsr/agent-sessions-test--row-status term)))))))
 
+(ert-deftest rsr/agent-sessions-teammate-idle-between-turns-alerts ()
+  "A teammate gone idle after a turn typed past is news, not a late hook."
+  (rsr/agent-sessions-test--with-ghostel-alerts
+    (rsr/agent-hook-test--notify-event "term" "UserPromptSubmit" "sid" directory)
+    (report 'working)
+    (report 'done)
+    (rsr/agent-session--clear-attention term)
+    (type)
+    (rsr/agent-hook-test--notify-event "term" "Stop" "sid" directory)
+    (should (eq 'stopped (rsr/agent-sessions-test--row-status term)))
+    (rsr/agent-hook-test--notify-event "term" "TeammateIdle" "sid" directory)
+    (should (eq 'needs-attention (rsr/agent-sessions-test--row-status term)))
+    (should (= 2 (length alerts)))))
+
 (ert-deftest rsr/agent-sessions-hook-error-stays-until-a-new-turn ()
   "Without a report an error stays red when looked at, and a new turn clears it."
   (rsr/agent-sessions-test--with-alerts
