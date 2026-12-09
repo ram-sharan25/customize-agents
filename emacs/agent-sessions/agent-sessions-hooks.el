@@ -41,6 +41,17 @@ delay after its first pending event."
       (setq rsr/agent-sessions--hook-refresh-timer
             (run-at-time delay nil #'rsr/agent-sessions--flush-hook-refresh)))))
 
+(defun rsr/agent-sessions--program-status-changed (id old new)
+  "Schedule a redraw when child record ID appears or disappears.
+OLD and NEW are the record plists before and after the change."
+  (when (and (stringp id) (not (string-empty-p id))
+             (not (eq (null old) (null new))))
+    (rsr/agent-sessions--schedule-hook-refresh)))
+
+(with-eval-after-load 'ghostel-status
+  (add-hook 'ghostel-program-status-functions
+            #'rsr/agent-sessions--program-status-changed))
+
 ;; A reload of this module alone must also replace any pending timer.
 (rsr/agent-sessions--reload-hook-refresh)
 
