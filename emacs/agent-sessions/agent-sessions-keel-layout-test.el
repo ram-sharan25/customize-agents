@@ -1416,8 +1416,6 @@ checks the window and puts its buffer back."
       (let ((conf (current-window-configuration)))
         (set-window-buffer mini (get-buffer-create " *Echo Area 0*"))
         (rsr/agent-keel-layout-test--with-prompt
-         ;; Batch `minibuffer-message' sits out its timeout.
-         (cl-letf (((symbol-function 'minibuffer-message) #'ignore))
           (let ((own (window-buffer mini)))
             (set-window-configuration conf)
             (should (eq (window-buffer mini) own))
@@ -1429,7 +1427,7 @@ checks the window and puts its buffer back."
             (set-window-buffer mini pane)
             (rsr/agent-sessions--guard-minibuffer-window)
             (should (eq (window-buffer mini) own))
-            (should (= 2 (length rsr/agent-sessions--minibuffer-trips))))))))))
+            (should (= 2 (length rsr/agent-sessions--minibuffer-trips)))))))))
 
 (ert-deftest rsr/agent-sessions-ace-pick-never-returns-the-minibuffer-window ()
   ;; ace-window lists the active minibuffer window; picking its letter used to
@@ -1505,6 +1503,24 @@ checks the window and puts its buffer back."
                           window-buffer-change-functions)))
     (rsr/agent-sessions--install-minibuffer-tripwire)))
 
+(ert-deftest rsr/agent-sessions-tripwire-never-waits ()
+  ;; `minibuffer-message' sits out `minibuffer-message-timeout' (2 s) with timers
+  ;; running nested, inside redisplay or the caller of `set-window-configuration'.
+  (rsr/agent-keel-layout-test--with
+    (let ((pane (rsr/agent-keel-layout-test--pane "ta" "g1"))
+          (rsr/agent-sessions--minibuffer-trips nil)
+          (slept nil))
+      (rsr/agent-keel-layout-test--with-prompt
+        (let* ((mini (minibuffer-window)) (own (window-buffer mini))
+               (start (float-time)))
+          (set-window-buffer mini pane)
+          (cl-letf (((symbol-function 'sit-for) (lambda (&rest _) (setq slept t)))
+                    ((symbol-function 'sleep-for) (lambda (&rest _) (setq slept t))))
+            (rsr/agent-sessions--guard-minibuffer-window))
+          (should (eq (window-buffer mini) own))
+          (should-not slept)
+          (should (< (- (float-time) start) 1.0)))))))
+
 (ert-deftest rsr/agent-sessions-tripwire-repairs-before-it-records-and-never-signals ()
   ;; A tty Emacs signalled from `backtrace' (wrong-type-argument stringp 5000)
   ;; before the repair ran, leaving the pane in the prompt window.
@@ -1518,7 +1534,7 @@ checks the window and puts its buffer back."
                      (lambda () (signal 'wrong-type-argument '(stringp 5000))))
                     ((symbol-function 'recent-keys)
                      (lambda (&rest _) (error "no keys")))
-                    ((symbol-function 'minibuffer-message)
+                    ((symbol-function 'message)
                      (lambda (&rest _) (error "no message"))))
             (should (progn (rsr/agent-sessions--guard-minibuffer-window) t)))
           (should (eq (window-buffer mini) own))

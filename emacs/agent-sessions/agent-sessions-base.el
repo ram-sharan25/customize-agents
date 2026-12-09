@@ -278,8 +278,10 @@ its record names the redisplay's command, not who put the pane there."
           (setq rsr/agent-sessions--minibuffer-trips
                 (seq-take rsr/agent-sessions--minibuffer-trips 20)))
         (ignore-errors
-          (minibuffer-message "agent-sessions: %s was in this window; prompt put back"
-                              (buffer-name buffer))))
+          ;; Not `minibuffer-message': it sits out its 2 s timeout, nested
+          ;; inside redisplay or the caller of `set-window-configuration'.
+          (message "agent-sessions: %s was in the minibuffer window; prompt put back"
+                   (buffer-name buffer))))
     (error nil)))
 
 (defun rsr/agent-sessions--install-minibuffer-tripwire ()
