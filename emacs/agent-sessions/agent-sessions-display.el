@@ -177,11 +177,14 @@ fall back to another window."
            (aw-ignored-buffers (append (list rsr/agent-sessions-buffer-name
                                              rsr/agent-sessions-working-view-buffer-name)
                                        aw-ignored-buffers))
-           (candidates (aw-window-list)))
+           ;; ace-window lists the active minibuffer window like any other.
+           (candidates (seq-filter #'rsr/agent-sessions--pane-window-p (aw-window-list))))
       (cond
        ((cdr candidates)
         (let ((window (aw-select " Ace - Open" #'identity)))
-          (if (window-live-p window) window (signal 'quit nil))))
+          (cond ((rsr/agent-sessions--pane-window-p window) window)
+                ((window-live-p window) (user-error "Not the minibuffer window"))
+                (t (signal 'quit nil)))))
        ((and candidates split-lone)
         (aw-split-window-fair (car candidates)))))))
 
@@ -189,7 +192,7 @@ fall back to another window."
   "`display-buffer' action for RET: ask with ace-window only given a choice.
 A BUFFER already on screen, or a single window beside the dashboard, returns
 nil, so the caller's action reuses that window without asking."
-  (unless (get-buffer-window buffer)
+  (unless (rsr/agent-sessions--buffer-window buffer)
     (let ((before (window-list)))
       (when-let ((window (rsr/agent-sessions--ace-pick)))
         (window--display-buffer buffer window
@@ -203,10 +206,10 @@ already on screen keeps its window, since a second copy of the same terminal
 is no use.  From a side, dedicated or minibuffer window (the dashboard)
 return nil, so the caller's action picks a window instead."
   (let* ((selected (selected-window))
-         (window (or (get-buffer-window buffer)
+         (window (or (rsr/agent-sessions--buffer-window buffer)
                      (and (not (window-parameter selected 'window-side))
                           (not (window-dedicated-p selected))
-                          (not (window-minibuffer-p selected))
+                          (rsr/agent-sessions--pane-window-p selected)
                           selected))))
     (when window
       (window--display-buffer buffer window 'reuse alist))))
@@ -217,7 +220,7 @@ Unlike RET it asks even between two windows, and a single window beside the
 dashboard is split rather than replaced.  A window split for BUFFER is
 deleted again by `q'.  A BUFFER already on screen returns nil, so the
 caller's action selects it: a second copy of the same terminal is no use."
-  (unless (get-buffer-window buffer)
+  (unless (rsr/agent-sessions--buffer-window buffer)
     (let* ((before (window-list))
            (window (rsr/agent-sessions--ace-pick t)))
       (when window

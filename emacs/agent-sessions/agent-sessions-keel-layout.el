@@ -20,6 +20,9 @@
 
 (declare-function rsr/agent-sessions--create-terminal "agent-sessions")
 (declare-function rsr/agent-sessions--checkout "agent-sessions")
+(declare-function rsr/agent-sessions--put-buffer "agent-sessions-base")
+(declare-function rsr/agent-sessions--pane-window-p "agent-sessions-base")
+(declare-function rsr/agent-sessions--buffer-window "agent-sessions-base")
 (declare-function rsr/agent-sessions--terminal-send "agent-sessions")
 (declare-function rsr/agent-sessions--new-terminal-at-point "agent-sessions")
 (declare-function rsr/agent-sessions-select-agent "agent-sessions")
@@ -102,6 +105,8 @@ A pane shown twice is kept in its first window only unless KEEP-DUPLICATES."
 A terminal with no pane keeps its \"keel:<id>\" name, which no buffer has,
 so `window-state-put' drops its window.  A split STATE is put as a
 combination of its own, never joined to ROOT's parent's."
+  (when (window-minibuffer-p root)
+    (error "keel: cannot put a window state in a minibuffer window"))
   (let ((state (rsr/agent-keel--state-rename
                 state
                 (lambda (name)
@@ -152,7 +157,7 @@ for the whole place, and a member of a set brings the set as it was left,
 around a member already on screen when the set has its place there.
 With SINGLE, do not bring other members of BUF's split set."
   (rsr/agent-keel-save-layout)
-  (if-let* ((win (get-buffer-window buf)))
+  (if-let* ((win (rsr/agent-sessions--buffer-window buf)))
       (progn
         (unless display (select-window win))
         (rsr/agent-keel--note-used buf)
@@ -185,7 +190,7 @@ DISPLAY and SINGLE as for `rsr/agent-keel-show'."
               (if display
                   (display-buffer buf rsr/agent-sessions-other-window-action)
                 (pop-to-buffer buf rsr/agent-sessions-other-window-action))
-              (get-buffer-window buf))))
+              (rsr/agent-sessions--buffer-window buf))))
     (unless w
       (user-error "keel: no window to show %s in" (buffer-name buf)))
     ;; A window of another set's place was replaced: the place goes with it.
@@ -451,7 +456,7 @@ kept as it was the last time the set was whole."
   (when-let* ((place (rsr/agent-keel--set-place set-id))
               ((seq-every-p (lambda (id)
                               (let ((pane (rsr/agent-keel--buffer-for-owner-id id)))
-                                (or (null pane) (get-buffer-window pane))))
+                                (or (null pane) (rsr/agent-sessions--buffer-window pane))))
                             (rsr/agent-keel--set-members set-id))))
     (puthash set-id place rsr/agent-keel--set-places)
     (let ((state (rsr/agent-keel--state-get place))
@@ -468,6 +473,8 @@ kept as it was the last time the set was whole."
   "Put SET-ID as it was left into WINDOW, for its member BUF; return BUF's window.
 WINDOW may be internal, the set's place: its windows are replaced.  A member
 the saved state has never held is split off below the place."
+  (unless (rsr/agent-sessions--pane-window-p window)
+    (error "keel: no ordinary window to put %s in" (buffer-name buf)))
   (let ((state (rsr/agent-keel--set-state set-id))
         (parent (window-parent window))
         (live (seq-filter #'rsr/agent-keel--buffer-for-owner-id
@@ -478,19 +485,19 @@ the saved state has never held is split off below the place."
         (let ((first (car (rsr/agent-keel--subtree-windows window))))
           (delete-other-windows-internal first window)
           (setq window first)))
-      (set-window-buffer window buf))
+      (rsr/agent-sessions--put-buffer window buf))
     ;; The place is what now stands where WINDOW stood.
-    (let ((place (get-buffer-window buf)))
+    (let ((place (rsr/agent-sessions--buffer-window buf)))
       (while (and (window-parent place) (not (eq (window-parent place) parent)))
         (setq place (window-parent place)))
       (dolist (id live)
         (let ((pane (rsr/agent-keel--buffer-for-owner-id id)))
-          (unless (get-buffer-window pane)
+          (unless (rsr/agent-sessions--buffer-window pane)
             (let ((window-combination-limit t))
-              (set-window-buffer (split-window place nil 'below) pane))
+              (rsr/agent-sessions--put-buffer (split-window place nil 'below) pane))
             (setq place (window-parent place)))))
       (puthash set-id place rsr/agent-keel--set-places))
-    (get-buffer-window buf)))
+    (rsr/agent-sessions--buffer-window buf)))
 
 ;;; Keys
 
@@ -581,7 +588,7 @@ The shell comes first: if it cannot be opened, no window is split."
     (unless (and (window-valid-p place)
                  (memq (selected-window) (rsr/agent-keel--subtree-windows place)))
       (puthash set (window-parent window) rsr/agent-keel--set-places))
-    (set-window-buffer window buf)
+    (rsr/agent-sessions--put-buffer window buf)
     (select-window window)
     buf))
 
