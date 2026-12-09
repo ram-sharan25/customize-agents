@@ -706,6 +706,7 @@ itself and (type) the user typing into the terminal, which acknowledges."
                (setq-local ghostel-program-status nil)
                (setq default-directory (file-name-as-directory directory)))
              (puthash "term" term rsr/agent-session-id->buffer)
+             (rsr/agent-sessions--take-status-alerts term)
              (cl-flet ((set-record (record)
                          (with-current-buffer term
                            (let ((old (cdr (assoc "" ghostel-program-status))))
