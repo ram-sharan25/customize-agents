@@ -338,6 +338,16 @@ Hidden session rows remain candidates."
   (interactive)
   (rsr/agent-sessions--goto-row 'prev #'rsr/agent-sessions--attention-p))
 
+;; The message a program sends with its status is on its row's `help-echo'
+;; (`rsr/agent-sessions--record-echo'); eldoc shows it as point moves.
+(defun rsr/agent-sessions--eldoc (&rest _)
+  "What the program on the row at point last reported, for `eldoc'."
+  (get-text-property (line-beginning-position) 'help-echo))
+
+(eldoc-add-command 'rsr/agent-sessions-next 'rsr/agent-sessions-prev
+                   'rsr/agent-sessions-next-attention
+                   'rsr/agent-sessions-prev-attention)
+
 (defun rsr/agent-sessions--group-at-point ()
   "Return (SCOPE KEYS KEY) for the reorderable thing at point, or nil.
 SCOPE is its manual-order scope, KEYS the manual-order keys of every sibling
@@ -490,6 +500,7 @@ folders and workspace names; `W' toggles working-view membership."
   ;; Cut long titles at the window edge rather than wrapping them: the
   ;; dashboard is meant to fit a narrow side window, one line per row.
   (setq-local truncate-lines t)
+  (add-hook 'eldoc-documentation-functions #'rsr/agent-sessions--eldoc nil t)
   (add-hook 'post-command-hook
             #'rsr/agent-sessions--sync-default-directory nil t)
   (add-hook 'window-size-change-functions

@@ -29,6 +29,13 @@
        :background "#4a1010" :foreground "#ff8f8f"))
   "Face for a session row in the error state (spans the full row).")
 
+(defface rsr/agent-session-done
+  '((t :inherit success :weight bold :extend t
+       :background "#123d24" :foreground "#8ee6a8"))
+  "Face for a session row whose program reported its turn done (spans the full row).
+Green beside the amber of a blocked row, so \"finished, look when you like\"
+reads apart from \"stuck until you act\".")
+
 (defface rsr/agent-session-on-screen
   '((((background dark)) :background "#1f2f3a" :extend t)
     (t :background "#e3edf3" :extend t))
@@ -40,9 +47,14 @@ more.")
   '((t :inherit font-lock-function-name-face :weight bold))
   "Face for `rsr/agent-sessions-on-screen-glyph'.")
 
-(defun rsr/agent-sessions--face-for (status)
+(defun rsr/agent-sessions--face-for (status &optional record)
+  "The face spanning a row with STATUS and its OSC 7501 RECORD, if any.
+A band for each status that wants the user: green for a record that is done,
+amber for any other attention, red for an error."
   (pcase status
-    ('needs-attention 'rsr/agent-session-needs-attention)
+    ('needs-attention (if (eq (plist-get record :state) 'done)
+                          'rsr/agent-session-done
+                        'rsr/agent-session-needs-attention))
     ('error 'rsr/agent-session-error)
     (_ 'default)))
 
@@ -176,18 +188,58 @@ unopened file or link), whose color must hold across the whole line."
     ('not-running 'rsr/agent-session-status-not-running)
     (_ 'rsr/agent-session-status)))
 
-(defun rsr/agent-sessions--status-glyph (status)
+(defun rsr/agent-sessions--attention-face (status &optional record)
+  "The color of attention STATUS with RECORD where no row band carries it.
+The bands' colors in a single face: `success' for done, `error' for an
+error, `warning' for the rest."
+  (cond ((eq status 'error) 'error)
+        ((eq (plist-get record :state) 'done) 'success)
+        (t 'warning)))
+
+(defun rsr/agent-sessions--status-glyph (status &optional record)
   "The glyph that stands for STATUS at the start of a session row.
 A glyph rather than the status word keeps the row narrow enough for a side
-window; the needs-attention and error row faces still span the whole line."
-  (pcase status
-    ('running "●")
-    ('idle "◐")
-    ('stopped "○")
-    ('needs-attention "●")
+window; the attention and error row faces still span the whole line.  With
+RECORD, the root OSC 7501 record STATUS came from, the glyph says what the
+status cannot: how far a working program is, which kind of block it waits on
+\(`!' a permission, `?' a question, `⚷' a login), or that it is done (`✓')."
+  (pcase (plist-get record :state)
+    ('working (rsr/agent-sessions--progress-glyph (plist-get record :progress)))
+    ('blocked (pcase (plist-get record :kind)
+                ('question "?")
+                ('auth "⚷")
+                (_ "!")))
+    ('done "✓")
     ('error "✖")
-    ('not-running "◌")
-    (_ " ")))
+    ('idle "○")
+    (_ (pcase status
+         ('running "●")
+         ('idle "◐")
+         ('stopped "○")
+         ('needs-attention "●")
+         ('error "✖")
+         ('not-running "◌")
+         (_ " ")))))
+
+(defun rsr/agent-sessions--progress-glyph (progress)
+  "`●' for a working program, filled as far as PROGRESS (0-100), if it says."
+  (cond ((null progress) "●")
+        ((< progress 38) "◔")
+        ((< progress 63) "◑")
+        ((< progress 88) "◕")
+        (t "●")))
+
+(defun rsr/agent-sessions--record-echo (record)
+  "What the OSC 7501 RECORD says, for its row's tooltip and eldoc, or nil.
+The row shows only its glyph and progress; the message goes here."
+  (when record
+    (let ((kind (plist-get record :kind))
+          (progress (plist-get record :progress))
+          (msg (plist-get record :msg)))
+      (concat (symbol-name (plist-get record :state))
+              (and kind (format " (%s)" kind))
+              (and progress (format " %d%%" progress))
+              (and msg (concat ": " msg))))))
 
 (defun rsr/agent-sessions--detail (string)
   "STRING in `rsr/agent-session-detail', or \"\" for an empty one."
@@ -343,6 +395,22 @@ The agent goes last: the title is what tells rows apart."
             (propertize (format "%s" agent)
                         'font-lock-face 'rsr/agent-session-agent))))
 
+(defface rsr/agent-session-progress
+  '((t :inherit font-lock-constant-face))
+  "Face for the progress bar a working program reports on its row.")
+
+(defun rsr/agent-sessions--row-part-progress (entry _ctx)
+  "`▰▰▰▱▱ 60%' for the progress ENTRY's working program reports, or nil."
+  (let* ((record (plist-get (plist-get entry :session) :program-status))
+         (progress (and (eq (plist-get record :state) 'working)
+                        (plist-get record :progress))))
+    (when progress
+      (let ((filled (floor (+ progress 10) 20)))
+        (propertize (format "  %s%s %d%%"
+                            (make-string filled ?▰) (make-string (- 5 filled) ?▱)
+                            progress)
+                    'font-lock-face 'rsr/agent-session-progress)))))
+
 (defun rsr/agent-sessions--row-part-subagents (entry _ctx)
   "`↳N' for the N child records (subagents) of ENTRY's program, or nil.
 The count is the row session's `:subagents' (`rsr/agent-sessions--row-session')."
@@ -358,7 +426,8 @@ The count is the row session's `:subagents' (`rsr/agent-sessions--row-session').
     rsr/agent-sessions--row-part-branch
     rsr/agent-sessions--row-part-path
     rsr/agent-sessions--row-part-agent
-    rsr/agent-sessions--row-part-subagents)
+    rsr/agent-sessions--row-part-subagents
+    rsr/agent-sessions--row-part-progress)
   "Ordered list of functions that build the body of a dashboard session row.
 Each function is called with (ENTRY CONTEXT), where ENTRY is the session
 entry plist and CONTEXT is a plist (including `:suppress-parent-note'), and
@@ -398,8 +467,9 @@ indentation conveys the relationship."
   (let* ((id (plist-get entry :id))
          (session (plist-get entry :session))
          (status (plist-get session :status))
-         (face (rsr/agent-sessions--face-for status))
-         (marker (propertize (concat (rsr/agent-sessions--status-glyph status) " ")
+         (record (plist-get session :program-status))
+         (face (rsr/agent-sessions--face-for status record))
+         (marker (propertize (concat (rsr/agent-sessions--status-glyph status record) " ")
                              'font-lock-face (rsr/agent-sessions--status-face status)))
          (indent (make-string (* 2 (or depth 0)) ?\s))
          ;; A child row draws `└' in its last indent step, so the tie to the
@@ -420,12 +490,14 @@ indentation conveys the relationship."
       ;; collapsible body; with no note the body is empty and magit shows no
       ;; fold indicator.
       (magit-insert-heading
-        (rsr/agent-sessions--row-text
-         (concat base connector marker
-                 (rsr/agent-sessions--render-row-parts entry ctx))
-         (rsr/agent-sessions--session-state session)
-         "\n"
-         face))
+        (let ((row (rsr/agent-sessions--row-text
+                    (concat base connector marker
+                            (rsr/agent-sessions--render-row-parts entry ctx))
+                    (rsr/agent-sessions--session-state session)
+                    "\n"
+                    face))
+              (echo (rsr/agent-sessions--record-echo record)))
+          (if echo (propertize row 'help-echo echo) row)))
       (rsr/agent-sessions--insert-note
        (rsr/agent-sessions--session-note-keys session)
        (concat base indent "    ")))))

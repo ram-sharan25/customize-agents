@@ -966,6 +966,85 @@ No program is in front unless BODY rebinds `--foreground-command'."
   (should (equal (rsr/agent-sessions--status-glyph 'needs-attention) "●"))
   (should (equal (rsr/agent-sessions--status-glyph 'error) "✖")))
 
+(ert-deftest rsr/agent-sessions-status-glyph-per-record ()
+  "A record's glyph names its state, its kind of block or its progress."
+  (dolist (case '(((:state working) . "●")
+                  ((:state working :progress 10) . "◔")
+                  ((:state working :progress 50) . "◑")
+                  ((:state working :progress 75) . "◕")
+                  ((:state working :progress 95) . "●")
+                  ((:state blocked :kind permission) . "!")
+                  ((:state blocked :kind question) . "?")
+                  ((:state blocked :kind auth) . "⚷")
+                  ((:state blocked) . "!")
+                  ((:state done) . "✓")
+                  ((:state error) . "✖")
+                  ((:state idle) . "○")))
+    (let ((record (car case)))
+      (should (equal (cdr case)
+                     (rsr/agent-sessions--status-glyph
+                      (rsr/agent-session--status-of-record record) record))))))
+
+(ert-deftest rsr/agent-sessions-row-band-per-record ()
+  "Done is green, any other attention amber, an error red."
+  (should (eq 'rsr/agent-session-done
+              (rsr/agent-sessions--face-for 'needs-attention '(:state done))))
+  (should (eq 'rsr/agent-session-needs-attention
+              (rsr/agent-sessions--face-for 'needs-attention '(:state blocked :kind question))))
+  (should (eq 'rsr/agent-session-needs-attention
+              (rsr/agent-sessions--face-for 'needs-attention)))
+  (should (eq 'rsr/agent-session-error
+              (rsr/agent-sessions--face-for 'error '(:state error))))
+  (should (eq 'default (rsr/agent-sessions--face-for 'running '(:state working)))))
+
+(ert-deftest rsr/agent-sessions-row-draws-its-record ()
+  "A row shows the record's glyph, band and progress; its message is the tooltip."
+  (cl-letf (((symbol-function 'rsr/agent-sessions--icon) (lambda (&rest _) ""))
+            ((symbol-function 'rsr/agent-sessions--session-state) #'ignore)
+            ((symbol-function 'rsr/agent-orchestration--row-badge) (lambda (_) ""))
+            ((symbol-function 'rsr/agent-workspace--session-key) #'ignore)
+            ((symbol-function 'rsr/agent-sessions--insert-note) #'ignore))
+    (let ((render
+           (lambda (record)
+             (with-temp-buffer
+               (rsr/agent-sessions-mode)
+               (let ((inhibit-read-only t)
+                     (rsr/agent-sessions--row-status nil)
+                     (rsr/agent-sessions--row-buffers nil))
+                 (rsr/agent-sessions--insert-session
+                  (list :id "r" :title "Release"
+                        :session (list :status (rsr/agent-session--status-of-record record)
+                                       :program-status record)))
+                 (goto-char (point-min))
+                 (list (buffer-substring-no-properties (point-min) (line-end-position))
+                       (get-text-property (point) 'font-lock-face)
+                       (rsr/agent-sessions--eldoc)))))))
+      (pcase-let ((`(,text ,face ,echo)
+                   (funcall render '(:state done :msg "Turn finished"))))
+        (should (string-prefix-p "    ✓ Release" text))
+        (should (memq 'rsr/agent-session-done (ensure-list face)))
+        (should (equal "done: Turn finished" echo)))
+      (pcase-let ((`(,text ,_face ,echo)
+                   (funcall render '(:state working :progress 60 :msg "Step 3 of 5"))))
+        (should (equal "    ◑ Release  ▰▰▰▱▱ 60%" text))
+        (should (equal "working 60%: Step 3 of 5" echo)))
+      (pcase-let ((`(,text ,_face ,echo) (funcall render nil)))
+        (should (equal "    ○ Release" text))
+        (should-not echo)))))
+
+(ert-deftest rsr/agent-sessions-kill-picker-draws-the-record ()
+  "The kill picker shows a record's glyph, colored as the dashboard's band."
+  (let* ((item '(:unread 0 :entry (:session (:status needs-attention
+                                   :program-status (:state blocked :kind auth)))))
+         (prefix (nth 1 (rsr/agent-sessions--kill-picker-affix "Title" item nil))))
+    (should (equal "⚷ " (substring-no-properties prefix)))
+    (should (eq 'warning (get-text-property 0 'face prefix))))
+  (let* ((item '(:unread 0 :entry (:session (:status needs-attention
+                                   :program-status (:state done)))))
+         (prefix (nth 1 (rsr/agent-sessions--kill-picker-affix "Title" item nil))))
+    (should (equal "✓ " (substring-no-properties prefix)))
+    (should (eq 'success (get-text-property 0 'face prefix)))))
+
 (ert-deftest rsr/agent-sessions-every-listed-state-has-a-face ()
   (dolist (state rsr/agent-sessions-states)
     (should (rsr/agent-sessions--state-face state)))

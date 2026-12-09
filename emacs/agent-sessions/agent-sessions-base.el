@@ -786,7 +786,7 @@ KIND is a line kind, or an agent type string for a session row (`agent' for an
 agent not listed); FACE colors the icon.")
 
 (defconst rsr/agent-sessions--highlight-faces
-  '(rsr/agent-session-needs-attention rsr/agent-session-error
+  '(rsr/agent-session-needs-attention rsr/agent-session-done rsr/agent-session-error
     rsr/agent-session-file-unvisited rsr/agent-session-link-unvisited)
   "Line faces that must keep their color over the parts' own faces.")
 

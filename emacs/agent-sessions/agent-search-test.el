@@ -2698,5 +2698,15 @@
           (should (equal (get-text-property 0 'font-lock-face icon) (get-text-property 3 'face prefix)))
           (unless kind (should-not (equal icon (rsr/agent-sessions--icon 'agent)))))))))
 
+(ert-deftest rsr/agent-search-view-draws-the-record ()
+  "A `@view' row has the dashboard's glyph and band for its record."
+  (let* ((rsr/agent-sessions-icons nil)
+         (item '(:unread 0 :entry (:session (:status needs-attention
+                                             :program-status (:state done)))))
+         (display (rsr/agent-search--view-display "Title" item nil "claude")))
+    (should (string-prefix-p " ✓ " (substring-no-properties (nth 1 display))))
+    (should (memq 'rsr/agent-session-done
+                  (ensure-list (get-text-property 1 'face (nth 1 display)))))))
+
 (provide 'agent-search-test)
 ;;; agent-search-test.el ends here
