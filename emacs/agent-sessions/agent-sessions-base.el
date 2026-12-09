@@ -442,14 +442,6 @@ blocked, progress, a message), which the row draws.")
   (alist-get (plist-get record :state) rsr/agent-session-program-status-alist
              'stopped))
 
-(defun rsr/agent-session--status-of (session record)
-  "The status SESSION takes from its source, before display-time changes.
-RECORD is the root OSC 7501 record of its terminal, or nil: with one the
-record's status, else the hooks' `:status'."
-  (if record
-      (rsr/agent-session--status-of-record record)
-    (plist-get session :status)))
-
 (defun rsr/agent-sessions--canonical-path (path)
   "Return PATH canonicalized to a directory name for use as a hash-table key."
   (when path
@@ -647,6 +639,12 @@ This prevents fork auto-detection from restoring a relationship removed with
 (defvar-local rsr/agent-sessions--ending nil
   "Non-nil while this terminal buffer is being ended (`rsr/agent-sessions--end-buffer').
 The owner's report of the kill that caused it must not end it a second time.")
+
+(defvar-local rsr/agent-sessions--records-job nil
+  "The job in front of this terminal when its OSC 7501 records last changed.
+A process group, `shell' when none was (the report was a dead program's late
+output), or nil when the platform could not say.  The records that describe a
+job hold only while it holds the terminal (`rsr/agent-sessions--holding-records').")
 
 (defvar-local rsr/agent-session--marked-unread nil
   "When non-nil, the user marked this session as needing attention (`u').

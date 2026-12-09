@@ -403,61 +403,87 @@ is why the SessionStart mapping in `rsr/agent-session-status-alist' — not this
     status))
 
 (defun rsr/agent-sessions--program-records (buf)
-  "The OSC 7501 records of BUF's terminal that still hold, or nil.
+  "The OSC 7501 records BUF's terminal holds, as ghostel keeps them, or nil.
 The one reader of ghostel's buffer-local `ghostel-program-status', an alist of
 \(ID . RECORD), most recently updated first: \"\" is the program itself, any
 other id a child (Claude sends one per running subagent).  A variable read, no
-process or query, so the render path may call it.
-`working' and `blocked' last only while their program runs: ghostel drops them
-at its exit or the next prompt, but a keel pane sees neither (its process is
-the owner's connection, and the owner's shell sends no prompt marks), so an
-agent killed mid-turn would keep them for good.  They are left out here when
-the shell is in front, the test `rsr/agent-sessions--reconcile-status' makes
-of the hooks' `running'; it costs its kernel read only when such a record is
-there."
-  (let ((records (and (buffer-live-p buf)
-                      (buffer-local-boundp 'ghostel-program-status buf)
-                      (buffer-local-value 'ghostel-program-status buf))))
-    (if (and (seq-some #'rsr/agent-sessions--record-running-p records)
-             (rsr/agent-sessions--shell-in-front-p buf))
-        (seq-remove #'rsr/agent-sessions--record-running-p records)
-      records)))
+process or query, so the render path may call it.  Which of them still say
+anything is `rsr/agent-sessions--holding-records'."
+  (and (buffer-live-p buf)
+       (buffer-local-boundp 'ghostel-program-status buf)
+       (buffer-local-value 'ghostel-program-status buf)))
 
-(defun rsr/agent-sessions--record-running-p (entry)
-  "Non-nil when the (ID . RECORD) ENTRY lasts only while its program runs."
-  (memq (plist-get (cdr entry) :state) '(working blocked)))
+(defun rsr/agent-sessions--record-lasting-p (entry)
+  "Non-nil when the (ID . RECORD) ENTRY waits to be seen: `done' or `error'."
+  (memq (plist-get (cdr entry) :state) '(done error)))
+
+(defun rsr/agent-sessions--holding-records (records buf)
+  "The RECORDS of BUF's terminal that still say something.
+`done' and `error' wait to be seen, and ghostel drops them on input.  Every
+other state (`working', `blocked', `idle') describes the job that sent it, so
+it holds only while that job holds the terminal: the one in front when the
+records last changed (`rsr/agent-sessions--records-job').  ghostel drops
+`working' and `blocked' itself at the program's exit or the next prompt, but a
+keel pane sees neither (its process is the owner's connection, and its shell
+sends no prompt marks), so without this a killed agent's report would live on
+under the shell or the next job.  A report that arrived with the shell in front
+had no job left to describe (output read after its program exited) and never
+holds.  Where the platform cannot say who is in front, every record holds.
+Reads the kernel only when a record that can lapse is there."
+  (let ((job (buffer-local-value 'rsr/agent-sessions--records-job buf)))
+    (if (or (null job)
+            (seq-every-p #'rsr/agent-sessions--record-lasting-p records)
+            (and (integerp job)
+                 (let ((now (rsr/agent-sessions--foreground-job buf)))
+                   (or (null now) (eql now job)))))
+        records
+      (seq-filter #'rsr/agent-sessions--record-lasting-p records))))
+
+(cl-defun rsr/agent-sessions--source-status
+    (session buf &optional (records (rsr/agent-sessions--program-records buf)))
+  "What SESSION's row in BUF takes from its source: (:status :program-status :subagents).
+The one decision of a row's status, made the same way for the row drawn
+\(`rsr/agent-sessions--row-session') and for both sides of every change an
+alert compares (`rsr/agent-hook-notify', `rsr/agent-sessions--program-status-changed').
+A row has one source.  When its terminal has a root OSC 7501 record that still
+holds (`rsr/agent-sessions--holding-records'), the record is the status
+\(`rsr/agent-session-program-status-alist') and is `:program-status', for the
+row to draw its detail.  Otherwise the hooks' status, demoted by
+`rsr/agent-sessions--reconcile-status'.  `:subagents' counts the child records
+that hold.  RECORDS are the terminal's raw records, the current ones unless
+the record hook passes those from before its change."
+  (let* ((holding (rsr/agent-sessions--holding-records records buf))
+         (record (cdr (assoc "" holding))))
+    (list :status (if record
+                      (rsr/agent-session--status-of-record record)
+                    (rsr/agent-sessions--reconcile-status
+                     (plist-get session :status) buf))
+          :program-status record
+          :subagents (cl-count-if-not (lambda (entry) (string-empty-p (car entry)))
+                                      holding))))
 
 (defun rsr/agent-sessions--row-session (session buf)
   "SESSION as the row of BUF's terminal shows it: a copy with its `:status'.
-The one place that decides what a row shows; every reader of a row's status
-gets it from here, through `rsr/agent-sessions--live-entries'.  A row has one
-source of status.  When the terminal holds a root OSC 7501 record
-\(`rsr/agent-sessions--program-records'), the record is the status
-\(`rsr/agent-session-program-status-alist') and rides along as
-`:program-status' for the row to draw its detail.  Without one, the hooks'
-status, demoted by `rsr/agent-sessions--reconcile-status'.  `:subagents'
-counts the child records.  The `u' mark goes on top: it forces
-`needs-attention', unless the status already claims attention (`error'
-outranks it), and drops the record, which no longer says what the row shows.
-All of it is display-time only: the registry entry is never changed, or the
-mark and the demotion would leak into the status a later hook event inherits."
-  (let* ((records (rsr/agent-sessions--program-records buf))
-         (record (cdr (assoc "" records)))
-         ;; A record `--program-records' kept is current; only the hooks'
-         ;; status can be stale, so only it is reconciled.
-         (status (if record
-                     (rsr/agent-session--status-of session record)
-                   (rsr/agent-sessions--reconcile-status
-                    (plist-get session :status) buf)))
+Every reader of a row's status gets it from here, through
+`rsr/agent-sessions--live-entries': the status from its source
+\(`rsr/agent-sessions--source-status'), with the `u' mark on top.  The mark
+is the user's, not a source: it forces `needs-attention', unless the status
+already claims attention (`error' outranks it), drops the record, which no
+longer says what the row shows, and never alerts.  All of it is display-time
+only: the registry entry is never changed, or the mark and the demotion would
+leak into the status a later hook event inherits."
+  (let* ((source (rsr/agent-sessions--source-status session buf))
          (marked (and (buffer-live-p buf)
                       (buffer-local-value 'rsr/agent-session--marked-unread buf)
-                      (not (rsr/agent-sessions--attention-p status))))
+                      (not (rsr/agent-sessions--attention-p
+                            (plist-get source :status)))))
          (row (copy-sequence session)))
-    (setq row (plist-put row :status (if marked 'needs-attention status)))
-    (setq row (plist-put row :program-status (unless marked record)))
-    (plist-put row :subagents
-               (cl-count-if-not (lambda (entry) (string-empty-p (car entry)))
-                                records))))
+    (setq row (plist-put row :status (if marked
+                                         'needs-attention
+                                       (plist-get source :status))))
+    (setq row (plist-put row :program-status
+                         (unless marked (plist-get source :program-status))))
+    (plist-put row :subagents (plist-get source :subagents))))
 
 (defun rsr/agent-sessions--live-entries ()
   "Return (:id ID :session PLIST :title TITLE) for each live terminal buffer.

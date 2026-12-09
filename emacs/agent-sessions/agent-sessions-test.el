@@ -592,6 +592,7 @@ No program is in front unless BODY rebinds `--foreground-command'."
 (ert-deftest rsr/agent-sessions-stale-running-record-falls-back-to-hooks ()
   "With the shell in front, `working' and `blocked' records no longer hold."
   (rsr/agent-sessions-test--with-records '(("" :state working) ("a" :state blocked))
+    (with-current-buffer buf (setq-local rsr/agent-sessions--records-job 200))
     (cl-letf (((symbol-function 'rsr/agent-sessions--foreground-groups)
                (lambda (_) '(100 . 100))))
       (let ((row (rsr/agent-sessions--row-session (list :status 'running) buf)))
@@ -668,8 +669,9 @@ No program is in front unless BODY rebinds `--foreground-command'."
 ;; One terminal, a fake alert and a way to change its root record as ghostel
 ;; does; the hooks run for real against a scratch database.
 (defmacro rsr/agent-sessions-test--with-alerts (&rest body)
-  "Run BODY with TERM a tracked terminal, ALERTS its alert count, and
-\(set-record RECORD) replacing its root OSC 7501 record as ghostel would."
+  "Run BODY with TERM a tracked terminal, ALERTS its alerts, newest first,
+\(set-record RECORD) replacing its root OSC 7501 record as ghostel would, and
+GROUPS the terminal's foreground pair (nil: the platform cannot say)."
   (declare (indent 0) (debug t))
   `(rsr/agent-sessions-test--with-temp-db
      (let* ((directory (make-temp-file "agent-alert-" t))
@@ -678,10 +680,13 @@ No program is in front unless BODY rebinds `--foreground-command'."
             (rsr/agent-sessions (make-hash-table :test 'equal))
             (rsr/agent-sessions--last-focused-buffer nil)
             (rsr/agent-session-notify-on-attention t)
-            (alerts nil))
+            (alerts nil)
+            (groups nil))
        (unwind-protect
            (cl-letf (((symbol-function 'rsr/agent-sessions--foreground-command)
                       (lambda (_) "claude"))
+                     ((symbol-function 'rsr/agent-sessions--foreground-groups)
+                      (lambda (_) groups))
                      ((symbol-function 'rsr/agent-session--repo-info)
                       (lambda (_) (list :repo "repo" :repo-root directory
                                         :worktree-path directory)))
@@ -731,6 +736,63 @@ No program is in front unless BODY rebinds `--foreground-command'."
     (rsr/agent-hook-test--notify-event "term" "UserPromptSubmit" "sid" directory)
     (rsr/agent-hook-test--notify-event "term" "StopFailure" "sid" directory)
     (should (equal (car alerts) '("claude" . error)))
+    (should (= 2 (length alerts)))))
+
+(defun rsr/agent-sessions-test--row-status (term)
+  "The status TERM's row shows now."
+  (plist-get (rsr/agent-sessions--row-session
+              (or (gethash "term" rsr/agent-sessions) (list :buffer term))
+              term)
+             :status))
+
+(ert-deftest rsr/agent-sessions-record-holds-while-its-job-runs ()
+  "A report describes the job that sent it: under the shell or the next job it lapses."
+  (rsr/agent-sessions-test--with-records '(("" :state working) ("a" :state blocked))
+    (let ((groups '(200 . 100)))
+      (cl-letf (((symbol-function 'rsr/agent-sessions--foreground-groups)
+                 (lambda (_) groups)))
+        (with-current-buffer buf (setq-local rsr/agent-sessions--records-job 200))
+        (let ((row (lambda () (rsr/agent-sessions--row-session (list :status 'stopped) buf))))
+          (should (eq 'running (plist-get (funcall row) :status)))
+          (should (= 1 (plist-get (funcall row) :subagents)))
+          ;; The shell, then a job that reports nothing: the dead job's
+          ;; report says nothing about either.
+          (dolist (front '((100 . 100) (300 . 100)))
+            (setq groups front)
+            (should (eq 'stopped (plist-get (funcall row) :status)))
+            (should-not (plist-get (funcall row) :program-status))
+            (should (= 0 (plist-get (funcall row) :subagents))))
+          ;; An `idle' left by the dead job does not mask the next job's hooks.
+          (with-current-buffer buf (setq-local ghostel-program-status '(("" :state idle))))
+          (should (eq 'running (plist-get (rsr/agent-sessions--row-session
+                                           (list :status 'running) buf)
+                                          :status)))
+          ;; `done' waits to be seen, whoever is in front.
+          (with-current-buffer buf (setq-local ghostel-program-status '(("" :state done))))
+          (should (eq 'needs-attention (plist-get (funcall row) :status))))))))
+
+(ert-deftest rsr/agent-sessions-alerts-follow-the-row ()
+  "An alert fires exactly when the row moves into attention, by the same rule."
+  (rsr/agent-sessions-test--with-alerts
+    (setq groups '(200 . 100))
+    (set-record '(:state blocked :kind permission))
+    (should (= 1 (length alerts)))
+    (should (eq 'needs-attention (rsr/agent-sessions-test--row-status term)))
+    ;; The job is gone: its block lapses, and the row with it.
+    (setq groups '(300 . 100))
+    (should-not (rsr/agent-sessions--attention-p
+                 (rsr/agent-sessions-test--row-status term)))
+    ;; A done the row then shows is a new move into attention.
+    (set-record '(:state done))
+    (should (eq 'needs-attention (rsr/agent-sessions-test--row-status term)))
+    (should (= 2 (length alerts)))
+    (set-record nil)
+    ;; A block read after its job exited, with the shell in front, shows
+    ;; nowhere, so it alerts nothing.
+    (setq groups '(100 . 100))
+    (set-record '(:state blocked :kind question))
+    (should-not (rsr/agent-sessions--attention-p
+                 (rsr/agent-sessions-test--row-status term)))
     (should (= 2 (length alerts)))))
 
 (ert-deftest rsr/agent-sessions-record-alerts-for-unhooked-terminal ()
