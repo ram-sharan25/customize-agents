@@ -181,8 +181,9 @@ so the selected one is used rather than split.")
 (defun rsr/agent-sessions--pane-window-p (window)
   "Non-nil when a pane or file may be shown in WINDOW: live, and not a minibuffer.
 The one rule behind every place agent-sessions or keel puts a buffer in a
-window.  A buffer put in the active minibuffer window stays there (a window
-configuration restore leaves that window alone) and hides the prompt."
+window.  A buffer put in the active minibuffer window hides the prompt, and
+stays there until a restore without DONT-SET-MINIWINDOW, or a hand, puts the
+prompt's own buffer back."
   (and (window-live-p window) (not (window-minibuffer-p window))))
 
 (defun rsr/agent-sessions--buffer-window (buffer &optional all-frames)
@@ -256,24 +257,49 @@ Each entry is a plist (:time :buffer :command :last-command :keys :backtrace).")
 (defun rsr/agent-sessions--guard-minibuffer-window (&rest _)
   "Put the prompt's buffer back when a pane has taken the active minibuffer window.
 Run after `set-window-configuration' and from `window-buffer-change-functions'.
-Silent when all is well; otherwise it records the trip and says so."
-  (when-let* ((mini (active-minibuffer-window))
-              (buffer (window-buffer mini))
-              ((and (not (minibufferp buffer)) (rsr/agent-keel-pane-p buffer)))
-              (own (get-buffer (format " *Minibuf-%d*" (minibuffer-depth)))))
-    (push (list :time (current-time-string) :buffer (buffer-name buffer)
-                :command this-command :last-command last-command
-                :keys (key-description (recent-keys))
-                :backtrace (with-output-to-string (backtrace)))
-          rsr/agent-sessions--minibuffer-trips)
-    (setq rsr/agent-sessions--minibuffer-trips
-          (seq-take rsr/agent-sessions--minibuffer-trips 20))
-    (set-window-buffer mini own)
-    (message "agent-sessions: %s was in the minibuffer window; put the prompt back"
-             (buffer-name buffer))))
+Silent when all is well.  The repair comes first and the evidence after, each
+guarded: this is global advice on a core primitive, and an error here would
+reach every caller of it, or drop the hook from redisplay.  (A tty Emacs
+signalled from `backtrace' once, before the repair ran.)  Only the advice path
+sees the caller; the hook runs from redisplay, at the next window change, so
+its record names the redisplay's command, not who put the pane there."
+  (condition-case nil
+      (when-let* ((mini (active-minibuffer-window))
+                  (buffer (window-buffer mini))
+                  ((and (not (minibufferp buffer)) (rsr/agent-keel-pane-p buffer)))
+                  (own (get-buffer (format " *Minibuf-%d*" (minibuffer-depth)))))
+        (set-window-buffer mini own)
+        (ignore-errors
+          (push (list :time (current-time-string) :buffer (buffer-name buffer)
+                      :command this-command :last-command last-command
+                      :keys (ignore-errors (key-description (recent-keys)))
+                      :backtrace (ignore-errors (with-output-to-string (backtrace))))
+                rsr/agent-sessions--minibuffer-trips)
+          (setq rsr/agent-sessions--minibuffer-trips
+                (seq-take rsr/agent-sessions--minibuffer-trips 20)))
+        (ignore-errors
+          (minibuffer-message "agent-sessions: %s was in this window; prompt put back"
+                              (buffer-name buffer))))
+    (error nil)))
 
-(advice-add 'set-window-configuration :after #'rsr/agent-sessions--guard-minibuffer-window)
-(add-hook 'window-buffer-change-functions #'rsr/agent-sessions--guard-minibuffer-window)
+(defun rsr/agent-sessions--install-minibuffer-tripwire ()
+  "Install the tripwire; idempotent.
+Advising the primitive `set-window-configuration' needs no trampoline unless
+the Emacs is native-compiled, where one is built if a compiler is available."
+  (advice-add 'set-window-configuration :after #'rsr/agent-sessions--guard-minibuffer-window)
+  (add-hook 'window-buffer-change-functions #'rsr/agent-sessions--guard-minibuffer-window))
+
+(defun rsr/agent-sessions--remove-minibuffer-tripwire ()
+  "Remove the tripwire: a stale advice would call a function that is gone."
+  (advice-remove 'set-window-configuration #'rsr/agent-sessions--guard-minibuffer-window)
+  (remove-hook 'window-buffer-change-functions #'rsr/agent-sessions--guard-minibuffer-window))
+
+(defun agent-sessions-base-unload-function ()
+  "Remove what loading this file installed in Emacs itself."
+  (rsr/agent-sessions--remove-minibuffer-tripwire)
+  nil)
+
+(rsr/agent-sessions--install-minibuffer-tripwire)
 
 (defun rsr/agent-sessions--display-buffer-in-selected-window (buffer alist)
   "`display-buffer' action: the selected window, when nothing else will do.

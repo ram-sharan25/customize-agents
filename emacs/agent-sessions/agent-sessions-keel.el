@@ -570,11 +570,13 @@ the variables every session terminal gets, which win over inherited ones."
   "The size (COLS . ROWS) a new terminal starts with."
   (let ((win (rsr/agent-sessions--window-for-pane)))
     (or (and win
-             (with-current-buffer (window-buffer win)
-               (and (derived-mode-p 'ghostel-mode) (ghostel-window-size))))
+             (with-selected-window win
+               (with-current-buffer (window-buffer win)
+                 (and (derived-mode-p 'ghostel-mode) (ghostel-window-size)))))
         (and win
-             (ignore-errors (cons (window-max-chars-per-line win)
-                                  (window-screen-lines))))
+             (ignore-errors (with-selected-window win
+                              (cons (window-max-chars-per-line win)
+                                    (window-screen-lines)))))
         '(80 . 24))))
 
 (defun rsr/agent-keel--new-id ()
