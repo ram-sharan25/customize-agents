@@ -886,6 +886,19 @@ though the hooks' PermissionRequest was answered only in the program."
     (should (eq 'needs-attention (rsr/agent-sessions-test--row-status term)))
     (should (= 2 (length alerts)))))
 
+(ert-deftest rsr/agent-sessions-teammate-idle-mid-turn-keeps-the-turn ()
+  "A teammate gone idle while the program reports leaves its turn its own:
+killed afterwards, the row settles to stopped, not the hooks' attention."
+  (rsr/agent-sessions-test--with-ghostel-alerts
+    (setq groups '(200 . 100))
+    (rsr/agent-hook-test--notify-event "term" "UserPromptSubmit" "sid" directory)
+    (report 'working)
+    (rsr/agent-hook-test--notify-event "term" "TeammateIdle" "sid" directory)
+    (should (eq 'running (rsr/agent-sessions-test--row-status term)))
+    (setq groups '(100 . 100))
+    (should (eq 'stopped (rsr/agent-sessions-test--row-status term)))
+    (should (null alerts))))
+
 (ert-deftest rsr/agent-sessions-hook-error-stays-until-a-new-turn ()
   "Without a report an error stays red when looked at, and a new turn clears it."
   (rsr/agent-sessions-test--with-alerts

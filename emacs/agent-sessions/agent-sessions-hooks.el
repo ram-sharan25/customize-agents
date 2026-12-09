@@ -391,8 +391,8 @@ to the terminal that actually owns the event."
                    (gethash "user_prompt" payload))
               (and existing (plist-get existing :submitted-prompt)))))
     (when (buffer-live-p buf)
-      (let* ((before (plist-get (rsr/agent-sessions--source-status existing buf)
-                                :status))
+      (let* ((source (rsr/agent-sessions--source-status existing buf))
+             (before (plist-get source :status))
              (info (rsr/agent-sessions--buffer-repo-info buf))
              ;; Parentage, in priority order: what a previous event already
              ;; recorded; the marker a fresh `b'-branch left on the buffer; or,
@@ -448,12 +448,15 @@ to the terminal that actually owns the event."
         ;; must be what the last hook said, not the last sync.
         (when (rsr/agent-keel-pane-p buf)
           (ignore-errors (rsr/agent-keel--record buf)))
-        ;; A new turn, a new agent, or a teammate gone idle (news of another
-        ;; agent, not a late hook of the reported turn): what the program
-        ;; said of its last turn no longer decides the row.
+        ;; A new turn, a new agent, or a teammate gone idle between turns
+        ;; (news of another agent, not a late hook of the reported turn):
+        ;; what the program said of its last turn no longer decides the row.
+        ;; Mid-turn, with the program's record holding, the program still
+        ;; speaks for its turn, and settles it if it goes.
         (when (or (null existing)
-                  (member event-name '("UserPromptSubmit" "PreInvocation"
-                                       "TeammateIdle")))
+                  (member event-name '("UserPromptSubmit" "PreInvocation"))
+                  (and (equal event-name "TeammateIdle")
+                       (not (plist-get source :program-status))))
           (with-current-buffer buf (setq-local rsr/agent-session--turn-reported nil)))
         ;; The row's status moves with this event only when the hooks are its
         ;; source; with a record that holds it is the record's either way.
