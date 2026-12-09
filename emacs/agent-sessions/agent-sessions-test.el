@@ -533,10 +533,8 @@ No program is in front unless BODY rebinds `--foreground-command'."
   (declare (indent 1) (debug t))
   `(let ((buf (generate-new-buffer " *records*")))
      (unwind-protect
-         (cl-letf (((symbol-function 'rsr/agent-sessions--tpgid-readable-p)
-                    (lambda (_) t))
-                   ((symbol-function 'rsr/agent-sessions--foreground-command)
-                    (lambda (_) "claude")))
+         (cl-letf (((symbol-function 'rsr/agent-sessions--foreground-groups)
+                    (lambda (_) '(200 . 100))))
            (with-current-buffer buf
              (setq-local ghostel-program-status ,records))
            ,@body)
@@ -594,8 +592,8 @@ No program is in front unless BODY rebinds `--foreground-command'."
 (ert-deftest rsr/agent-sessions-stale-running-record-falls-back-to-hooks ()
   "With the shell in front, `working' and `blocked' records no longer hold."
   (rsr/agent-sessions-test--with-records '(("" :state working) ("a" :state blocked))
-    (cl-letf (((symbol-function 'rsr/agent-sessions--foreground-command)
-               (lambda (_) nil)))
+    (cl-letf (((symbol-function 'rsr/agent-sessions--foreground-groups)
+               (lambda (_) '(100 . 100))))
       (let ((row (rsr/agent-sessions--row-session (list :status 'running) buf)))
         ;; Killed mid-turn: no record, and the hooks' running is demoted too.
         (should (eq 'stopped (plist-get row :status)))
@@ -2869,50 +2867,61 @@ The step runs on a schema-1 database without the changeover to 4, which is
 
 (ert-deftest rsr/agent-sessions--reconcile-status-demotes-only-provably-idle ()
   (let* ((buffer (generate-new-buffer " *pi-reconcile-test*"))
-       (session (list :status 'running :agent-type "pi" :buffer buffer)))
+         (session (list :status 'running :agent-type "pi" :buffer buffer))
+         (groups nil))
     (unwind-protect
-        (cl-letf (((symbol-function 'rsr/agent-sessions--tpgid-readable-p)
-                   (lambda (_) t)))
-          ;; Nothing in the foreground: the shell owns the pty, so pi cannot be
-          ;; mid-turn — the killed-mid-turn freeze must read as stopped.
-          (cl-letf (((symbol-function 'rsr/agent-sessions--foreground-command)
-                     (lambda (_) nil)))
-            (let ((row (rsr/agent-sessions--row-session session buffer)))
-              (should (eq 'stopped (plist-get row :status)))
-              ;; Display-time only: the registry plist must survive untouched.
-              (should (eq 'running (plist-get session :status)))))
+        (cl-letf (((symbol-function 'rsr/agent-sessions--foreground-groups)
+                   (lambda (_) groups)))
+          ;; The shell's own group in front: pi cannot be mid-turn — the
+          ;; killed-mid-turn freeze must read as stopped.
+          (setq groups '(100 . 100))
+          (let ((row (rsr/agent-sessions--row-session session buffer)))
+            (should (eq 'stopped (plist-get row :status)))
+            ;; Display-time only: the registry plist must survive untouched.
+            (should (eq 'running (plist-get session :status))))
           ;; pi idling at its own prompt still holds the foreground with its
           ;; TUI — no demotion; the SessionStart mapping covers that case.
-          (cl-letf (((symbol-function 'rsr/agent-sessions--foreground-command)
-                     (lambda (_) "pi")))
-            (should (eq 'running
-                        (plist-get (rsr/agent-sessions--row-session
-                                    session buffer)
-                                   :status)))))
+          (setq groups '(200 . 100))
+          (should (eq 'running
+                      (plist-get (rsr/agent-sessions--row-session session buffer)
+                                 :status))))
       (kill-buffer buffer))))
 
 (ert-deftest rsr/agent-sessions--reconcile-status-needs-tpgid-to-demote ()
-  ;; On a platform whose process-attributes omits tpgid, a nil foreground says
-  ;; "unknown", not "shell in front" — running must survive untouched.
+  ;; On a platform whose process-attributes omits tpgid, nothing says the
+  ;; shell is in front — running must survive untouched.
   (let* ((buffer (generate-new-buffer " *pi-reconcile-tpgid-test*"))
-       (session (list :status 'running :agent-type "pi" :buffer buffer)))
+         (session (list :status 'running :agent-type "pi" :buffer buffer)))
     (unwind-protect
-        (cl-letf (((symbol-function 'rsr/agent-sessions--tpgid-readable-p)
-                   (lambda (_) nil))
-                  ((symbol-function 'rsr/agent-sessions--foreground-command)
-                   (lambda (_) nil)))
-          (should (eq 'running
-                      (plist-get (rsr/agent-sessions--row-session
-                                  session buffer)
-                                 :status))))
+        (dolist (groups '(nil (0 . 100) (-1 . 100) (100 . nil)))
+          (cl-letf (((symbol-function 'rsr/agent-sessions--foreground-groups)
+                     (lambda (_) groups)))
+            (should (eq 'running
+                        (plist-get (rsr/agent-sessions--row-session session buffer)
+                                   :status)))))
       (kill-buffer buffer))))
+
+(ert-deftest rsr/agent-sessions-foreground-job-ignores-the-name ()
+  "A job whose command line cannot be read still holds the terminal."
+  (with-temp-buffer
+    (setq-local rsr/agent-keel--pid 8100001)
+    (cl-letf (((symbol-function 'process-attributes)
+               (lambda (pid)
+                 (when (eql pid 8100001) '((pgrp . 8100001) (tpgid . 8100002))))))
+      (should-not (rsr/agent-sessions--foreground-command (current-buffer)))
+      (should (eql 8100002 (rsr/agent-sessions--foreground-job (current-buffer))))
+      (should-not (rsr/agent-sessions--shell-in-front-p (current-buffer))))
+    (cl-letf (((symbol-function 'process-attributes)
+               (lambda (pid)
+                 (when (eql pid 8100001) '((pgrp . 8100001) (tpgid . 8100001))))))
+      (should (eq 'shell (rsr/agent-sessions--foreground-job (current-buffer))))
+      (should (rsr/agent-sessions--shell-in-front-p (current-buffer))))))
 
 (ert-deftest rsr/agent-sessions-row-session-unread-mark ()
   "The `u' mark makes a row needs-attention on a copy; an error outranks it."
   (let ((buffer (generate-new-buffer " *row-session-mark*")))
     (unwind-protect
-        (cl-letf (((symbol-function 'rsr/agent-sessions--tpgid-readable-p)
-                   (lambda (_) nil)))
+        (cl-letf (((symbol-function 'rsr/agent-sessions--foreground-groups) #'ignore))
           (with-current-buffer buffer
             (setq-local rsr/agent-session--marked-unread t))
           (let ((stopped (list :status 'stopped :buffer buffer))

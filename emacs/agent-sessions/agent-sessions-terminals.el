@@ -367,21 +367,26 @@ contained in the child's; the largest such match is the immediate parent."
             (cons (plist-get best :agent-session-id)
                   (rsr/agent-sessions--session-short-label best))))))))
 
-(defun rsr/agent-sessions--tpgid-readable-p (buf)
-  "Non-nil when BUF's terminal platform reports a foreground process group.
-Platforms whose `process-attributes' omits `tpgid' make every
-`rsr/agent-sessions--foreground-command' call return nil, so there a nil means
-`unknown', not `shell in front' — and `running' must not be demoted on it."
-  (and (buffer-live-p buf)
-       (rsr/agent-sessions--foreground-groups buf)
-       t))
+(defun rsr/agent-sessions--foreground-job (buf)
+  "Who holds BUF's terminal: a job's process group, `shell', or nil.
+Read once, from the pair `rsr/agent-sessions--foreground-groups' gives: a
+positive group that is not the shell's is a job; the shell's own group is
+`shell'; nil when the platform cannot say (no `tpgid', a group that is not
+positive).  The job's name decides nothing: a group whose command line cannot
+be read, or whose leader has exited, still holds the terminal.  A program
+`exec'd in place of the shell keeps the shell's group and reads as `shell';
+the terminals here start a shell and run programs as its jobs."
+  (when (buffer-live-p buf)
+    (pcase (rsr/agent-sessions--foreground-groups buf)
+      (`(,tpgid . ,pgrp)
+       (and (integerp tpgid) (> tpgid 0) (integerp pgrp) (> pgrp 0)
+            (if (eql tpgid pgrp) 'shell tpgid))))))
 
 (defun rsr/agent-sessions--shell-in-front-p (buf)
   "Non-nil when BUF's terminal names its foreground group and it is the shell's.
 No program holds the terminal then, so none can be mid-turn.  Where the
 platform cannot name the group, nil: that is `unknown', not `shell in front'."
-  (and (rsr/agent-sessions--tpgid-readable-p buf)
-       (not (rsr/agent-sessions--foreground-command buf))))
+  (eq (rsr/agent-sessions--foreground-job buf) 'shell))
 
 (defun rsr/agent-sessions--reconcile-status (status buf)
   "STATUS, with `running' demoted to `stopped' when the shell is in front of BUF.
