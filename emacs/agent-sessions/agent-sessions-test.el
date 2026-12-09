@@ -525,6 +525,44 @@ events that followed left it there for the rest of the turn."
              nil "\n" 'default)))
       (should (equal-including-properties rendered expected)))))
 
+(ert-deftest rsr/agent-sessions-child-status-row-part ()
+  "Only child records in the live row buffer contribute to the badge."
+  (with-temp-buffer
+    (let* ((buf (current-buffer))
+           (entry (list :session (list :buffer buf :agent-type 'claude))))
+      (setq-local ghostel-program-status '(("" :state working :app "claude-code")))
+      (should-not (rsr/agent-sessions--row-part-children entry nil))
+      (setq-local ghostel-program-status
+                  '(("" :state working) ("a" :state working) ("b/c" :state blocked)))
+      (should (equal (rsr/agent-sessions--row-part-children entry nil) "  ↳2"))
+      (should (string-match-p "↳2" (rsr/agent-sessions--render-row-parts entry nil)))
+      (setq-local ghostel-program-status nil)
+      (should-not (rsr/agent-sessions--row-part-children entry nil)))))
+
+(ert-deftest rsr/agent-sessions-child-status-hook-installed ()
+  "Ghostel reports reach the dashboard's coalescing handler."
+  (skip-unless (require 'ghostel-status nil t))
+  (should (memq #'rsr/agent-sessions--program-status-changed
+                ghostel-program-status-functions))
+  (let ((calls 0)
+        (ghostel-program-status-functions
+         '(rsr/agent-sessions--program-status-changed)))
+    (cl-letf (((symbol-function 'rsr/agent-sessions--schedule-hook-refresh)
+               (lambda () (setq calls (1+ calls)))))
+      (run-hook-with-args 'ghostel-program-status-functions "child" nil '(:state working))
+      (should (= calls 1)))))
+
+(ert-deftest rsr/agent-sessions-child-status-refresh ()
+  "Only a child appearing or disappearing schedules a coalesced redraw."
+  (let ((calls 0))
+    (cl-letf (((symbol-function 'rsr/agent-sessions--schedule-hook-refresh)
+               (lambda () (setq calls (1+ calls)))))
+      (rsr/agent-sessions--program-status-changed "" nil '(:state working))
+      (rsr/agent-sessions--program-status-changed "a" nil '(:state working))
+      (rsr/agent-sessions--program-status-changed "a" '(:state working) '(:state blocked))
+      (rsr/agent-sessions--program-status-changed "a" '(:state blocked) nil)
+      (should (= calls 2)))))
+
 (ert-deftest rsr/agent-sessions-row-parts-custom-part ()
   "A custom function added to `rsr/agent-sessions-row-parts' appears in the row."
   (with-temp-buffer

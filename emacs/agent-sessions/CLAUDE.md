@@ -369,7 +369,8 @@ deterministic final tie-break (hash iteration order must never leak into the
 layout), so a row never moves on its own.
 Repos and worktrees are alphabetical.
 A row reads status glyph, title, (for a plain terminal, its abbreviated cwd),
-agent (`claude`, `pi`, or the terminal backend), then the workflow state last,
+agent (`claude`, `pi`, or the terminal backend), and `↳N` when the pane's
+`ghostel-program-status` has N child records, then the workflow state last,
 so it reads "claude is planning" and a row with no state spends no blank column
 before its title. The body after the status glyph is built from
 `rsr/agent-sessions-row-parts`, an ordered list of functions returning a string
@@ -386,7 +387,10 @@ true. A `cd` sends no event; keel's minute `--sync` copies the owner's cwd into
 `default-directory` and redraws, so the path is up to one sync interval stale
 after a `cd`. Each row part runs under `condition-case`: one that signals adds
 nothing to the row and is logged once, so a part never fails the dashboard.
-Every part takes `(ENTRY CTX)`.
+Every part takes `(ENTRY CTX)`. The child count reads only the pane's in-memory
+OSC 7501 records, including children in any state. A child appearing or
+vanishing schedules the existing coalesced hook refresh; changes to the root
+or to an existing child do not change the count and do not schedule a redraw.
 
 **Manual order overrides the automatic one per group, and only per group.**
 `M-n`/`M-p` move the repo, worktree, folder, or row at point within its siblings and
